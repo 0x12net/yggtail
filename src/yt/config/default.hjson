@@ -1,0 +1,108 @@
+{
+  # ─── Incoming connections ─────────────────────────────────────────────
+  # Addresses and ports on which the node accepts connections from other nodes.
+  # Each element is a full URI (quic | tls | ws) or a shorthand:
+  #   "<address>"         → quic and tls on this address, default port
+  #   "<address>:<port>"  → quic and tls on this address and port
+  # The default port is 0x5a00 + network id (23100 for "3c").
+  # Empty = ["::"] = all IPv4 and IPv6 addresses, default port.
+  # ws only as a full URI with a specific address (not :: and not 0.0.0.0),
+  # behind a reverse proxy with TLS; announced externally via advertise as wss://…
+  # Examples:
+  #   ["192.168.1.10"]                    LAN only
+  #   ["[::]:443"]                        quic and tls on 443
+  #   ["quic://[::]:23100"]               QUIC only, no tls
+  #   ["::", "ws://127.0.0.1:8080"]       default + ws for nginx on this machine
+  listen: []
+
+  # ─── Advertised addresses ─────────────────────────────────────────────
+  # Additional addresses the node announces to other nodes. The node finds its
+  # own external addresses by itself (via neighbors and UPnP); this field is
+  # needed when automatic discovery fails: port forwarding, DDNS, wss behind a proxy.
+  # Each element is a full URI (quic | tls | wss) or a shorthand "<host>" / "<host>:<port>"
+  # (expands to quic and tls; without a port, the listener's port is used).
+  # Examples:
+  #   ["vpn.example.com"]                 DDNS name, ports same as the listeners
+  #   ["tls://203.0.113.5:443"]           router forwards 443 → 23100
+  #   ["wss://vpn.example.com/yggtail"]   node behind nginx/Caddy
+  advertise: []
+
+  # ─── NAT traversal ────────────────────────────────────────────────────
+  nat: {
+    # Open a port on the router automatically via UPnP / NAT-PMP.
+    # false if UPnP is disabled on the router or the port is forwarded manually.
+    upnp: true
+    # Punch through NAT for direct connections between nodes behind routers.
+    # false: all traffic between such nodes goes through nodes with a public IP.
+    hole_punching: true
+  }
+
+  # ─── Neighbor discovery in LAN ────────────────────────────────────────
+  multicast: {
+    # Blind beacons: neither the key nor the port is visible in them.
+    enabled: true
+    # Interfaces on which beacons are neither sent nor listened for (glob).
+    exclude: ["yggtail-*", "docker*", "veth*", "br-*", "virbr*", "lo"]
+    # If not empty, only these interfaces are used (glob).
+    # Example: ["eth0", "wlan*"]
+    include: []
+  }
+
+  # ─── Links ────────────────────────────────────────────────────────────
+  links: {
+    # How many persistent links to keep (nodes with a public address and LAN neighbors).
+    # More is more resilient to node loss, but adds background traffic.
+    persistent: 3
+    # How long to keep an idle direct link to a node before closing it.
+    # Examples: "1m", "30m"
+    direct_idle_timeout: "5m"
+  }
+
+  # ─── Network interface ────────────────────────────────────────────────
+  tun: {
+    # Interface name. Empty = yggtail-<id>, e.g. yggtail-3c.
+    name: ""
+    # MTU. 65535 is the upstream value for Linux; minimum 1280.
+    mtu: 65535
+  }
+
+  # ─── DNS ──────────────────────────────────────────────────────────────
+  dns: {
+    # Answer queries for network names (nas.host.server, domains from the manifest).
+    enabled: true
+    # Where the resolver listens: "auto" = [<node address>]:53.
+    # "auto:5353" uses another port if 53 is taken (dnsmasq, Pi-hole, unbound).
+    listen: "auto"
+    # Integration with systemd-resolved (only for systems with systemd-resolved).
+    # Sets which of the machine's queries resolved sends to the resolver:
+    #   "domains" — only network names (base_domain, exact names, wildcard,
+    #               regex suffixes); the rest of the machine's DNS does not depend on the node
+    #   "all"     — all of the machine's DNS goes through the node's resolver ("~."); needed for
+    #               regexes without a suffix; if the process hangs, nothing resolves
+    #   "off"     — leave resolved alone; on systems without systemd-resolved
+    #               (OpenRC, BusyBox) this is the only option, DNS is pointed
+    #               to the resolver manually (dnsmasq, unbound, /etc/resolv.conf)
+    systemd_resolved: "domains"
+    # Where to forward queries not covered by the manifest; tried in order.
+    # Each element is an IP ("192.168.1.1", "[2001:db8::1]:53") or a keyword:
+    #   "network" — servers from network.nameservers in the manifest
+    #   "system"  — the system DNS
+    # Examples:
+    #   ["system"]                   system DNS only
+    #   ["192.168.1.1", "system"]    your own DNS (Pi-hole, office), system DNS on failure
+    nameservers: ["network", "system"]
+  }
+
+  # ─── Firewall (ACL from the manifest) ─────────────────────────────────
+  # "nftables" — ACL rules are applied via nftables.
+  # "none"     — no filtering: any network member can reach the node on any port.
+  firewall: "nftables"
+
+  # ─── Management ───────────────────────────────────────────────────────
+  # Admin API socket for yggtail commands. Empty = unix:///run/yggtail/<id>.sock
+  # Access: root and the yggtail group.
+  admin: ""
+
+  # Log verbosity: "error" | "warn" | "info" | "debug"
+  log_level: "info"
+}

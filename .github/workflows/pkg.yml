@@ -1,6 +1,8 @@
 name: Packages
 
 on:
+  push:
+    branches: [yggtail]
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +26,7 @@ jobs:
 
       - name: Build archive
         run: |
-          NAME="$(sh contrib/semver/name.sh)"
+          NAME=yggtail
           VERSION="$(sh contrib/semver/version.sh --bare)"
           go mod vendor && tar --exclude-vcs --no-xattrs \
             --exclude="${NAME}-${VERSION}-vendored.tar.gz" \
@@ -61,109 +63,19 @@ jobs:
           PKGARCH: ${{ matrix.pkgarch }}
         run: sh contrib/deb/generate.sh
 
+      - name: Install and inspect native package
+        if: matrix.pkgarch == 'amd64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./*.deb
+          getent group yggtail
+          test -d /etc/yggtail && test -d /var/lib/yggtail
+          test -f /lib/systemd/system/yggtail@.service
+          yggtail config default | cmp - /usr/share/doc/yggtail/config.example.hjson
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4.6.2
         with:
           name: Debian package (${{ matrix.pkgarch }})
           path: "*.deb"
-          if-no-files-found: error
-
-  build-packages-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        pkgarch: ["amd64", "arm64"]
-
-    name: Package (macOS, ${{ matrix.pkgarch }})
-
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: "stable"
-
-      - name: Build package
-        env:
-          PKGARCH: ${{ matrix.pkgarch }}
-        run: sh contrib/macos/create-pkg.sh
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
-        with:
-          name: macOS package (${{ matrix.pkgarch }})
-          path: "*.pkg"
-          if-no-files-found: error
-
-  build-packages-windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        pkgarch: ["x64", "x86", "arm64"]
-
-    name: Package (Windows, ${{ matrix.pkgarch }})
-
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: "stable"
-
-      - name: Setup .NET Core SDK
-        uses: actions/setup-dotnet@v4.3.1
-
-      - name: Build package
-        run: sh contrib/msi/build-msi.sh ${{ matrix.pkgarch }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
-        with:
-          name: Windows package (${{ matrix.pkgarch }})
-          path: "*.msi"
-          if-no-files-found: error
-
-  build-packages-router:
-    strategy:
-      fail-fast: false
-      matrix:
-        pkgarch: ["edgerouter-x", "edgerouter-lite", "vyos-amd64", "vyos-i386"]
-
-    name: Package (Router, ${{ matrix.pkgarch }})
-
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-        with:
-          fetch-depth: 0
-          path: yggdrasil
-
-      - uses: actions/checkout@v6.1.0
-        with:
-          repository: neilalexander/vyatta-yggdrasil
-          path: vyatta-yggdrasil
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: "stable"
-
-      - name: Build package
-        env:
-          BUILDDIR_YGG: /home/runner/work/yggdrasil-go/yggdrasil-go/yggdrasil
-        run: cd /home/runner/work/yggdrasil-go/yggdrasil-go/vyatta-yggdrasil && ./build-${{ matrix.pkgarch }}
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
-        with:
-          name: Router package (${{ matrix.pkgarch }})
-          path: "/home/runner/work/yggdrasil-go/yggdrasil-go/vyatta-yggdrasil/*.deb"
           if-no-files-found: error

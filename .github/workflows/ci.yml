@@ -1,4 +1,4 @@
-name: Yggdrasil
+name: yggtail
 
 on:
   push:
@@ -35,15 +35,15 @@ jobs:
         uses: actions/checkout@v6.1.0
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v2
+        uses: github/codeql-action/init@v4
         with:
           languages: go
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v2
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v2
+        uses: github/codeql-action/analyze@v4
 
   build-linux:
     strategy:
@@ -63,89 +63,28 @@ jobs:
         with:
           go-version: ${{ matrix.goversion }}
 
-      - name: Build Yggdrasil
-        run: go build -v ./...
+      - name: Build all packages
+        run: go build ./...
+
+      - name: Build Linux commands
+        run: go build -o "$RUNNER_TEMP/bin/" ./cmd/yggdrasil ./cmd/yggtail
+
+      - name: Vet
+        run: go vet ./...
 
       - name: Unit tests
-        run: go test -v ./...
+        run: go test ./...
 
-  build-windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        goversion: ["1.26", "1.27"]
-
-    name: Build & Test (Windows, Go ${{ matrix.goversion }})
-    needs: [lint]
-
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: ${{ matrix.goversion }}
-
-      - name: Build Yggdrasil
-        run: go build -v ./...
-
-      - name: Unit tests
-        run: go test -v ./...
-
-  build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        goversion: ["1.26", "1.27"]
-
-    name: Build & Test (macOS, Go ${{ matrix.goversion }})
-    needs: [lint]
-
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: ${{ matrix.goversion }}
-
-      - name: Build Yggdrasil
-        run: go build -v ./...
-
-      - name: Unit tests
-        run: go test -v ./...
-
-  build-bsd:
-    strategy:
-      fail-fast: false
-      matrix:
-        goversion: ["1.26", "1.27"]
-        goos:
-          - freebsd
-          - openbsd
-
-    name: Build (Cross ${{ matrix.goos }}, Go ${{ matrix.goversion }})
-    needs: [lint]
-
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6.1.0
-
-      - name: Set up Go
-        uses: actions/setup-go@v6.5.0
-        with:
-          go-version: ${{ matrix.goversion }}
-
-      - name: Build Yggdrasil
-        run: go build -v ./...
-        env:
-          GOOS: ${{ matrix.goos }}
+      - name: Network namespace integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 iputils-ping nftables
+          go test -c -tags netns -o "$RUNNER_TEMP/netns.test" ./test/netns
+          sudo env YGGDRASIL_BIN="$RUNNER_TEMP/bin/yggdrasil" "$RUNNER_TEMP/netns.test" -test.v
 
   tests-ok:
     name: All tests passed
-    needs: [lint, codeql, build-linux, build-windows, build-macos, build-bsd]
+    needs: [lint, codeql, build-linux]
     runs-on: ubuntu-latest
     if: ${{ !cancelled() }}
     steps:

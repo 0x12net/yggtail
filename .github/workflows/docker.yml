@@ -3,7 +3,7 @@ name: Docker Build
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, yggtail]
     tags: ["v*"]
 
 concurrency:
@@ -26,6 +26,9 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
+
+      - name: Enable ARM64 emulation for Alpine package installation
+        run: sudo apt-get update && sudo apt-get install -y qemu-user-static
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3.12.0
@@ -54,8 +57,8 @@ jobs:
         id: docker_build
         with:
           context: .
-          file: ./contrib/docker/Dockerfile.multiarch
-          platforms: linux/amd64,linux/arm64,linux/armhf,linux/armel
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

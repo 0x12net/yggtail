@@ -1,0 +1,42 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
+)
+
+func TestConfigCommands(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if code := execute([]string{"config", "default"}, &out, &stderr); code != 0 || out.String() != config.Template {
+		t.Fatalf("default = %d, %s", code, stderr.String())
+	}
+	file := filepath.Join(t.TempDir(), "config.hjson")
+	if err := os.WriteFile(file, []byte("{firewall: none\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := execute([]string{"config", "check", "--file", file, "--json"}, &out, &stderr); code != 0 {
+		t.Fatalf("check = %d, %s", code, stderr.String())
+	}
+	var got config.Config
+	want := config.Default()
+	want.Firewall = "none"
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("effective config = %+v, %v", got, err)
+	}
+	if err := os.WriteFile(file, []byte("{typo:true}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := execute([]string{"config", "check", "--file", file}, &out, &stderr); code != 1 {
+		t.Fatalf("invalid check = %d", code)
+	}
+	if code := execute([]string{"config", "check", "--id", "../3c"}, &out, &stderr); code != 2 {
+		t.Fatalf("invalid id = %d", code)
+	}
+}
