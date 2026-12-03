@@ -85,7 +85,7 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 	return a, err
 }
 func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
-	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect", "aclShow"} {
+	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect", "aclShow", "getEndpoints"} {
 		if err := a.AddHandler(name, name, nil, func(raw json.RawMessage) (any, error) {
 			n.mu.Lock()
 			defer n.mu.Unlock()
@@ -102,6 +102,8 @@ func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
 func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 	v := n.view.Load()
 	switch name {
+	case "getEndpoints":
+		return n.recordPayloads(), nil
 	case "aclShow":
 		if n.firewall == nil {
 			return "firewall disabled", nil
@@ -168,14 +170,14 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 			for _, node := range m.Nodes {
 				k, _ := keys.ParsePublic(node.Key)
-				list = append(list, map[string]any{"address": net.IP(address.AddrForKeyWithPrefix(n.prefix, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": false, "online": online[node.Key]})
+				list = append(list, map[string]any{"address": net.IP(address.AddrForKeyWithPrefix(n.prefix, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": n.records[node.Key].Seq > 0, "online": online[node.Key]})
 			}
 		}
 		return list, nil
 	case "getManifestPropagation":
 		list := []map[string]any{}
 		for key, o := range n.offers {
-			list = append(list, map[string]any{"key": key, "name": v.members[key].Name, "serial": o.Serial, "public": false})
+			list = append(list, map[string]any{"key": key, "name": v.members[key].Name, "serial": o.Serial, "public": n.hasPublic(key)})
 		}
 		return list, nil
 	}

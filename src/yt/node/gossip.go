@@ -13,10 +13,12 @@ import (
 
 func (n *runtimeNode) sendHave(to ed25519.PublicKey) {
 	v := n.view.Load()
+	hash := v.hash
 	if v.serial == 0 {
-		return
+		empty := sha256.Sum256(nil)
+		hash = hex.EncodeToString(empty[:])
 	}
-	raw, _ := json.Marshal(offer{v.serial, v.hash})
+	raw, _ := json.Marshal(offer{v.serial, hash})
 	_ = n.core.SendExt(to, ext.ManifestHave, raw)
 }
 func (n *runtimeNode) requestFrom(key string, o offer, now time.Time) {
@@ -49,9 +51,6 @@ func (n *runtimeNode) retryRequests(now time.Time) {
 	}
 }
 func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
-	if !ext.IsManifest(sub) {
-		return
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.stopped {
@@ -75,6 +74,12 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 	if _, ok := v.members[key]; v.active && !ok && !graceRequest {
 		return
 	}
+	if !ext.IsManifest(sub) {
+		if v.active && n.member(key) {
+			n.receiveRecord(from, sub, data)
+		}
+		return
+	}
 	switch sub {
 	case ext.ManifestHave:
 		var o offer
@@ -85,7 +90,14 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		if err != nil || len(hash) != sha256.Size {
 			return
 		}
+		previous, known := n.offers[key]
 		n.offers[key] = o
+		if o.Serial < v.serial {
+			n.sendHave(from)
+		}
+		if v.active && (!known || previous.Serial != o.Serial) {
+			n.sendDigest(from)
+		}
 		n.requestFrom(key, o, now)
 	case ext.ManifestGet:
 		if v.serial != 0 {
@@ -111,7 +123,12 @@ func (n *runtimeNode) accept(raw []byte) error {
 	if err := n.store.Accept(raw); err != nil {
 		return err
 	}
-	_, m, envelope := n.store.Snapshot()
+	st, m, envelope := n.store.Snapshot()
+	if n.beacons != nil {
+		if err := n.beacons.Update(st.RootKeys); err != nil {
+			return err
+		}
+	}
 	n.setView(m, envelope)
 	v := n.view.Load()
 	if old.active && !v.active {
@@ -127,6 +144,8 @@ func (n *runtimeNode) accept(raw []byte) error {
 		}
 	}
 	n.syncServices(m)
+	n.refreshRecords(time.Now())
+	n.updateManager()
 	for _, p := range n.core.GetPeers() {
 		if !p.Up || len(p.Key) != ed25519.PublicKeySize {
 			continue
@@ -137,6 +156,7 @@ func (n *runtimeNode) accept(raw []byte) error {
 		} else {
 			delete(n.grace, key)
 		}
+		n.sendDigest(p.Key)
 		n.sendHave(p.Key)
 		if !v.active && old.active {
 			n.core.CloseLinksTo(p.Key)

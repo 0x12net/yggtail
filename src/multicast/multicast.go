@@ -33,7 +33,10 @@ type Multicast struct {
 	_listeners  map[string]*listenerInfo
 	_interfaces map[string]*interfaceInfo
 	_timer      *time.Timer
+	_local      map[string]bool // yggtail: source addresses for dropping our encrypted beacons.
 	config      struct {
+		codec       *BeaconCodec    // yggtail: private beacon operations.
+		filter      InterfaceFilter // yggtail: dynamic inclusion/exclusion.
 		_groupAddr  GroupAddress
 		_interfaces map[MulticastInterface]struct{}
 	}
@@ -82,6 +85,11 @@ func New(core *core.Core, log core.Logger, opts ...SetupOption) (*Multicast, err
 func (m *Multicast) _start() error {
 	if !m.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("multicast module is already started")
+	}
+	// yggtail: never fall back to plaintext if a codec is incomplete.
+	if c := m.config.codec; c != nil && (c.Decode == nil || c.Encode == nil) {
+		m.running.Store(false)
+		return fmt.Errorf("incomplete beacon codec")
 	}
 	var anyEnabled bool
 	for intf := range m.config._interfaces {
@@ -139,6 +147,16 @@ func (m *Multicast) _stop() error {
 		return nil
 	}
 	m.log.Infoln("Stopping multicast module")
+	// yggtail: release private per-interface listeners when discovery stops.
+	if m.config.codec != nil {
+		if m._timer != nil {
+			m._timer.Stop()
+		}
+		for name, li := range m._listeners {
+			li.listener.Cancel()
+			delete(m._listeners, name)
+		}
+	}
 	if m.sock != nil {
 		m.sock.Close()
 	}
@@ -146,6 +164,16 @@ func (m *Multicast) _stop() error {
 }
 
 func (m *Multicast) _updateInterfaces() {
+	// yggtail: collect local sources on all interfaces, including excluded ones.
+	if m.config.codec != nil {
+		m._local = map[string]bool{}
+		addrs, _ := net.InterfaceAddrs()
+		for _, a := range addrs {
+			if ip, _, err := net.ParseCIDR(a.String()); err == nil {
+				m._local[ip.String()] = true
+			}
+		}
+	}
 	interfaces := m._getAllowedInterfaces()
 	for name, info := range interfaces {
 		// 'anet' package is used here to avoid https://github.com/golang/go/issues/40569
@@ -193,6 +221,8 @@ func (m *Multicast) _getAllowedInterfaces() map[string]*interfaceInfo {
 	pk := m.core.PublicKey()
 	for _, iface := range allifaces {
 		switch {
+		case m.config.filter != nil && !m.config.filter(iface.Name): // yggtail: skip excluded interfaces.
+			continue
 		case iface.Flags&net.FlagUp == 0:
 			continue // Ignore interfaces that are down
 		case iface.Flags&net.FlagRunning == 0:
@@ -348,20 +378,34 @@ func (m *Multicast) _announce() {
 				continue
 			}
 			addr := linfo.listener.Addr().(*net.TCPAddr)
-			adv := multicastAdvertisement{
-				MajorVersion: core.ProtocolVersionMajor,
-				MinorVersion: core.ProtocolVersionMinor,
-				PublicKey:    m.core.PublicKey(),
-				Port:         uint16(addr.Port),
-				Hash:         info.hash,
-			}
-			msg, err := adv.MarshalBinary()
-			if err != nil {
-				continue
+			// yggtail: emit only the selected wire format, once per trusted root.
+			var packets [][]byte
+			if codec := m.config.codec; codec != nil {
+				packets = codec.Encode(uint16(addr.Port))
+			} else {
+				adv := multicastAdvertisement{
+					MajorVersion: core.ProtocolVersionMajor,
+					MinorVersion: core.ProtocolVersionMinor,
+					PublicKey:    m.core.PublicKey(),
+					Port:         uint16(addr.Port),
+					Hash:         info.hash,
+				}
+				msg, err := adv.MarshalBinary()
+				if err != nil {
+					continue
+				}
+				packets = [][]byte{msg}
 			}
 			destAddr.Zone = iface.Name
-			if _, err = m.sock.WriteTo(msg, nil, destAddr); err != nil {
-				m.log.Warnln("Failed to send multicast beacon: " + err.Error())
+			// yggtail: advertise from the exact address of the TLS listener.
+			var cm *ipv6.ControlMessage
+			if m.config.codec != nil {
+				cm = &ipv6.ControlMessage{Src: addr.IP, IfIndex: iface.Index}
+			}
+			for _, pkt := range packets {
+				if _, err = m.sock.WriteTo(pkt, cm, destAddr); err != nil {
+					m.log.Warnln("Failed to send multicast beacon:", err)
+				}
 			}
 			if linfo.interval.Seconds() < 15 {
 				linfo.interval += time.Second
@@ -384,6 +428,8 @@ func (m *Multicast) listen() {
 	bs := make([]byte, 2048)
 	hb := make([]byte, 0, blake2b.Size) // Reused to reduce hash allocations
 	var backoff time.Duration
+	attempts := map[string]time.Time{} // yggtail: at most one TLS attempt per source per ten seconds.
+	var swept time.Time
 	for {
 		if !m.running.Load() {
 			return
@@ -418,6 +464,56 @@ func (m *Multicast) listen() {
 			if !rcm.Dst.Equal(groupAddr.IP) {
 				continue
 			}
+		}
+		// yggtail: a blind beacon has no public key to check or pin.
+		if codec := m.config.codec; codec != nil {
+			from, ok := fromAddr.(*net.UDPAddr)
+			if !ok || !from.IP.IsLinkLocalUnicast() {
+				continue
+			}
+			source := from.IP.String()
+			allowed := false
+			phony.Block(m, func() { i := m._interfaces[from.Zone]; allowed = i != nil && i.listen && !m._local[source] })
+			if !allowed {
+				continue
+			}
+			port, ok := codec.Decode(bs[:n])
+			if !ok {
+				continue
+			}
+			key := source + "%" + from.Zone
+			now := time.Now()
+			if now.Sub(attempts[key]) < 10*time.Second {
+				continue
+			}
+			if now.Sub(swept) >= 10*time.Second {
+				for k, last := range attempts {
+					if now.Sub(last) >= 10*time.Second {
+						delete(attempts, k)
+					}
+				}
+				swept = now
+			}
+			if len(attempts) >= 4096 {
+				continue
+			}
+			attempts[key] = now
+			linked := false
+			for _, peer := range m.core.GetPeers() {
+				host, _, _ := net.SplitHostPort(peer.RemoteAddr)
+				if peer.Up && host == key {
+					linked = true
+					break
+				}
+			}
+			if !linked {
+				// dialerFor applies the zone via its source-interface argument.
+				u := &url.URL{Scheme: "tls", Host: net.JoinHostPort(source, fmt.Sprint(port))}
+				if err := m.core.CallPeer(u, from.Zone); err != nil {
+					m.log.Debugln("Call from multicast failed:", err)
+				}
+			}
+			continue
 		}
 		var adv multicastAdvertisement
 		if err := adv.UnmarshalBinary(bs[:n]); err != nil {

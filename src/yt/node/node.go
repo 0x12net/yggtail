@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/linkmgr"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/url"
@@ -24,6 +26,7 @@ import (
 	upstream "github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/beacon"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
@@ -43,10 +46,10 @@ type membership struct {
 }
 
 type peerCache struct {
-	Version   int                        `json:"v"`
-	Bootstrap []string                   `json:"bootstrap"`
-	Records   map[string]json.RawMessage `json:"records"`
-	Dial      map[string]json.RawMessage `json:"dial"`
+	Version   int                          `json:"v"`
+	Bootstrap []string                     `json:"bootstrap"`
+	Records   map[string]json.RawMessage   `json:"records"`
+	Dial      map[string]linkmgr.DialState `json:"dial"`
 }
 type offer struct {
 	Serial uint64 `json:"serial"`
@@ -58,29 +61,31 @@ type request struct {
 	expires time.Time
 }
 type runtimeNode struct {
+	beacons *beacon.Service
+	discovery
 	services
-	warmup                       map[string]time.Time
-	stopped                      bool
-	id, dir, self                string
-	prefix                       []byte
-	cfg                          config.Config
-	log                          core.Logger
-	core                         *core.Core
-	rwc                          *ipv6rwc.ReadWriteCloser
-	store                        *trust.Store
-	view                         atomic.Pointer[membership]
-	device                       atomic.Pointer[os.File]
-	mu                           sync.Mutex
-	cache                        peerCache
-	dirty                        bool
-	peers                        map[string]bool
-	offers                       map[string]offer
-	requests                     map[uint64]request
-	grace                        map[string]time.Time
-	nextDial, nextHave, nextSave time.Time
-	delay                        time.Duration
-	stale                        bool
-	fatal                        chan error
+	warmup             map[string]time.Time
+	stopped            bool
+	id, dir, self      string
+	prefix             []byte
+	cfg                config.Config
+	log                core.Logger
+	core               *core.Core
+	rwc                *ipv6rwc.ReadWriteCloser
+	store              *trust.Store
+	view               atomic.Pointer[membership]
+	device             atomic.Pointer[os.File]
+	mu                 sync.Mutex
+	cache              peerCache
+	dirty              bool
+	peers              map[string]bool
+	offers             map[string]offer
+	requests           map[uint64]request
+	grace              map[string]time.Time
+	nextHave, nextSave time.Time
+	manager            *linkmgr.Manager
+	stale              bool
+	fatal              chan error
 }
 
 func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger) error {
@@ -139,6 +144,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if err := n.prepareFirewall(); err != nil {
 		return err
 	}
+	n.initRecords(key)
 	n.core, err = core.New(local.Certificate, logger, core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
 	if err != nil {
 		if n.firewall != nil {
@@ -149,8 +155,14 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	defer func() {
 		n.mu.Lock()
 		n.stopped = true
+		if n.flush != nil {
+			n.flush.Stop()
+		}
 		n.mu.Unlock()
 		n.core.SetExtHandler(nil)
+		if n.beacons != nil {
+			_ = n.beacons.Close()
+		}
 		n.stopDNS()
 		n.stopTun()
 		if n.firewall != nil {
@@ -165,15 +177,33 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			logger.Errorln("Saving peer cache:", err)
 		}
 	}()
+	n.sendRecordMessage = n.core.SendExt
 	n.rwc = ipv6rwc.NewReadWriteCloser(n.core)
-	n.rwc.SetKeyResolver(func(a address.Address) (ed25519.PublicKey, bool) { k, ok := n.view.Load().addresses[a]; return k, ok })
-	n.rwc.SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool) { k, ok := n.view.Load().subnets[s]; return k, ok })
+	traffic := &linkmgr.Traffic{}
+	n.rwc.SetKeyResolver(func(a address.Address) (ed25519.PublicKey, bool) {
+		k, ok := n.view.Load().addresses[a]
+		if ok {
+			traffic.Mark(k)
+		}
+		return k, ok
+	})
+	n.rwc.SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool) {
+		k, ok := n.view.Load().subnets[s]
+		if ok {
+			traffic.Mark(k)
+		}
+		return k, ok
+	})
 	n.rwc.SetSourceFilter(func(k ed25519.PublicKey) bool {
 		v := n.view.Load()
 		_, ok := v.members[hex.EncodeToString(k)]
-		return v.active && ok
+		if v.active && ok {
+			traffic.Mark(k)
+			return true
+		}
+		return false
 	})
-	n.core.SetExtHandler(n.receive)
+
 	for _, raw := range listenerURIs(cfg.Listen, rawID[0]) {
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -198,6 +228,24 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	}
 
 	n.syncServices(m)
+	idle, _ := time.ParseDuration(cfg.Links.DirectIdleTimeout)
+	n.manager = linkmgr.New(n.core, n.self, cfg.Links.Persistent, idle, n.cache.Dial)
+	n.manager.UseTraffic(traffic)
+	managerCtx, cancelManager := context.WithCancel(ctx)
+	managerDone := make(chan struct{})
+	n.mu.Lock()
+	n.refreshRecords(time.Now())
+	n.updateManager()
+	n.mu.Unlock()
+	go func() { defer close(managerDone); n.manager.Run(managerCtx) }()
+	defer func() { cancelManager(); <-managerDone }()
+	if cfg.Multicast.Enabled {
+		n.beacons, err = beacon.Start(n.core, logger, cfg.Multicast, id, st.RootKeys)
+		if err != nil {
+			return err
+		}
+	}
+	n.core.SetExtHandler(n.receive)
 	go func() {
 		p := make([]byte, 65535)
 		for {
@@ -215,7 +263,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	defer func() { _ = adm.Stop() }()
-	logger.Warnln("Endpoint discovery, multicast and NAT traversal are not implemented yet")
+	logger.Warnln("NAT traversal is not implemented yet")
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -270,7 +318,7 @@ func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 }
 
 func (n *runtimeNode) loadCache(hints []string) error {
-	n.cache = peerCache{Version: 1, Records: map[string]json.RawMessage{}, Dial: map[string]json.RawMessage{}}
+	n.cache = peerCache{Version: 1, Records: map[string]json.RawMessage{}, Dial: map[string]linkmgr.DialState{}}
 	data, err := os.ReadFile(filepath.Join(n.dir, "peers.cache"))
 	if err == nil {
 		if err = json.Unmarshal(data, &n.cache); err != nil {
@@ -303,11 +351,17 @@ func (n *runtimeNode) hint(h string, forget bool) error {
 		}
 	}
 	n.dirty = true
-	n.nextDial = time.Time{}
-	n.delay = 0
+	n.updateManager()
 	return nil
 }
 func (n *runtimeNode) saveCache() error {
+	if n.manager != nil {
+		dial := n.manager.DialCache()
+		if !maps.Equal(dial, n.cache.Dial) {
+			n.cache.Dial = dial
+			n.dirty = true
+		}
+	}
 	if !n.dirty {
 		return nil
 	}
@@ -333,15 +387,26 @@ func (n *runtimeNode) tick(now time.Time) {
 			continue
 		}
 		key := hex.EncodeToString(p.Key)
+		view := n.view.Load()
+		_, listed := view.members[key]
+		if (view.active && !listed && !now.Before(n.grace[key])) || (!view.active && p.Inbound) {
+			n.core.CloseLinksTo(p.Key)
+			continue
+		}
 		peers[key] = true
 		if !n.peers[key] {
 			n.warmup[key] = now.Add(4 * time.Second)
 		}
 		due, warming := n.warmup[key]
 		if refresh || !n.peers[key] || (warming && !now.Before(due)) {
+			n.sendDigest(p.Key)
 			n.sendHave(p.Key)
 			if warming && !now.Before(due) {
-				delete(n.warmup, key)
+				if _, confirmed := n.offers[key]; confirmed {
+					delete(n.warmup, key)
+				} else {
+					n.warmup[key] = now.Add(5 * time.Second)
+				}
 			}
 		}
 	}
@@ -367,18 +432,8 @@ func (n *runtimeNode) tick(now time.Time) {
 		_, m, _ := n.store.Snapshot()
 		n.syncServices(m)
 	}
+	n.refreshRecords(now)
 	n.retryRequests(now)
-	if len(peers) == 0 && !now.Before(n.nextDial) {
-		for _, raw := range n.cache.Bootstrap {
-			u, _ := hintURI(raw)
-			_ = n.core.CallPeer(u, "")
-		}
-		n.delay = min(60*time.Second, max(time.Second, 2*n.delay))
-		n.nextDial = now.Add(n.delay)
-	} else if len(peers) > 0 {
-		n.delay = 0
-		n.nextDial = time.Time{}
-	}
 	if !now.Before(n.nextSave) {
 		if err := n.saveCache(); err != nil {
 			n.log.Errorln("Saving peer cache:", err)

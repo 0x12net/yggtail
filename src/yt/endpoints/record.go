@@ -1,0 +1,266 @@
+// Package endpoints authenticates and exchanges a member's transport addresses.
+package endpoints
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"math"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/vishvananda/netlink"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
+	"golang.org/x/sys/unix"
+)
+
+const Context = "yggtail-endpoint-v1"
+const MaxRecord = 6 * 1024
+
+type Record struct {
+	V         int      `json:"v"`
+	ID        string   `json:"id"`
+	Key       string   `json:"key"`
+	Seq       uint64   `json:"seq"`
+	Endpoints []string `json:"endpoints"`
+	NAT       string   `json:"nat"`
+	Punch     bool     `json:"punch,omitempty"`
+}
+
+var overlay = netip.MustParsePrefix("fd5a::/16")
+var upstream = netip.MustParsePrefix("200::/7")
+var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
+
+func allowed(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !overlay.Contains(a) && !upstream.Contains(a) && a.Zone() == ""
+}
+func Public(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	a, err := netip.ParseAddr(u.Hostname())
+	return err != nil || allowed(a) && !a.Unmap().IsPrivate() && !carrierNAT.Contains(a.Unmap())
+}
+func Valid(raw string) bool {
+	if err := invite.ValidateURI(raw); err != nil {
+		return false
+	}
+	u, _ := url.Parse(raw)
+	if u.Port() == "" {
+		return false
+	}
+	h := u.Hostname()
+	if a, err := netip.ParseAddr(h); err == nil {
+		return allowed(a)
+	}
+	if len(h) > 253 {
+		return false
+	}
+	for _, part := range strings.Split(strings.TrimSuffix(h, "."), ".") {
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for _, c := range strings.ToLower(part) {
+			alpha := c >= 'a' && c <= 'z'
+			digit := c >= '0' && c <= '9'
+			if !alpha && !digit && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
+	var r Record
+	if len(raw) > MaxRecord {
+		return r, errors.New("endpoint record exceeds 6 KiB")
+	}
+	e, err := manifest.ParseEnvelope(raw)
+	if err != nil {
+		return r, err
+	}
+	if err = json.Unmarshal(e.Payload, &r); err != nil {
+		return r, err
+	}
+	if r.V != 1 || r.ID != id || !member(r.Key) || r.Seq == 0 || r.Endpoints == nil || len(r.Endpoints) > 16 || len(e.Sigs) != 1 {
+		return r, errors.New("invalid endpoint identity, sequence or address list")
+	}
+	if !slices.Contains([]string{"none", "cone", "symmetric", "unknown"}, r.NAT) {
+		return r, errors.New("invalid NAT type")
+	}
+	if _, err = e.Signers(Context, []string{r.Key}); err != nil {
+		return r, err
+	}
+	r.Endpoints = slices.DeleteFunc(r.Endpoints, func(s string) bool { return !Valid(s) })
+	return r, nil
+}
+func Issue(dir, id string, key ed25519.PrivateKey, uris []string, nat string, punch bool) (Record, []byte, error) {
+	path := filepath.Join(dir, "seq")
+	var prev uint64
+	b, err := os.ReadFile(path)
+	if err == nil {
+		prev, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return Record{}, nil, err
+	}
+	if prev == math.MaxUint64 {
+		return Record{}, nil, errors.New("endpoint sequence exhausted")
+	}
+	r := Record{V: 1, ID: id, Key: keys.PublicHex(key), Seq: max(prev+1, uint64(time.Now().UnixMilli())), Endpoints: uris, NAT: nat, Punch: punch}
+	if r.Endpoints == nil {
+		r.Endpoints = []string{}
+	}
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return r, nil, err
+	}
+	raw, err := manifest.SignEnvelope(Context, payload, key)
+	if err != nil {
+		return r, nil, err
+	}
+	if len(raw) > MaxRecord {
+		return r, nil, errors.New("endpoint record exceeds 6 KiB")
+	}
+	err = statefile.Write(path, []byte(strconv.FormatUint(r.Seq, 10)+"\n"), 0600)
+	return r, raw, err
+}
+
+// LocalIPs returns stable unicast interface addresses, globally reachable first.
+func LocalIPs(tun string) ([]netip.Addr, error) {
+	links, err := netlink.LinkList()
+	if err != nil {
+		return nil, err
+	}
+	var public, private []netip.Addr
+	for _, l := range links {
+		a := l.Attrs()
+		if a.Flags&net.FlagUp == 0 || a.Flags&net.FlagLoopback != 0 || a.Name == tun {
+			continue
+		}
+		skip := false
+		for _, p := range []string{"yggtail-", "docker", "veth", "br-", "virbr"} {
+			if strings.HasPrefix(a.Name, p) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		addresses, err := netlink.AddrList(l, netlink.FAMILY_ALL)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range addresses {
+			ip, ok := netip.AddrFromSlice(item.IP)
+			ip = ip.Unmap()
+			if !ok || !allowed(ip) || ip.Is6() && item.Flags&(unix.IFA_F_TEMPORARY|unix.IFA_F_DEPRECATED) != 0 {
+				continue
+			}
+			if ip.IsPrivate() || carrierNAT.Contains(ip) {
+				private = append(private, ip)
+			} else {
+				public = append(public, ip)
+			}
+		}
+	}
+	slices.SortFunc(public, netip.Addr.Compare)
+	slices.SortFunc(private, netip.Addr.Compare)
+	return append(public, private...), nil
+}
+
+func Collect(advertise, listeners, mappings, observed []string, local []netip.Addr, defaultPort int) []string {
+	result := []string{}
+	seen := map[string]bool{}
+	ports := map[string]string{}
+	add := func(s string) {
+		if len(result) < 16 && !seen[s] && Valid(s) {
+			result = append(result, s)
+			seen[s] = true
+		}
+	}
+	for _, s := range listeners {
+		u, err := url.Parse(s)
+		if err == nil && ports[u.Scheme] == "" {
+			ports[u.Scheme] = u.Port()
+		}
+	}
+	for _, s := range advertise {
+		if strings.Contains(s, "://") {
+			u, err := url.Parse(s)
+			if err == nil && u.Scheme == "wss" && u.Port() == "" {
+				u.Host = net.JoinHostPort(u.Hostname(), "443")
+				s = u.String()
+			}
+			add(s)
+			continue
+		}
+		host, port, err := net.SplitHostPort(s)
+		if err != nil {
+			host = s
+			port = ""
+		}
+		for _, scheme := range []string{"quic", "tls"} {
+			p := port
+			if p == "" {
+				p = ports[scheme]
+			}
+			if p == "" {
+				p = strconv.Itoa(defaultPort)
+			}
+			add(scheme + "://" + net.JoinHostPort(host, p))
+		}
+	}
+	for _, group := range [][]string{mappings, observed} {
+		for _, s := range group {
+			add(s)
+		}
+	}
+	var global, priv []string
+	for _, s := range listeners {
+		u, err := url.Parse(s)
+		if err != nil || u.Scheme == "ws" {
+			continue
+		}
+		a, err := netip.ParseAddr(u.Hostname())
+		if err != nil {
+			continue
+		}
+		ips := []netip.Addr{a}
+		if a.IsUnspecified() {
+			ips = local
+		}
+		for _, ip := range ips {
+			if a.Is4() && !ip.Is4() {
+				continue
+			}
+			uri := u.Scheme + "://" + net.JoinHostPort(ip.String(), u.Port())
+			if Public(uri) {
+				global = append(global, uri)
+			} else {
+				priv = append(priv, uri)
+			}
+		}
+	}
+	for _, group := range [][]string{global, priv} {
+		for _, s := range group {
+			add(s)
+		}
+	}
+	return result
+}

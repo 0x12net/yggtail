@@ -31,10 +31,10 @@ func usage(s string) error       { return cliError{2, errors.New(s)} }
 func negative(err error) error   { return cliError{1, err} }
 
 type options struct {
-	dir, id, domain, out, key, name, tags, file string
-	roots, hints                                []string
-	json, wait, forget, nostart                 bool
-	args                                        []string
+	dir, id, domain, out, key, name, tags, file, passFile string
+	roots, hints                                          []string
+	json, wait, forget, nostart, generate                 bool
+	args                                                  []string
 }
 
 func parseOptions(command string, args []string, w io.Writer) (options, error) {
@@ -49,9 +49,16 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "trust reset", "net init", "net publish":
 		f.StringVar(&o.id, "id", "", "network ID")
 	}
-	switch command {
-	case "run", "net invite":
+	if command == "join" || command == "net add-node" || command == "net invite" {
+		f.StringVar(&o.passFile, "passphrase-file", "", "invite passphrase file")
+	}
+	if command == "net add-node" {
+		f.BoolVar(&o.generate, "generate-key", false, "generate a node key and print its invite")
+	}
+	if command == "run" || command == "net invite" || command == "net add-node" {
 		f.Func("bootstrap", "bootstrap URI", func(s string) error { o.hints = append(o.hints, s); return nil })
+	}
+	switch command {
 	case "net init":
 		f.StringVar(&o.domain, "base-domain", "", "network DNS domain")
 	case "keygen":
@@ -106,6 +113,12 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	if err := f.Parse(flags); err != nil {
 		return o, cliError{2, err}
+	}
+	if o.generate && o.json {
+		return o, usage("key-bearing invites require text output")
+	}
+	if command == "net add-node" && !o.generate && (o.passFile != "" || len(o.hints) > 0) {
+		return o, usage("invite options require --generate-key")
 	}
 	if o.id != "" && !validID(o.id) {
 		return o, usage("invalid network ID")

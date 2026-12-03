@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ func (c cli) runNode(o options) error {
 		return err
 	}
 	logger := log.New(c.stderr, "", log.LstdFlags)
+	logger.SetCallDepth(2)
 	for _, level := range []string{"error", "warn", "info", "debug"} {
 		logger.EnableLevel(level)
 		if level == cfg.LogLevel {
@@ -54,6 +56,9 @@ func (c cli) join(o options) error {
 	var raw []byte
 	var err error
 	if o.file != "" {
+		if o.passFile != "" {
+			return usage("--passphrase-file requires an encrypted invite")
+		}
 		m, raw, err = localManifest(o.file)
 		if err != nil {
 			return err
@@ -61,7 +66,24 @@ func (c cli) join(o options) error {
 		i.ID = m.Network.ID
 		i.RootKeys = m.RootKeys
 	} else {
-		i, err = invite.Decode(o.args[0])
+		if invite.IsEncrypted(o.args[0]) {
+			var pass []byte
+			if o.passFile == "" {
+				pass, err = promptPassphrase()
+			} else {
+				pass, err = passphraseFile(o.passFile)
+			}
+			if err != nil {
+				return err
+			}
+			i, err = invite.DecodeEncrypted(o.args[0], pass)
+			clear(pass)
+		} else {
+			if o.passFile != "" {
+				return usage("--passphrase-file requires an encrypted invite")
+			}
+			i, err = invite.Decode(o.args[0])
+		}
 		if err != nil {
 			return err
 		}
@@ -74,7 +96,14 @@ func (c cli) join(o options) error {
 		return err
 	}
 	var key ed25519.PrivateKey
-	if o.key != "" {
+	if i.Key != "" {
+		if o.key != "" {
+			return usage("--key cannot be combined with an invite containing a key")
+		}
+		seed, _ := hex.DecodeString(i.Key)
+		key = ed25519.NewKeyFromSeed(seed)
+		clear(seed)
+	} else if o.key != "" {
 		key, err = c.loadKey(o.key)
 	} else {
 		key, err = keys.Generate()
@@ -134,7 +163,7 @@ func (c cli) join(o options) error {
 	}
 	fp := keys.Fingerprint(key.Public().(ed25519.PublicKey))
 	msg := "Joined network " + i.ID
-	if m == nil {
+	if m == nil && i.Key == "" {
 		msg += ". Send this to the admin: " + pub + " " + fp
 	}
 	if err = c.print(o, msg, map[string]string{"id": i.ID, "key": pub, "fp": fp}); err != nil {

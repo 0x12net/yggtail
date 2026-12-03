@@ -2,6 +2,17 @@
 
 yggtail runs a private IPv6 mesh on Linux. Each instance pins the root keys of one network. A signed manifest identifies its members. Build the combined daemon and CLI with `go build ./cmd/yggtail`.
 
+## Joining a Linux node
+
+On the admin machine, create a network with `yggtail net init --base-domain mesh.home`. For its first member, generate a key on the node with `yggtail keygen --out node.key`, register the printed public key with `yggtail net add-node --name gateway --key <public-key>`, then transfer `network.signed` to the node and run `yggtail join --manifest network.signed --key node.key`.
+
+For another member, use either invitation mode.
+
+- To keep the private key on the new machine, issue `yggtail net invite --bootstrap <gateway-uri>`. Run `yggtail join <invite>` on the machine, add its printed public key on the admin machine, and publish the updated manifest.
+- To pre-register an identity, run `yggtail net add-node --name laptop --generate-key --bootstrap <gateway-uri> --passphrase-file secret.txt`. Transfer the resulting invite privately and enter `yggtail join <invite>` on the laptop. It prompts for the passphrase. Supply `--passphrase-file` for unattended joins. A generated, unencrypted invitation carries the node's private key in reversible form.
+
+An optional `admin.hjson` in the admin working directory supplies default bootstrap addresses, for example `{bootstrap:["quic://gateway.example.net:23100"]}`. After a membership change, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait`. An invited member becomes active once it receives a signed manifest containing its public key.
+
 ## Rotating a root key
 
 1. On the admin machine, run `yggtail keygen --out next-root.key`. Record its public key and fingerprint.

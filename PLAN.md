@@ -1249,6 +1249,8 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 - In an isolated L2 segment, nodes connect via multicast.
 - A sniffer (`tcpdump`) in the LAN sees neither keys nor the port in beacons.
 
+**Local verification (2026-12-03):** Stage 3 passed the four-node invite, endpoint propagation, direct-link and cache-only restart scenario, plus the isolated-LAN encrypted beacon capture.
+
 ### Stage 4. NAT traversal
 
 | # | Task | Check |
@@ -1348,3 +1350,5 @@ Decisions that were not discussed separately but were made while preparing the s
 41. If a rotation manifest removes its own signer, the node records the previous signer and the exact accepted envelope hash in local trust state. This permits revalidation of that envelope after restart. New envelopes always require a current root.
 42. A second initial manifest announcement four seconds after a link appears lets the encrypted session finish establishing before waiting for periodic reconciliation.
 43. The firewall also drops new TCP packets without SYN on mesh-bound output and forwarded egress. This prevents a server keepalive from recreating a revoked conntrack flow in the reverse direction.
+44. Until a peer first advertises its serial, repeat the initial Have after session establishment. Exchange endpoint digests on activation and convergence to recover records missed while pending.
+45. Direct-link activity sampling discounts control traffic by checking traffic at the IPv6 packet boundary. Gossip alone cannot keep an idle direct link open.

@@ -6,6 +6,10 @@ func (m *Multicast) _applyOption(opt SetupOption) {
 	switch v := opt.(type) {
 	case MulticastInterface:
 		m.config._interfaces[v] = struct{}{}
+	case BeaconCodec: // yggtail: replace both wire-format operations together.
+		m.config.codec = &v
+	case InterfaceFilter: // yggtail: apply include and exclude globs to newly appearing interfaces.
+		m.config.filter = v
 	case GroupAddress:
 		m.config._groupAddr = v
 	}
@@ -28,3 +32,18 @@ type GroupAddress string
 
 func (a MulticastInterface) isSetupOption() {}
 func (a GroupAddress) isSetupOption()       {}
+
+// BeaconCodec supplies both packet operations for a private discovery protocol.
+// yggtail: the default advertisement still applies when this option is absent.
+type BeaconCodec struct {
+	Encode func(uint16) [][]byte
+	Decode func([]byte) (uint16, bool)
+}
+
+func (BeaconCodec) isSetupOption() {}
+
+// InterfaceFilter refines the configured multicast interface selection.
+// yggtail: evaluate globs on every interface rescan.
+type InterfaceFilter func(string) bool
+
+func (InterfaceFilter) isSetupOption() {}
