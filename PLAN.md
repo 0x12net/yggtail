@@ -1267,6 +1267,12 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 
 **Local verification (2026-12-03):** Two cone-NAT peers exchanged probe packets and established a direct QUIC link. Two symmetric-NAT peers continued exchanging data through the relay. The miniupnpd router bench verified UDP and TCP mapping creation, traffic and removal for IGDv2 and NAT-PMP.
 
+#### Stage 4 follow-up: observed addresses
+
+- 4.5 Correlate observations with the actual local QUIC socket. Require two independent observer IPs per socket. Test different stable mappings on two local ports, a destination-dependent mapping on one port, and ambiguous legacy responses.
+- 4.6 Send all observed endpoints in bounded, independently usable messages. Merge valid responses for the current nonce, tolerate duplicates and reordering, and replace old observations on refresh. Test more than 128 addresses and the extension message size limit.
+- Operational follow-up: run a separate 12–24 hour local soak with repeated path changes, resource sampling and recovery-time measurement. Short protocol regression runs cover different acceptance criteria.
+
 ### Stage 5 (not planned)
 
 Userspace mode (netstack, modeled on yggstack) with ACL inside ipv6rwc; exit node — a SOCKS5 proxy on a node with the `exit` tag. Not implemented without a separate owner's decision.
