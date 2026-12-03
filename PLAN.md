@@ -1228,6 +1228,8 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 - ACL examples 1–10 give the expected allow and deny on the test bench (scripted test).
 - Stopping the node returns DNS and nft to their original state.
 
+**Local verification (2026-12-03):** Stage 2 passed four-node DNS and ACL tests, live SSH revocation and the systemd-resolved routing checks in item 13.
+
 ### Stage 3. Automatic discovery
 
 | # | Task | Check |
@@ -1315,7 +1317,7 @@ Decisions that were not discussed separately but were made while preparing the s
 10. Hole punching: the client is the side with the smaller key; probe packets are non-QUIC (first byte `0x00`).
 11. UPnP: if the port is taken, +1…+9 are tried, then `AddAnyPortMapping`. PCP is not implemented.
 12. Integration with resolved and nftables is via `resolvectl` and `nft`, without D-Bus and nftables netlink libraries.
-13. The result of verifying resolved behavior (task 2.0: `~.`, resolver at the tun address, port 5353, two instances with `~.`) is recorded here.
+13. The local Debian test bench (systemd-resolved 252.39, task 2.0) confirmed that a link with `~.` receives unmatched queries exclusively over a default-route-only link. Resolvers on the local tun address answered on port 53 and via `[addr]:5353`. With `~.` on two links, both received the same query; the first successful answer was returned. The same bench verified the running DNS server in `domains`, `all` and `off` modes (task 2.6), routing updates after manifest changes, and cleanup after shutdown. Run `test/resolved/run.sh` to repeat the probes.
 14. WebSocket: a wss listener is not implemented; a `ws` listener is allowed on any address, but only as an explicitly specified full URI (owner's decision), behind a reverse proxy; externally `wss://` is announced via `advertise`. For a non-loopback address, a warning at startup.
 15. Duplicate links (including from blind beacons) are closed by the node with the larger key: it closes its own outgoing links when an incoming one exists.
 16. Bootstrap hints are stored in `peers.cache.bootstrap` (up to 8), survive restarts and are used only when there are no links.
@@ -1345,3 +1347,4 @@ Decisions that were not discussed separately but were made while preparing the s
 40. `config check` accepts either an explicit file or an instance ID. `config default --json` prints the effective defaults as a JSON object.
 41. If a rotation manifest removes its own signer, the node records the previous signer and the exact accepted envelope hash in local trust state. This permits revalidation of that envelope after restart. New envelopes always require a current root.
 42. A second initial manifest announcement four seconds after a link appears lets the encrypted session finish establishing before waiting for periodic reconciliation.
+43. The firewall also drops new TCP packets without SYN on mesh-bound output and forwarded egress. This prevents a server keepalive from recreating a revoked conntrack flow in the reverse direction.

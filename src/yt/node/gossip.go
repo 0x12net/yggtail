@@ -115,6 +115,7 @@ func (n *runtimeNode) accept(raw []byte) error {
 	n.setView(m, envelope)
 	v := n.view.Load()
 	if old.active && !v.active {
+		n.stopDNS()
 		n.stopTun()
 	} else if !old.active && v.active {
 		if err := n.startTun(); err != nil {
@@ -125,6 +126,7 @@ func (n *runtimeNode) accept(raw []byte) error {
 			return err
 		}
 	}
+	n.syncServices(m)
 	for _, p := range n.core.GetPeers() {
 		if !p.Up || len(p.Key) != ed25519.PublicKeySize {
 			continue

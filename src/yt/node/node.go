@@ -58,9 +58,11 @@ type request struct {
 	expires time.Time
 }
 type runtimeNode struct {
+	services
 	warmup                       map[string]time.Time
 	stopped                      bool
 	id, dir, self                string
+	prefix                       []byte
 	cfg                          config.Config
 	log                          core.Logger
 	core                         *core.Core
@@ -119,22 +121,29 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if st.ID != id {
 		return errors.New("trust id differs from instance id")
 	}
-	if cfg.Firewall != "none" {
-		return errors.New("nftables not implemented yet: set firewall to none to run this stage")
-	}
 	local := &upstream.NodeConfig{PrivateKey: upstream.KeyBytes(key)}
 	if err := local.GenerateSelfSignedCertificate(); err != nil {
 		return err
 	}
 	address.SetPrefix(0xfd, 0x5a, rawID[0])
 	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, grace: map[string]time.Time{}, fatal: make(chan error, 1)}
+	n.prefix = []byte{0xfd, 0x5a, rawID[0]}
 	n.warmup = make(map[string]time.Time)
 	n.setView(m, envelope)
 	if err = n.loadCache(bootstrap); err != nil {
 		return err
 	}
+	if err := n.checkRoute(); err != nil {
+		return err
+	}
+	if err := n.prepareFirewall(); err != nil {
+		return err
+	}
 	n.core, err = core.New(local.Certificate, logger, core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
 	if err != nil {
+		if n.firewall != nil {
+			_ = n.firewall.Remove()
+		}
 		return err
 	}
 	defer func() {
@@ -142,7 +151,13 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		n.stopped = true
 		n.mu.Unlock()
 		n.core.SetExtHandler(nil)
+		n.stopDNS()
 		n.stopTun()
+		if n.firewall != nil {
+			if err := n.firewall.Remove(); err != nil {
+				logger.Errorln("Removing firewall:", err)
+			}
+		}
 		n.core.Stop()
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -182,6 +197,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		}
 	}
 
+	n.syncServices(m)
 	go func() {
 		p := make([]byte, 65535)
 		for {
@@ -199,7 +215,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	defer func() { _ = adm.Stop() }()
-	logger.Warnln("DNS, endpoint discovery, multicast and NAT traversal are not implemented yet")
+	logger.Warnln("Endpoint discovery, multicast and NAT traversal are not implemented yet")
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -233,8 +249,8 @@ func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
 		for _, node := range m.Nodes {
 			k, _ := keys.ParsePublic(node.Key)
 			v.members[node.Key] = node
-			v.addresses[*address.AddrForKey(k)] = k
-			v.subnets[*address.SubnetForKey(k)] = k
+			v.addresses[*address.AddrForKeyWithPrefix(n.prefix, k)] = k
+			v.subnets[*address.SubnetForKeyWithPrefix(n.prefix, k)] = k
 		}
 		_, v.active = v.members[n.self]
 	}
@@ -346,6 +362,10 @@ func (n *runtimeNode) tick(now time.Time) {
 			n.core.CloseLinksTo(k)
 			delete(n.grace, key)
 		}
+	}
+	if (n.aclError != "" || n.dnsError != "") && !now.Before(n.retry) {
+		_, m, _ := n.store.Snapshot()
+		n.syncServices(m)
 	}
 	n.retryRequests(now)
 	if len(peers) == 0 && !now.Before(n.nextDial) {

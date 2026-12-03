@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"io"
 	"net"
 	"net/url"
@@ -15,8 +14,10 @@ import (
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
 func adminCall(path, method string, args any) (json.RawMessage, error) {
@@ -63,7 +64,7 @@ func (c cli) online(cmd string, o options) error {
 		sock = u.Path
 	}
 	args := map[string]any{}
-	method := map[string]string{"status": "getStatus", "peers": "getLinks", "nodes": "getNodes", "connect": "connect", "net publish": "publishManifest"}[cmd]
+	method := map[string]string{"status": "getStatus", "peers": "getLinks", "nodes": "getNodes", "connect": "connect", "acl show": "aclShow", "acl check": "getManifest", "net publish": "publishManifest"}[cmd]
 	var serial uint64
 	switch cmd {
 	case "connect":
@@ -91,6 +92,14 @@ func (c cli) online(cmd string, o options) error {
 		return err
 	}
 	switch cmd {
+	case "acl check":
+		return c.checkACL(o, raw)
+	case "acl show":
+		var script string
+		if err := json.Unmarshal(raw, &script); err != nil {
+			return err
+		}
+		return c.print(o, strings.TrimSuffix(script, "\n"), script)
 	case "connect":
 		var result struct {
 			OK    bool
@@ -199,6 +208,36 @@ func display(w io.Writer, v any, indent string) error {
 	default:
 		_, err := fmt.Fprintln(w, v)
 		return err
+	}
+	return nil
+}
+
+var errDenied = errors.New("access denied")
+
+func (c cli) checkACL(o options, raw json.RawMessage) error {
+	m, _, err := manifest.Decode(raw)
+	if err != nil {
+		return err
+	}
+	policy, err := acl.Compile(m)
+	if err != nil {
+		return err
+	}
+	index, allow, err := policy.Check(o.args[0], o.args[1], o.args[2])
+	if err != nil {
+		return usage(err.Error())
+	}
+	text := "deny"
+	result := map[string]any{"allow": allow}
+	if allow {
+		text = fmt.Sprintf("allow (acl[%d])", index)
+		result["rule"] = index
+	}
+	if err := c.print(o, text, result); err != nil {
+		return err
+	}
+	if !allow {
+		return errDenied
 	}
 	return nil
 }

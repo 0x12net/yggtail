@@ -46,7 +46,7 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	f.BoolVar(&o.json, "json", false, "print JSON")
 	switch command {
-	case "run", "status", "peers", "nodes", "connect", "trust reset", "net init", "net publish":
+	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "trust reset", "net init", "net publish":
 		f.StringVar(&o.id, "id", "", "network ID")
 	}
 	switch command {
@@ -114,6 +114,8 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	switch command {
 	case "join", "net publish", "net verify":
 		max = 1
+	case "acl check":
+		min, max = 3, 3
 	case "net root add", "net root remove", "connect":
 		min, max = 1, 1
 	}
@@ -135,10 +137,8 @@ func (c cli) command(cmd string, args []string) int {
 			err = c.reset(o)
 		case "run":
 			err = c.runNode(o)
-		case "status", "peers", "nodes", "connect", "net publish":
+		case "status", "peers", "nodes", "connect", "net publish", "acl show", "acl check":
 			err = c.online(cmd, o)
-		case "acl show", "acl check":
-			err = errors.New("ACL is not implemented yet")
 		default:
 			err = c.offline(cmd, o)
 		}
@@ -148,6 +148,9 @@ func (c cli) command(cmd string, args []string) int {
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
+	}
+	if errors.Is(err, errDenied) {
+		return 1
 	}
 	fmt.Fprintln(c.stderr, err)
 	var ce cliError

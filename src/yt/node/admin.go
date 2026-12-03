@@ -85,7 +85,7 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 	return a, err
 }
 func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
-	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect"} {
+	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect", "aclShow"} {
 		if err := a.AddHandler(name, name, nil, func(raw json.RawMessage) (any, error) {
 			n.mu.Lock()
 			defer n.mu.Unlock()
@@ -102,6 +102,11 @@ func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
 func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 	v := n.view.Load()
 	switch name {
+	case "aclShow":
+		if n.firewall == nil {
+			return "firewall disabled", nil
+		}
+		return n.firewall.Show()
 	case "getManifest":
 		if v.raw == nil {
 			return nil, errors.New("no manifest")
@@ -150,7 +155,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 		}
 		subnet := n.core.Subnet()
-		return map[string]any{"id": n.id, "serial": v.serial, "stale_trust": n.store.Stale(), "state": state, "root_fps": fps, "acl": "none", "dns": "off", "nat": "unknown", "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+		return map[string]any{"id": n.id, "serial": v.serial, "stale_trust": n.store.Stale(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "dns": n.dnsStatus(), "nat": "unknown", "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
 	case "getLinks":
 		return n.links(n.core.GetPeers()), nil
 	case "getNodes":
@@ -163,7 +168,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 			for _, node := range m.Nodes {
 				k, _ := keys.ParsePublic(node.Key)
-				list = append(list, map[string]any{"address": net.IP(address.AddrForKey(k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": false, "online": online[node.Key]})
+				list = append(list, map[string]any{"address": net.IP(address.AddrForKeyWithPrefix(n.prefix, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": false, "online": online[node.Key]})
 			}
 		}
 		return list, nil

@@ -1,0 +1,61 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+)
+
+func TestACLCheckOutput(t *testing.T) {
+	f := testCLI(t)
+	root, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{
+		Network:  manifest.Network{ID: "3c", BaseDomain: "unit.test", Serial: 1},
+		RootKeys: []string{keys.PublicHex(root)},
+		Nodes:    []manifest.Node{{Name: "nas", Key: keys.PublicHex(node)}},
+		ACL:      []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}},
+	}
+	raw, err := manifest.Sign(&m, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		port, expected string
+		denied         bool
+	}{{"tcp/22", "allow (acl[0])", false}, {"udp/22", "deny", true}} {
+		o := options{args: []string{"nas", "nas", tt.port}}
+		f.out.Reset()
+		err := f.checkACL(o, raw)
+		if errors.Is(err, errDenied) != tt.denied || (err != nil && !tt.denied) {
+			t.Fatal(err)
+		}
+		if text := strings.TrimSpace(f.out.String()); text != tt.expected {
+			t.Fatal(text)
+		}
+		f.out.Reset()
+		o.json = true
+		_ = f.checkACL(o, raw)
+		var result struct {
+			Allow bool
+			Rule  *int
+		}
+		if err := json.Unmarshal(f.out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Allow == tt.denied || (result.Rule == nil) != tt.denied || (result.Rule != nil && *result.Rule != 0) {
+			t.Fatal(result)
+		}
+	}
+	f.call(t, 2, "acl check", "nas", "nas")
+}

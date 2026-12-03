@@ -56,11 +56,32 @@ func hintURI(raw string) (*url.URL, error) {
 	return u, err
 }
 
-func (n *runtimeNode) startTun() error {
-	name := n.cfg.Tun.Name
-	if name == "" {
-		name = "yggtail-" + n.id
+// Reject another interface's mesh route before changing host network state.
+func (n *runtimeNode) checkRoute() error {
+	routes, err := netlink.RouteList(nil, netlink.FAMILY_V6)
+	if err != nil {
+		return err
 	}
+	var raw [16]byte
+	copy(raw[:], n.prefix)
+	mesh := netip.PrefixFrom(netip.AddrFrom16(raw), 23)
+	for _, r := range routes {
+		if r.Dst == nil {
+			continue
+		}
+		bits, _ := r.Dst.Mask.Size()
+		if bits != 23 {
+			continue
+		}
+		a, ok := netip.AddrFromSlice(r.Dst.IP)
+		if ok && netip.PrefixFrom(a, bits).Masked() == mesh {
+			return fmt.Errorf("network route %s already exists on interface %d", mesh, r.LinkIndex)
+		}
+	}
+	return nil
+}
+func (n *runtimeNode) startTun() error {
+	name := n.tunName()
 	dev := &netlink.Tuntap{LinkAttrs: netlink.LinkAttrs{Name: name}, Mode: netlink.TUNTAP_MODE_TUN, Flags: netlink.TUNTAP_NO_PI, NonPersist: true, Queues: 1}
 	if err := netlink.LinkAdd(dev); err != nil {
 		return fmt.Errorf("create tun %s: %w", name, err)

@@ -106,3 +106,23 @@ Under certain circumstances, this exception permits distribution of binaries
 that are (statically or dynamically) linked with this code, without requiring
 the distribution of Minimal Corresponding Source or Minimal Application Code.
 For more details, see: [LICENSE](LICENSE).
+
+## DNS for a yggtail instance
+
+The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-3c`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
+
+With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id 3c`. For example, for the base domain `test.lab` and an instance listening at `fd5a:3c00::1234` on port 5353, use the following dnsmasq rule.
+
+```ini
+server=/test.lab/fd5a:3c00::1234#5353
+```
+
+For Unbound, configure a forward zone.
+
+```text
+forward-zone:
+    name: "test.lab."
+    forward-addr: fd5a:3c00::1234@5353
+```
+
+Add the same routes for exact aliases and fixed suffixes outside the base domain. Use the actual address, port and domains of your instance. Set explicit upstream servers in `dns.nameservers` when the host's only system nameserver points back to yggtail.

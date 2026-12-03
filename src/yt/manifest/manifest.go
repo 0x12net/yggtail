@@ -147,6 +147,9 @@ func (m *Manifest) Validate() ([]string, error) {
 				if _, err := regexp.Compile(expr); err != nil {
 					return nil, err
 				}
+				if _, warning := RegexSuffix(s); warning != "" {
+					warnings = append(warnings, warning)
+				}
 			case strings.HasPrefix(s, "*."):
 				if !validDNS(s[2:]) {
 					return nil, fmt.Errorf("invalid wildcard domain %q", s)
