@@ -23,6 +23,8 @@ type SelfInfo struct {
 }
 
 type PeerInfo struct {
+	LocalAddr     string // yggtail: actual local transport socket.
+	LinkID        string // yggtail: shared QUIC connection identifier for observed addresses.
 	RemoteAddr    string // yggtail: actual remote transport address.
 	URI           string
 	Up            bool
@@ -89,6 +91,11 @@ func (c *Core) GetPeers() []PeerInfo {
 			peerinfo.LastErrorTime = state._errtime
 			if c := state._conn; c != nil {
 				conn = c
+				peerinfo.LocalAddr = c.LocalAddr().String()
+				if qc, ok := c.Conn.(*linkQUICStream); ok {
+					peerinfo.LinkID = qc.linkID
+					peerinfo.LocalAddr = qc.socketAddr
+				}
 				peerinfo.RemoteAddr = c.RemoteAddr().String() // yggtail: expose the observed transport endpoint.
 				peerinfo.Up = true
 				peerinfo.Inbound = state.linkType == linkTypeIncoming

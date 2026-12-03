@@ -4,7 +4,6 @@ package natt
 import (
 	"net/netip"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -13,54 +12,106 @@ type Observation struct {
 	Address   netip.AddrPort
 	Transport string
 	At        time.Time
+	Socket    netip.AddrPort // Local QUIC socket identified by the observed link.
 }
 
-// Summarize requires independent observer addresses before classifying a UDP mapping.
-func Summarize(observations []Observation, local []netip.Addr, udp, tcp []uint16, now time.Time) (string, []string, []netip.AddrPort) {
-	sources := map[netip.Addr]bool{}
-	ports := map[uint16]bool{}
-	var candidates []netip.AddrPort
-	var advertised []string
-	allLocal := true
+func unmap(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+// classify compares views of one socket from different observer IPs.
+func classify(socket netip.AddrPort, views map[netip.Addr]netip.AddrPort, local []netip.Addr) string {
+	if len(views) < 2 {
+		return "unknown"
+	}
+	var first netip.AddrPort
+	allLocal, sameAddress, samePort := true, true, true
+	for _, ap := range views {
+		if !ap.IsValid() { // A single observer reported conflicting mappings.
+			return "unknown"
+		}
+		if !first.IsValid() {
+			first = ap
+		}
+		sameAddress = sameAddress && ap == first
+		samePort = samePort && ap.Port() == first.Port()
+		localIP := socket.Addr() == ap.Addr() || (socket.Addr().IsUnspecified() && slices.Contains(local, ap.Addr()))
+		allLocal = allLocal && localIP && ap.Port() == socket.Port()
+	}
+	switch {
+	case allLocal:
+		return "none"
+	case sameAddress:
+		return "cone"
+	case !samePort:
+		return "symmetric"
+	default:
+		return "unknown"
+	}
+}
+
+// Summarize advertises stable mappings separately for every active listener.
+// A usable listener suffices for a direct path. Only report symmetric when all
+// listeners have independently shown destination-dependent port mappings.
+func Summarize(observations []Observation, local []netip.Addr, udp []netip.AddrPort, tcp []uint16, now time.Time) (string, []string, []netip.AddrPort) {
+	views := make(map[netip.AddrPort]map[netip.Addr]netip.AddrPort, len(udp))
+	for _, socket := range udp {
+		views[unmap(socket)] = make(map[netip.Addr]netip.AddrPort)
+	}
+	candidateSet := map[netip.AddrPort]bool{}
+	advertisedSet := map[string]bool{}
 	for _, o := range observations {
-		if now.Sub(o.At) > 11*time.Minute {
+		if now.Sub(o.At) > 11*time.Minute || !o.Address.IsValid() || !o.Source.IsValid() {
 			continue
 		}
-		ap := o.Address
+		ap := unmap(o.Address)
 		switch o.Transport {
 		case "quic":
-			sources[o.Source] = true
-			ports[ap.Port()] = true
-			if !slices.Contains(candidates, ap) {
-				candidates = append(candidates, ap)
+			v, ok := views[unmap(o.Socket)]
+			if !ok {
+				continue
 			}
-			allLocal = allLocal && slices.Contains(local, ap.Addr()) && slices.Contains(udp, ap.Port())
+			source := o.Source.Unmap()
+			candidateSet[ap] = true
+			if prev, seen := v[source]; seen && prev != ap {
+				v[source] = netip.AddrPort{}
+			} else {
+				v[source] = ap
+			}
 		case "tls":
 			if slices.Contains(tcp, ap.Port()) {
-				s := "tls://" + ap.String()
-				if !slices.Contains(advertised, s) {
-					advertised = append(advertised, s)
-				}
+				advertisedSet["tls://"+ap.String()] = true
+			}
+		}
+	}
+	kinds := map[string]bool{}
+	for socket, v := range views {
+		kind := classify(socket, v, local)
+		kinds[kind] = true
+		if kind == "cone" || kind == "none" {
+			for _, ap := range v {
+				advertisedSet["quic://"+ap.String()] = true
 			}
 		}
 	}
 	nat := "unknown"
-	if len(sources) >= 2 {
-		switch {
-		case allLocal:
-			nat = "none"
-		case len(candidates) == 1:
-			nat = "cone"
-		case len(ports) > 1:
-			nat = "symmetric"
-		}
+	switch {
+	case kinds["none"]:
+		nat = "none"
+	case kinds["cone"]:
+		nat = "cone"
+	case kinds["symmetric"] && !kinds["unknown"]:
+		nat = "symmetric"
 	}
-	if nat == "cone" || nat == "none" {
-		for _, ap := range candidates {
-			advertised = append(advertised, "quic://"+ap.String())
-		}
+	var advertised []string
+	for s := range advertisedSet {
+		advertised = append(advertised, s)
 	}
-	sort.Strings(advertised)
+	var candidates []netip.AddrPort
+	for ap := range candidateSet {
+		candidates = append(candidates, ap)
+	}
+	slices.Sort(advertised)
 	slices.SortFunc(candidates, netip.AddrPort.Compare)
 	return nat, advertised, candidates
 }

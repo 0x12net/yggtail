@@ -408,7 +408,7 @@ A new session protocol type on top of ironwood. Changes to core are described in
 | `0x11` | `EndpointGet` | `{"keys":["<hex key>",…]}` (up to 64) | `EndpointRecords` |
 | `0x12` | `EndpointRecords` | `{"r":[<envelope>,…]}` | — |
 | `0x20` | `ObservedReq` | `{"n":<uint64 nonce>}` | `ObservedResp` |
-| `0x21` | `ObservedResp` | `{"n":nonce,"a":["<host:port>",…],"t":["quic",…]}` | — |
+| `0x21` | `ObservedResp` | `{"n":nonce,"a":["<host:port>",…],"t":["quic",…],"l":["<link-id>",…]}` | — |
 | `0x30` | `PunchOffer` | `{"n":nonce,"c":["<ip:port>",…]}` | `PunchAnswer` |
 | `0x31` | `PunchAnswer` | `{"n":nonce,"c":["<ip:port>",…]}` | — |
 
@@ -456,7 +456,9 @@ A new session protocol type on top of ironwood. Changes to core are described in
 - The node collects responses per transport:
   - for `quic` links: the UDP address of the QUIC socket;
   - for `tls` links: the TCP address. It is used only as an endpoint candidate if the port matches the port of the `tls` listener.
-- **NAT type detection** from UDP responses of at least two neighbors with different IPs:
+- An optional parallel array `l` identifies each QUIC connection using the hex encoding of 16 bytes from the TLS exporter `EXPORTER-yggtail-observed-link-v1` with empty context. The receiver matches it to the live connection, local UDP socket and observer IP. TLS entries carry an empty ID. Legacy reports are accepted only when attribution is unambiguous.
+- Senders split observations into independently usable messages of at most 128 rows and 60 KiB each. A receiver replaces the previous sample on the first valid response to a new nonce and merges subsequent chunks, including reordered or duplicate deliveries.
+- **NAT type detection** per listening socket from UDP responses of at least two neighbors with different IPs:
   - all responses equal the local socket address → `none`;
   - external address and port are the same for all neighbors → `cone`;
   - ports differ → `symmetric`;
@@ -1271,6 +1273,7 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 
 - 4.5 Correlate observations with the actual local QUIC socket. Require two independent observer IPs per socket. Test different stable mappings on two local ports, a destination-dependent mapping on one port, and ambiguous legacy responses.
 - 4.6 Send all observed endpoints in bounded, independently usable messages. Merge valid responses for the current nonce, tolerate duplicates and reordering, and replace old observations on refresh. Test more than 128 addresses and the extension message size limit.
+- Local acceptance (2026-12-03): tasks 4.5 and 4.6 passed the two-socket classification tests, live QUIC socket identification, reordered and duplicated 280-row response, and both four-node NAT scenarios.
 - Operational follow-up: run a separate 12–24 hour local soak with repeated path changes, resource sampling and recovery-time measurement. Short protocol regression runs cover different acceptance criteria.
 
 ### Stage 5 (not planned)

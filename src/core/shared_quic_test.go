@@ -25,23 +25,33 @@ func TestSharedQUICPort(t *testing.T) {
 		return c
 	}
 	a, b := newCore(true), newCore(true)
-	listen := func(c *Core) *Listener {
-		u, _ := url.Parse("quic://127.0.0.1:0")
+	listen := func(c *Core, host string) *Listener {
+		u, _ := url.Parse("quic://" + host + ":0")
 		l, err := c.Listen(u, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return l
 	}
-	la, lb := listen(a), listen(b)
-	u, _ := url.Parse("quic://" + la.Addr().String())
+	la, lb := listen(a, "0.0.0.0"), listen(b, "127.0.0.1")
+	// A wildcard listener must report the bound socket even when a datagram
+	// arrives on a specific interface.
+	target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: la.Addr().(*net.UDPAddr).Port}
+	u, _ := url.Parse("quic://" + target.String())
 	if err := b.CallPeer(u, ""); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		peers := a.GetPeers()
-		if len(peers) == 1 && peers[0].Up && peers[0].Key.Equal(b.PublicKey()) {
+		peers, outgoing := a.GetPeers(), b.GetPeers()
+		if len(peers) == 1 && peers[0].Up && peers[0].Key.Equal(b.PublicKey()) &&
+			len(outgoing) == 1 && outgoing[0].Up && outgoing[0].Key.Equal(a.PublicKey()) {
+			if peers[0].LocalAddr != la.Addr().String() || outgoing[0].LocalAddr != lb.Addr().String() {
+				t.Fatalf("wrong local sockets: %s and %s", peers[0].LocalAddr, outgoing[0].LocalAddr)
+			}
+			if len(peers[0].LinkID) != 32 || peers[0].LinkID != outgoing[0].LinkID {
+				t.Fatalf("QUIC link identifiers differ or are missing: %q and %q", peers[0].LinkID, outgoing[0].LinkID)
+			}
 			if peers[0].RemoteAddr != lb.Addr().String() {
 				t.Fatalf("outgoing source %s != %s", peers[0].RemoteAddr, lb.Addr())
 			}
@@ -72,7 +82,7 @@ func TestSharedQUICPort(t *testing.T) {
 	}()
 	probe := []byte{0, 'y', 't'}
 	for {
-		if _, err := tb[0].WriteTo(probe, la.Addr()); err != nil {
+		if _, err := tb[0].WriteTo(probe, target); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -90,7 +100,7 @@ done:
 		t.Fatal("closed listen socket still exported")
 	}
 	ordinary := newCore(false)
-	listen(ordinary)
+	listen(ordinary, "127.0.0.1")
 	if len(ordinary.QUICTransports()) != 0 {
 		t.Fatal("upstream QUIC unexpectedly in shared mode")
 	}

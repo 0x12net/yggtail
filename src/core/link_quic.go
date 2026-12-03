@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,6 +27,19 @@ type linkQUIC struct {
 type linkQUICStream struct {
 	*quic.Conn
 	*quic.Stream
+	linkID     string
+	socketAddr string // Bound UDP socket, including wildcard binds.
+}
+
+// The exporter binds the identifier to this handshake on both sides of a NAT.
+func newLinkQUICStream(conn *quic.Conn, stream *quic.Stream, local net.Addr) *linkQUICStream {
+	state := conn.ConnectionState().TLS
+	id, err := state.ExportKeyingMaterial("EXPORTER-yggtail-observed-link-v1", nil, 16)
+	s := &linkQUICStream{Conn: conn, Stream: stream, socketAddr: local.String()}
+	if err == nil {
+		s.linkID = hex.EncodeToString(id)
+	}
+	return s
 }
 
 func (s *linkQUICStream) Close() error {
@@ -91,7 +105,8 @@ func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, option
 		var qc *quic.Conn
 		var err error
 		target := &net.UDPAddr{IP: ip, Port: port}
-		if transport := l.transportFor(target); transport != nil {
+		transport := l.transportFor(target)
+		if transport != nil {
 			qc, err = transport.Dial(ctx, target, tlsconfig, l.quicconfig)
 		} else {
 			qc, err = quic.DialAddr(ctx, hostport, tlsconfig, l.quicconfig)
@@ -104,10 +119,11 @@ func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, option
 			_ = qc.CloseWithError(1, "stream error")
 			return nil, err
 		}
-		return &linkQUICStream{
-			Conn:   qc,
-			Stream: qs,
-		}, nil
+		local := qc.LocalAddr()
+		if transport != nil {
+			local = transport.Conn.LocalAddr()
+		}
+		return newLinkQUICStream(qc, qs, local), nil
 	})
 }
 
@@ -138,13 +154,13 @@ func (l *linkQUIC) listen(ctx context.Context, url *url.URL, _ string) (net.List
 			if err != nil {
 				return
 			}
-			go l.waitForStream(ctx, qc, ch)
+			go l.waitForStream(ctx, qc, ql.Addr(), ch)
 		}
 	}()
 	return lql, nil
 }
 
-func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, ch chan *linkQUICStream) {
+func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, local net.Addr, ch chan *linkQUICStream) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	qs, err := qc.AcceptStream(ctx)
@@ -153,10 +169,7 @@ func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, ch chan *li
 		return
 	}
 	select {
-	case ch <- &linkQUICStream{
-		Conn:   qc,
-		Stream: qs,
-	}:
+	case ch <- newLinkQUICStream(qc, qs, local):
 	case <-ctx.Done():
 		_ = qc.CloseWithError(1, "stream not created")
 	}

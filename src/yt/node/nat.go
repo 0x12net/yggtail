@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
@@ -26,6 +27,11 @@ type nonceRequest struct {
 	Nonce  uint64
 	Expiry time.Time
 }
+type observedRequest struct {
+	nonceRequest
+	received bool
+}
+
 type natState struct {
 	natWorkers     sync.WaitGroup
 	natContext     context.Context
@@ -33,7 +39,7 @@ type natState struct {
 	mappingChanges chan []string
 	mapped         []string
 	observations   map[string][]natt.Observation
-	expected       map[string]nonceRequest
+	expected       map[string]observedRequest
 	nextObserved   time.Time
 	offersSent     map[string]nonceRequest
 	punchRetry     map[string]time.Time
@@ -50,7 +56,7 @@ func (n *runtimeNode) initNAT(ctx context.Context) {
 	n.natContext = ctx
 	n.natType = "unknown"
 	n.observations = map[string][]natt.Observation{}
-	n.expected = map[string]nonceRequest{}
+	n.expected = map[string]observedRequest{}
 	n.offersSent = map[string]nonceRequest{}
 	n.punchRetry = map[string]time.Time{}
 	n.punchDelay = map[string]time.Duration{}
@@ -105,7 +111,7 @@ func (n *runtimeNode) natTick(now time.Time, peers map[string]bool) {
 			if refresh || !n.peers[k] || (!seen && (!waiting || now.After(expected.Expiry))) {
 				to, _ := keys.ParsePublic(k)
 				v := nonce()
-				n.expected[k] = nonceRequest{v, now.Add(15 * time.Second)}
+				n.expected[k] = observedRequest{nonceRequest: nonceRequest{v, now.Add(15 * time.Second)}}
 				n.sendJSON(to, ext.ObservedReq, map[string]any{"n": v})
 			}
 		}
@@ -140,24 +146,97 @@ func (n *runtimeNode) summarize(local []netip.Addr) {
 	for _, o := range n.observations {
 		obs = append(obs, o...)
 	}
-	var udp, tcp []uint16
+	var udp []netip.AddrPort
+	for _, tr := range n.core.QUICTransports() {
+		if a, ok := tr.Conn.LocalAddr().(*net.UDPAddr); ok {
+			udp = append(udp, canonicalSocket(a.AddrPort()))
+		}
+	}
+	var tcp []uint16
 	for _, s := range listenerURIs(n.cfg.Listen, n.prefix[2]) {
 		u, _ := url.Parse(s)
 		port, _ := strconv.ParseUint(u.Port(), 10, 16)
-		switch u.Scheme {
-		case "quic":
-			udp = append(udp, uint16(port))
-		case "tls":
+		if u.Scheme == "tls" {
 			tcp = append(tcp, uint16(port))
 		}
 	}
 	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, time.Now())
 }
 
-type observedMessage struct {
-	N         uint64   `json:"n"`
-	Addresses []string `json:"a,omitempty"`
-	Types     []string `json:"t,omitempty"`
+func canonicalSocket(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+type observedLink struct {
+	kind, id       string
+	remote, socket netip.AddrPort
+}
+
+func observationLinks(peers []core.PeerInfo, from ed25519.PublicKey) []observedLink {
+	var links []observedLink
+	for _, p := range peers {
+		if !p.Up || !p.Key.Equal(from) {
+			continue
+		}
+		u, err := url.Parse(p.URI)
+		if err != nil || (u.Scheme != "quic" && u.Scheme != "tls") {
+			continue
+		}
+		remote, err := netip.ParseAddrPort(p.RemoteAddr)
+		if err != nil {
+			continue
+		}
+		socket, err := netip.ParseAddrPort(p.LocalAddr)
+		if err != nil {
+			continue
+		}
+		links = append(links, observedLink{u.Scheme, p.LinkID, canonicalSocket(remote), canonicalSocket(socket)})
+	}
+	return links
+}
+
+func acceptObservations(links []observedLink, msg observedMessage, now time.Time) []natt.Observation {
+	count := len(msg.Addresses)
+	if (len(msg.Types) != 0 && len(msg.Types) != count) || (len(msg.Links) != 0 && len(msg.Links) != count) {
+		return nil
+	}
+	byID := make(map[string]observedLink)
+	legacy := make(map[string]observedLink)
+	ambiguous := make(map[string]bool)
+	for _, link := range links {
+		if link.id != "" {
+			byID[link.id] = link
+		}
+		prev, ok := legacy[link.kind]
+		if ok && (prev.remote.Addr() != link.remote.Addr() || (link.kind == "quic" && prev.socket != link.socket)) {
+			ambiguous[link.kind] = true
+		}
+		legacy[link.kind] = link
+	}
+	var observations []natt.Observation
+	for i, s := range msg.Addresses {
+		typ := ""
+		if len(msg.Types) > 0 {
+			typ = msg.Types[i]
+		} else if len(legacy) == 1 {
+			typ = links[0].kind
+		}
+		link, ok := legacy[typ]
+		if len(msg.Links) > 0 && msg.Links[i] != "" {
+			link, ok = byID[msg.Links[i]]
+		} else if ambiguous[typ] {
+			continue
+		}
+		if !ok || link.kind != typ {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(s)
+		if err != nil || !endpoints.Valid("quic://"+ap.String()) {
+			continue
+		}
+		observations = append(observations, natt.Observation{Source: link.remote.Addr(), Socket: link.socket, Address: canonicalSocket(ap), Transport: typ, At: now})
+	}
+	return observations
 }
 
 func (n *runtimeNode) observe(from ed25519.PublicKey, sub byte, b []byte) {
@@ -167,68 +246,44 @@ func (n *runtimeNode) observe(from ed25519.PublicKey, sub byte, b []byte) {
 	}
 	k := hex.EncodeToString(from)
 	now := time.Now()
-	var source netip.Addr
-	var scheme string
-	var mixed bool
-	response := observedMessage{N: msg.N}
-	for _, p := range n.core.GetPeers() {
-		if !p.Up || !p.Key.Equal(from) {
-			continue
-		}
-		u, err := url.Parse(p.URI)
-		if err != nil || (u.Scheme != "quic" && u.Scheme != "tls") {
-			continue
-		}
-		ap, err := netip.ParseAddrPort(p.RemoteAddr)
-		if err != nil {
-			continue
-		}
-		source = ap.Addr().Unmap()
-		if scheme != "" && scheme != u.Scheme {
-			mixed = true
-		}
-		scheme = u.Scheme
-		if len(response.Addresses) >= 128 {
-			continue
-		}
-		response.Addresses = append(response.Addresses, ap.String())
-		response.Types = append(response.Types, u.Scheme)
-	}
-	if !source.IsValid() {
+	links := observationLinks(n.core.GetPeers(), from)
+	if len(links) == 0 {
 		return
 	}
 	if sub == ext.ObservedReq {
-		n.sendJSON(from, ext.ObservedResp, response)
+		response := observedMessage{N: msg.N}
+		for _, link := range links {
+			response.Addresses = append(response.Addresses, link.remote.String())
+			response.Types = append(response.Types, link.kind)
+			response.Links = append(response.Links, link.id)
+		}
+		observedChunks(response, func(chunk observedMessage) { n.sendJSON(from, ext.ObservedResp, chunk) })
 		return
 	}
+	n.storeObserved(k, links, msg, now)
+}
+
+func (n *runtimeNode) storeObserved(k string, links []observedLink, msg observedMessage, now time.Time) {
 	r, ok := n.expected[k]
-	if !ok || r.Nonce != msg.N || now.After(r.Expiry) || len(msg.Addresses) > 128 {
+	if !ok || r.Nonce != msg.N || now.After(r.Expiry) {
 		return
 	}
-	if len(msg.Types) != 0 && len(msg.Types) != len(msg.Addresses) {
+	incoming := acceptObservations(links, msg, now)
+	if len(incoming) == 0 {
 		return
 	}
-	var observations []natt.Observation
-	for i, s := range msg.Addresses {
-		ap, err := netip.ParseAddrPort(s)
-		if err != nil || !endpoints.Valid("quic://"+ap.String()) {
-			continue
-		}
-		typ := scheme
-		if len(msg.Types) > 0 {
-			typ = msg.Types[i]
-		} else if mixed {
-			continue
-		}
-		if !slices.Contains(response.Types, typ) {
-			continue
-		}
-		observations = append(observations, natt.Observation{Source: source, Address: ap, Transport: typ, At: now})
+	var previous []natt.Observation
+	if r.received {
+		previous = n.observations[k]
 	}
-	if len(observations) == 0 {
+	merged := mergeObserved(previous, incoming)
+	// An authenticated neighbor can report at most one endpoint per live link.
+	if len(merged) > len(links) {
 		return
 	}
-	n.observations[k] = observations
+	n.observations[k] = merged
+	r.received = true
+	n.expected[k] = r
 	n.nextScan = time.Time{}
 }
 
