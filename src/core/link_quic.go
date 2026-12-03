@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/Arceliar/phony"
@@ -15,8 +17,10 @@ import (
 type linkQUIC struct {
 	phony.Inbox
 	*links
-	tlsconfig  *tls.Config
-	quicconfig *quic.Config
+	tlsconfig    *tls.Config
+	quicconfig   *quic.Config
+	transportsMu sync.RWMutex // yggtail: listeners can appear and disappear independently.
+	transports   []*quic.Transport
 }
 
 type linkQUICStream struct {
@@ -31,15 +35,31 @@ func (s *linkQUICStream) Close() error {
 
 type linkQUICListener struct {
 	*quic.Listener
-	ch <-chan *linkQUICStream
+	ch      <-chan *linkQUICStream
+	done    <-chan struct{} // yggtail: release Accept when a listener stops.
+	once    sync.Once
+	cleanup func()
 }
 
 func (l *linkQUICListener) Accept() (net.Conn, error) {
-	qs := <-l.ch
-	if qs == nil {
-		return nil, context.Canceled
+	select {
+	case qs := <-l.ch:
+		return qs, nil
+	case <-l.done:
+		return nil, net.ErrClosed
 	}
-	return qs, nil
+}
+
+func (l *linkQUICListener) Close() error {
+	// yggtail: close the packet socket after the listener releases its transport.
+	var err error
+	l.once.Do(func() {
+		err = l.Listener.Close()
+		if l.cleanup != nil {
+			l.cleanup()
+		}
+	})
+	return err
 }
 
 func (l *links) newLinkQUIC() *linkQUIC {
@@ -67,7 +87,15 @@ func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, option
 			tlsconfig.ServerName = sni
 		}
 		hostport := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
-		qc, err := quic.DialAddr(ctx, hostport, tlsconfig, l.quicconfig)
+		// yggtail: send from the same mapped port that accepts incoming connections.
+		var qc *quic.Conn
+		var err error
+		target := &net.UDPAddr{IP: ip, Port: port}
+		if transport := l.transportFor(target); transport != nil {
+			qc, err = transport.Dial(ctx, target, tlsconfig, l.quicconfig)
+		} else {
+			qc, err = quic.DialAddr(ctx, hostport, tlsconfig, l.quicconfig)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -84,27 +112,33 @@ func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, option
 }
 
 func (l *linkQUIC) listen(ctx context.Context, url *url.URL, _ string) (net.Listener, error) {
-	ql, err := quic.ListenAddr(url.Host, l.tlsconfig, l.quicconfig)
+	// yggtail: shared transports own the UDPConn for the entire listener lifetime.
+	var ql *quic.Listener
+	var cleanup func()
+	var err error
+	if l.core.sharedQUIC {
+		ql, cleanup, err = l.sharedListener(url.Host)
+	} else {
+		ql, err = quic.ListenAddr(url.Host, l.tlsconfig, l.quicconfig)
+	}
 	if err != nil {
 		return nil, err
 	}
 	ch := make(chan *linkQUICStream)
+	done := make(chan struct{})
 	lql := &linkQUICListener{
+		done: done, cleanup: cleanup,
 		Listener: ql,
 		ch:       ch,
 	}
 	go func() {
+		defer close(done)
 		for {
 			qc, err := ql.Accept(ctx)
-			switch err {
-			case context.Canceled, context.DeadlineExceeded:
-				ql.Close()
-				fallthrough
-			case quic.ErrServerClosed:
+			if err != nil {
 				return
-			case nil:
-				go l.waitForStream(ctx, qc, ch)
 			}
+			go l.waitForStream(ctx, qc, ch)
 		}
 	}()
 	return lql, nil
@@ -126,4 +160,82 @@ func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, ch chan *li
 	case <-ctx.Done():
 		_ = qc.CloseWithError(1, "stream not created")
 	}
+}
+
+// QUICTransports returns a snapshot of the active shared transports.
+// yggtail: NAT discovery uses the same sockets as encrypted QUIC links.
+func (c *Core) QUICTransports() []*quic.Transport {
+	l := c.links.quic
+	l.transportsMu.RLock()
+	defer l.transportsMu.RUnlock()
+	return slices.Clone(l.transports)
+}
+
+func (l *linkQUIC) sharedListener(host string) (*quic.Listener, func(), error) {
+	addr, err := net.ResolveUDPAddr("udp", host)
+	if err != nil {
+		return nil, nil, err
+	}
+	family := "udp"
+	if addr.IP.To4() != nil {
+		family = "udp4"
+	} else if !addr.IP.IsUnspecified() {
+		family = "udp6"
+	}
+	conn, err := net.ListenUDP(family, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	t := &quic.Transport{Conn: conn}
+	ql, err := t.Listen(l.tlsconfig, l.quicconfig)
+	if err != nil {
+		_ = t.Close()
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	l.transportsMu.Lock()
+	l.transports = append(l.transports, t)
+	l.transportsMu.Unlock()
+	cleanup := func() {
+		l.transportsMu.Lock()
+		l.transports = slices.DeleteFunc(l.transports, func(other *quic.Transport) bool { return other == t })
+		l.transportsMu.Unlock()
+		_ = t.Close()
+		_ = conn.Close()
+	}
+	return ql, cleanup, nil
+}
+
+func (l *linkQUIC) transportFor(to *net.UDPAddr) *quic.Transport {
+	if !l.core.sharedQUIC {
+		return nil
+	}
+	active := l.core.QUICTransports()
+	var fallback, wildcard *quic.Transport
+	for _, t := range active {
+		ip := t.Conn.LocalAddr().(*net.UDPAddr).IP
+		if ip.IsUnspecified() && (ip.To4() == nil || to.IP.To4() != nil) {
+			wildcard = t
+			continue
+		}
+		if (ip.To4() == nil) == (to.IP.To4() == nil) && fallback == nil {
+			fallback = t
+		}
+	}
+	if len(active) > 1 && fallback != nil {
+		// UDP connect only consults the kernel route; it sends no datagram.
+		if route, err := net.DialUDP("udp", nil, to); err == nil {
+			src := route.LocalAddr().(*net.UDPAddr).IP
+			_ = route.Close()
+			for _, t := range active {
+				if t.Conn.LocalAddr().(*net.UDPAddr).IP.Equal(src) {
+					return t
+				}
+			}
+		}
+	}
+	if wildcard != nil {
+		return wildcard
+	}
+	return fallback
 }

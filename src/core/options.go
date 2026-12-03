@@ -9,6 +9,8 @@ import (
 
 func (c *Core) _applyOption(opt SetupOption) (err error) {
 	switch v := opt.(type) {
+	case SharedQUIC: // yggtail: this option applies before listeners are created.
+		c.sharedQUIC = bool(v)
 	case Peer:
 		u, err := url.Parse(v.URI)
 		if err != nil {
@@ -78,3 +80,9 @@ func (c *Core) SetKeyFilter(f KeyFilter) {
 		c.keyFilter.Store(&f)
 	}
 }
+
+// SharedQUIC reuses the configured listen sockets for outgoing QUIC and probe packets.
+// yggtail: enable NAT traversal for an explicitly configured mesh.
+type SharedQUIC bool
+
+func (SharedQUIC) isSetupOption() {}

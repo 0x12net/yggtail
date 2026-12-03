@@ -21,8 +21,33 @@ An optional `admin.hjson` in the admin working directory supplies default bootst
 4. On the admin machine, run `yggtail net root remove <old-public-key>` and `yggtail net sign --root-key next-root.key`. Publish the resulting envelope. Keep using the new key for subsequent signatures.
 5. For a node that missed the intermediate manifest, verify the new public key out of band, stop that instance, run `yggtail trust reset --id <id> --root <new-public-key>`, and start it again.
 
-## Upstream Yggdrasil
+## DNS for a yggtail instance
 
+The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-3c`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
+
+With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id 3c`. For example, for the base domain `test.lab` and an instance listening at `fd5a:3c00::1234` on port 5353, use the following dnsmasq rule.
+
+```ini
+server=/test.lab/fd5a:3c00::1234#5353
+```
+
+For Unbound, configure a forward zone.
+
+```text
+forward-zone:
+    name: "test.lab."
+    forward-addr: fd5a:3c00::1234@5353
+```
+
+Add the same routes for exact aliases and fixed suffixes outside the base domain. Use the actual address, port and domains of your instance. Set explicit upstream servers in `dns.nameservers` when the host's only system nameserver points back to yggtail.
+
+## Connectivity behind NAT
+
+Give new members at least one reachable bootstrap URI, or place them on a shared LAN for encrypted multicast discovery. Run `yggtail nodes` to inspect membership and `yggtail peers` to inspect direct links.
+
+With QUIC listeners, neighbors report the UDP endpoints they observe. Two independent observers are required to classify a mapping. The node can request UDP and TCP port mappings from a compatible gateway when `nat.upnp` is enabled. With `nat.hole_punching` enabled, members can attempt a direct QUIC connection through compatible mappings. Traffic can continue through other members while a direct connection is unavailable.
+
+## Upstream Yggdrasil
 
 [![Build status](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml/badge.svg)](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml)
 
@@ -117,23 +142,3 @@ Under certain circumstances, this exception permits distribution of binaries
 that are (statically or dynamically) linked with this code, without requiring
 the distribution of Minimal Corresponding Source or Minimal Application Code.
 For more details, see: [LICENSE](LICENSE).
-
-## DNS for a yggtail instance
-
-The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-3c`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
-
-With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id 3c`. For example, for the base domain `test.lab` and an instance listening at `fd5a:3c00::1234` on port 5353, use the following dnsmasq rule.
-
-```ini
-server=/test.lab/fd5a:3c00::1234#5353
-```
-
-For Unbound, configure a forward zone.
-
-```text
-forward-zone:
-    name: "test.lab."
-    forward-addr: fd5a:3c00::1234@5353
-```
-
-Add the same routes for exact aliases and fixed suffixes outside the base domain. Use the actual address, port and domains of your instance. Set explicit upstream servers in `dns.nameservers` when the host's only system nameserver points back to yggtail.

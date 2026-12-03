@@ -408,7 +408,7 @@ A new session protocol type on top of ironwood. Changes to core are described in
 | `0x11` | `EndpointGet` | `{"keys":["<hex key>",…]}` (up to 64) | `EndpointRecords` |
 | `0x12` | `EndpointRecords` | `{"r":[<envelope>,…]}` | — |
 | `0x20` | `ObservedReq` | `{"n":<uint64 nonce>}` | `ObservedResp` |
-| `0x21` | `ObservedResp` | `{"n":nonce,"a":["<host:port>",…]}` | — |
+| `0x21` | `ObservedResp` | `{"n":nonce,"a":["<host:port>",…],"t":["quic",…]}` | — |
 | `0x30` | `PunchOffer` | `{"n":nonce,"c":["<ip:port>",…]}` | `PunchAnswer` |
 | `0x31` | `PunchAnswer` | `{"n":nonce,"c":["<ip:port>",…]}` | — |
 
@@ -1265,6 +1265,8 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 - The UPnP mapping appears and is removed.
 - The stage 1–3 regression passes on the test bench.
 
+**Local verification (2026-12-03):** Two cone-NAT peers exchanged probe packets and established a direct QUIC link. Two symmetric-NAT peers continued exchanging data through the relay. The miniupnpd router bench verified UDP and TCP mapping creation, traffic and removal for IGDv2 and NAT-PMP.
+
 ### Stage 5 (not planned)
 
 Userspace mode (netstack, modeled on yggstack) with ACL inside ipv6rwc; exit node — a SOCKS5 proxy on a node with the `exit` tag. Not implemented without a separate owner's decision.
@@ -1352,3 +1354,4 @@ Decisions that were not discussed separately but were made while preparing the s
 43. The firewall also drops new TCP packets without SYN on mesh-bound output and forwarded egress. This prevents a server keepalive from recreating a revoked conntrack flow in the reverse direction.
 44. Until a peer first advertises its serial, repeat the initial Have after session establishment. Exchange endpoint digests on activation and convergence to recover records missed while pending.
 45. Direct-link activity sampling discounts control traffic by checking traffic at the IPv6 packet boundary. Gossip alone cannot keep an idle direct link open.
+46. ObservedResp optionally carries a transport array `t` parallel to the addresses in `a`. This associates each observed port with its transport when peers have multiple link types. Untyped observations are usable when the link type is unambiguous.

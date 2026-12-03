@@ -45,6 +45,7 @@ type Core struct {
 		_allowedPublicKeys map[[32]byte]struct{}      // configurable after startup
 		groupPassword      string                     // immutable after startup
 	}
+	sharedQUIC bool                      // yggtail: reuse listener sockets for outgoing QUIC.
 	keyFilter  atomic.Pointer[KeyFilter] // yggtail: updatable membership policy.
 	pathNotify func(ed25519.PublicKey)
 }
@@ -55,7 +56,10 @@ func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, erro
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	if c.log == nil {
-		c.log = log.New(io.Discard, "", 0)
+		// yggtail: initialize the logger before concurrent QUIC listener and dial activity.
+		logger := log.New(io.Discard, "", 0)
+		logger.SetCallDepth(2)
+		c.log = logger
 	}
 
 	if name := version.BuildName(); name != "unknown" {

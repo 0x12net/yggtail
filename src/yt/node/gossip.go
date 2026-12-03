@@ -59,6 +59,12 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 	key := hex.EncodeToString(from)
 	now := time.Now()
 	v := n.view.Load()
+	if sub == ext.PunchOffer || sub == ext.PunchAnswer {
+		if v.active && n.member(key) {
+			n.punch(from, sub, data)
+		}
+		return
+	}
 	// Gossip is a neighbor protocol, even while acquiring initial membership.
 	linked := false
 	for _, p := range n.core.GetPeers() {
@@ -76,7 +82,11 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 	}
 	if !ext.IsManifest(sub) {
 		if v.active && n.member(key) {
-			n.receiveRecord(from, sub, data)
+			if sub == ext.ObservedReq || sub == ext.ObservedResp {
+				n.observe(from, sub, data)
+			} else {
+				n.receiveRecord(from, sub, data)
+			}
 		}
 		return
 	}

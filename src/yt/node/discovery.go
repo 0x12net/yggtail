@@ -59,16 +59,23 @@ func (n *runtimeNode) refreshRecords(now time.Time) {
 	}
 	n.nextScan = now.Add(30 * time.Second)
 	n.updateManager()
-	uris := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, n.prefix[2]), nil, nil, local, 0x5a00+int(n.prefix[2]))
+	n.summarize(local)
+	punch := n.cfg.NAT.HolePunching && len(n.core.QUICTransports()) > 0
+	uris := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, n.prefix[2]), n.mapped, n.observedURIs, local, 0x5a00+int(n.prefix[2]))
 	prev, ok := n.records[n.self]
-	if ok && slices.Equal(uris, prev.Endpoints) && prev.NAT == "unknown" && !prev.Punch {
+	if ok && slices.Equal(uris, prev.Endpoints) && prev.NAT == n.natType && prev.Punch == punch {
 		return
 	}
-	r, raw, err := endpoints.Issue(n.dir, n.id, n.key, uris, "unknown", false)
+	if next := n.lastIssued.Add(10 * time.Second); now.Before(next) {
+		n.nextScan = next
+		return
+	}
+	r, raw, err := endpoints.Issue(n.dir, n.id, n.key, uris, n.natType, punch)
 	if err != nil {
 		n.log.Errorln("Issuing endpoint record:", err)
 		return
 	}
+	n.lastIssued = now
 	n.saveRecord(r, raw, "")
 }
 func (n *runtimeNode) saveRecord(r endpoints.Record, raw []byte, from string) {

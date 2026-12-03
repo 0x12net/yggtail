@@ -1,0 +1,383 @@
+package node
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/natt"
+)
+
+type nonceRequest struct {
+	Nonce  uint64
+	Expiry time.Time
+}
+type natState struct {
+	natWorkers     sync.WaitGroup
+	natContext     context.Context
+	mapping        *natt.Mappings
+	mappingChanges chan []string
+	mapped         []string
+	observations   map[string][]natt.Observation
+	expected       map[string]nonceRequest
+	nextObserved   time.Time
+	offersSent     map[string]nonceRequest
+	punchRetry     map[string]time.Time
+	punchDelay     map[string]time.Duration
+	punchActive    map[string]bool
+	natType        string
+	observedURIs   []string
+	candidates     []netip.AddrPort
+	lastIssued     time.Time
+}
+
+func nonce() uint64 { var b [8]byte; _, _ = rand.Read(b[:]); return binary.BigEndian.Uint64(b[:]) }
+func (n *runtimeNode) initNAT(ctx context.Context) {
+	n.natContext = ctx
+	n.natType = "unknown"
+	n.observations = map[string][]natt.Observation{}
+	n.expected = map[string]nonceRequest{}
+	n.offersSent = map[string]nonceRequest{}
+	n.punchRetry = map[string]time.Time{}
+	n.punchDelay = map[string]time.Duration{}
+	n.punchActive = map[string]bool{}
+	n.mappingChanges = make(chan []string, 1)
+	if n.cfg.NAT.UPnP {
+		n.mapping = natt.StartMappings(ctx, n.id, listenerURIs(n.cfg.Listen, n.prefix[2]), func(a []string) {
+			select {
+			case <-ctx.Done():
+			case n.mappingChanges <- a:
+			}
+		})
+	}
+	for _, tr := range n.core.QUICTransports() {
+		n.natWorkers.Add(1)
+		go func(t *quic.Transport) {
+			defer n.natWorkers.Done()
+			buf := make([]byte, 1024)
+			for {
+				_, _, err := t.ReadNonQUICPacket(ctx, buf)
+				if err != nil {
+					return
+				}
+			}
+		}(tr)
+	}
+}
+func (n *runtimeNode) natTick(now time.Time, peers map[string]bool) {
+	select {
+	case a := <-n.mappingChanges:
+		n.mapped = a
+		n.nextScan = time.Time{}
+	default:
+	}
+	for k := range n.observations {
+		if !peers[k] || !n.member(k) {
+			n.nextScan = time.Time{}
+			delete(n.observations, k)
+		}
+	}
+	refresh := !now.Before(n.nextObserved)
+	if refresh {
+		n.nextObserved = now.Add(5 * time.Minute)
+	}
+	if n.view.Load().active {
+		for k := range peers {
+			if !n.member(k) {
+				continue
+			}
+			expected, waiting := n.expected[k]
+			_, seen := n.observations[k]
+			if refresh || !n.peers[k] || (!seen && (!waiting || now.After(expected.Expiry))) {
+				to, _ := keys.ParsePublic(k)
+				v := nonce()
+				n.expected[k] = nonceRequest{v, now.Add(15 * time.Second)}
+				n.sendJSON(to, ext.ObservedReq, map[string]any{"n": v})
+			}
+		}
+	}
+	for k, r := range n.expected {
+		if now.After(r.Expiry) {
+			delete(n.expected, k)
+		}
+	}
+	for k, r := range n.offersSent {
+		if now.After(r.Expiry) {
+			delete(n.offersSent, k)
+		}
+	}
+	for k := range n.punchRetry {
+		if !n.member(k) {
+			delete(n.punchRetry, k)
+			delete(n.punchDelay, k)
+		} else if peers[k] {
+			n.punchDelay[k] = 0
+		}
+	}
+}
+func (n *runtimeNode) sendJSON(to ed25519.PublicKey, sub byte, v any) {
+	b, err := json.Marshal(v)
+	if err == nil {
+		_ = n.core.SendExt(to, sub, b)
+	}
+}
+func (n *runtimeNode) summarize(local []netip.Addr) {
+	var obs []natt.Observation
+	for _, o := range n.observations {
+		obs = append(obs, o...)
+	}
+	var udp, tcp []uint16
+	for _, s := range listenerURIs(n.cfg.Listen, n.prefix[2]) {
+		u, _ := url.Parse(s)
+		port, _ := strconv.ParseUint(u.Port(), 10, 16)
+		switch u.Scheme {
+		case "quic":
+			udp = append(udp, uint16(port))
+		case "tls":
+			tcp = append(tcp, uint16(port))
+		}
+	}
+	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, time.Now())
+}
+
+type observedMessage struct {
+	N         uint64   `json:"n"`
+	Addresses []string `json:"a,omitempty"`
+	Types     []string `json:"t,omitempty"`
+}
+
+func (n *runtimeNode) observe(from ed25519.PublicKey, sub byte, b []byte) {
+	var msg observedMessage
+	if json.Unmarshal(b, &msg) != nil {
+		return
+	}
+	k := hex.EncodeToString(from)
+	now := time.Now()
+	var source netip.Addr
+	var scheme string
+	var mixed bool
+	response := observedMessage{N: msg.N}
+	for _, p := range n.core.GetPeers() {
+		if !p.Up || !p.Key.Equal(from) {
+			continue
+		}
+		u, err := url.Parse(p.URI)
+		if err != nil || (u.Scheme != "quic" && u.Scheme != "tls") {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(p.RemoteAddr)
+		if err != nil {
+			continue
+		}
+		source = ap.Addr().Unmap()
+		if scheme != "" && scheme != u.Scheme {
+			mixed = true
+		}
+		scheme = u.Scheme
+		if len(response.Addresses) >= 128 {
+			continue
+		}
+		response.Addresses = append(response.Addresses, ap.String())
+		response.Types = append(response.Types, u.Scheme)
+	}
+	if !source.IsValid() {
+		return
+	}
+	if sub == ext.ObservedReq {
+		n.sendJSON(from, ext.ObservedResp, response)
+		return
+	}
+	r, ok := n.expected[k]
+	if !ok || r.Nonce != msg.N || now.After(r.Expiry) || len(msg.Addresses) > 128 {
+		return
+	}
+	if len(msg.Types) != 0 && len(msg.Types) != len(msg.Addresses) {
+		return
+	}
+	var observations []natt.Observation
+	for i, s := range msg.Addresses {
+		ap, err := netip.ParseAddrPort(s)
+		if err != nil || !endpoints.Valid("quic://"+ap.String()) {
+			continue
+		}
+		typ := scheme
+		if len(msg.Types) > 0 {
+			typ = msg.Types[i]
+		} else if mixed {
+			continue
+		}
+		if !slices.Contains(response.Types, typ) {
+			continue
+		}
+		observations = append(observations, natt.Observation{Source: source, Address: ap, Transport: typ, At: now})
+	}
+	if len(observations) == 0 {
+		return
+	}
+	n.observations[k] = observations
+	n.nextScan = time.Time{}
+}
+
+type punchMessage struct {
+	N          uint64           `json:"n"`
+	Candidates []netip.AddrPort `json:"c"`
+}
+
+func (n *runtimeNode) canPunch(k string) bool {
+	r, ok := n.records[k]
+	return n.view.Load().active && n.member(k) && ok && r.Punch && n.cfg.NAT.HolePunching && len(n.core.QUICTransports()) > 0 && (r.NAT != "symmetric" || n.natType != "symmetric")
+}
+func (n *runtimeNode) punchCandidates() []netip.AddrPort {
+	out := slices.Clone(n.candidates)
+	for _, s := range n.records[n.self].Endpoints {
+		u, _ := url.Parse(s)
+		if u.Scheme != "quic" {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(u.Host)
+		if err == nil && !slices.Contains(out, ap) {
+			out = append(out, ap)
+		}
+	}
+	return out[:min(16, len(out))]
+}
+func (n *runtimeNode) backoff(k string) {
+	d := min(30*time.Minute, max(2*time.Minute, n.punchDelay[k]*2))
+	n.punchDelay[k] = d
+	n.punchRetry[k] = time.Now().Add(d)
+}
+func (n *runtimeNode) requestPunch(k string) {
+	if !n.canPunch(k) || n.punchActive[k] || time.Now().Before(n.punchRetry[k]) {
+		return
+	}
+	c := n.punchCandidates()
+	if len(c) == 0 {
+		return
+	}
+	to, _ := keys.ParsePublic(k)
+	r := nonceRequest{nonce(), time.Now().Add(10 * time.Second)}
+	n.offersSent[k] = r
+	n.backoff(k)
+	n.sendJSON(to, ext.PunchOffer, punchMessage{r.Nonce, c})
+}
+func (n *runtimeNode) punch(from ed25519.PublicKey, sub byte, b []byte) {
+	key := hex.EncodeToString(from)
+	if !n.canPunch(key) || n.punchActive[key] {
+		return
+	}
+	var msg punchMessage
+	if json.Unmarshal(b, &msg) != nil || len(msg.Candidates) > 16 {
+		return
+	}
+	candidates := []netip.AddrPort{}
+	for _, ap := range msg.Candidates {
+		if endpoints.Valid("quic://"+ap.String()) && !slices.Contains(candidates, ap) {
+			candidates = append(candidates, ap)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	if sub == ext.PunchAnswer {
+		req, ok := n.offersSent[key]
+		if !ok || req.Nonce != msg.N || time.Now().After(req.Expiry) {
+			return
+		}
+		delete(n.offersSent, key)
+	} else {
+		if r, ok := n.offersSent[key]; ok && time.Now().Before(r.Expiry) {
+			if n.self < key {
+				return
+			}
+			delete(n.offersSent, key)
+		} else if time.Now().Before(n.punchRetry[key]) {
+			return
+		}
+		local := n.punchCandidates()
+		if len(local) == 0 {
+			return
+		}
+		n.sendJSON(from, ext.PunchAnswer, punchMessage{msg.N, local})
+		n.backoff(key)
+	}
+	n.punchActive[key] = true
+	n.natWorkers.Add(1)
+	go func() { defer n.natWorkers.Done(); n.probePeer(key, msg.N, candidates) }()
+}
+func (n *runtimeNode) probePeer(key string, v uint64, candidates []netip.AddrPort) {
+	defer func() { n.mu.Lock(); delete(n.punchActive, key); n.mu.Unlock() }()
+	ctx, cancel := context.WithTimeout(n.natContext, 10*time.Second)
+	defer cancel()
+	probe := [13]byte{0, 'Y', 'T', 'P', '1'}
+	binary.BigEndian.PutUint64(probe[5:], v)
+	tr := n.core.QUICTransports()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	client := n.self < key
+	started := time.Now()
+	var calls []*url.URL
+	var winner string
+	defer func() {
+		for _, u := range calls {
+			if u.Host != winner {
+				_ = n.core.RemovePeer(u, "")
+			}
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			view := n.view.Load()
+			if _, ok := view.members[key]; !view.active || !ok {
+				return
+			}
+			for _, p := range n.core.GetPeers() {
+				if p.Up && hex.EncodeToString(p.Key) == key {
+					if u, err := url.Parse(p.URI); err == nil {
+						winner = u.Host
+					}
+					return
+				}
+			}
+			for _, ap := range candidates {
+				for _, t := range tr {
+					bound, ok := t.Conn.LocalAddr().(*net.UDPAddr)
+					if !ok {
+						continue
+					}
+					addr := bound.AddrPort().Addr().Unmap()
+					if addr.Is4() != ap.Addr().Is4() && addr != netip.IPv6Unspecified() {
+						continue
+					}
+					_, _ = t.WriteTo(probe[:], net.UDPAddrFromAddrPort(ap))
+					break
+				}
+			}
+			if client && time.Since(started) >= 200*time.Millisecond {
+				client = false
+				for _, ap := range candidates {
+					u, _ := url.Parse("quic://" + ap.String() + "?key=" + key)
+					if err := n.core.CallPeer(u, ""); err == nil {
+						calls = append(calls, u)
+					}
+				}
+			}
+		}
+	}
+}

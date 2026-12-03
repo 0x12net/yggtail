@@ -61,6 +61,7 @@ type request struct {
 	expires time.Time
 }
 type runtimeNode struct {
+	natState
 	beacons *beacon.Service
 	discovery
 	services
@@ -145,7 +146,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	n.initRecords(key)
-	n.core, err = core.New(local.Certificate, logger, core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
+	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true), core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
 	if err != nil {
 		if n.firewall != nil {
 			_ = n.firewall.Remove()
@@ -227,6 +228,20 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		}
 	}
 
+	natCtx, cancelNAT := context.WithCancel(ctx)
+	n.initNAT(natCtx)
+	defer func() {
+		n.mu.Lock()
+		n.stopped = true
+		cancelNAT()
+		n.mu.Unlock()
+		n.natWorkers.Wait()
+		if n.mapping != nil {
+			if err := n.mapping.Close(); err != nil {
+				logger.Warnln("Removing port mappings:", err)
+			}
+		}
+	}()
 	n.syncServices(m)
 	idle, _ := time.ParseDuration(cfg.Links.DirectIdleTimeout)
 	n.manager = linkmgr.New(n.core, n.self, cfg.Links.Persistent, idle, n.cache.Dial)
@@ -263,7 +278,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	defer func() { _ = adm.Stop() }()
-	logger.Warnln("NAT traversal is not implemented yet")
+
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -272,6 +287,10 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			return nil
 		case err := <-n.fatal:
 			return err
+		case k := <-n.manager.PunchRequests():
+			n.mu.Lock()
+			n.requestPunch(k)
+			n.mu.Unlock()
 		case now := <-tick.C:
 			n.tick(now)
 		}
@@ -420,6 +439,7 @@ func (n *runtimeNode) tick(now time.Time) {
 			delete(n.warmup, key)
 		}
 	}
+	n.natTick(now, peers)
 	n.peers = peers
 	for key, until := range n.grace {
 		if !now.Before(until) {

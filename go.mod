@@ -10,6 +10,8 @@ require (
 	github.com/gologme/log v1.3.0
 	github.com/hashicorp/go-syslog v1.0.1
 	github.com/hjson/hjson-go/v4 v4.7.1
+	github.com/huin/goupnp v1.3.1
+	github.com/jackpal/go-nat-pmp v1.1.0
 	github.com/kardianos/minwinsvc v1.0.2
 	github.com/miekg/dns v1.1.74
 	github.com/quic-go/quic-go v0.66.0
@@ -36,6 +38,7 @@ require (
 	github.com/olekukonko/cat v0.0.0-20250911104152-50322a0618f6 // indirect
 	github.com/olekukonko/errors v1.3.0 // indirect
 	github.com/olekukonko/ll v0.1.9 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 )
 
 require (
