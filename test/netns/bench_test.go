@@ -24,11 +24,12 @@ func run(t *testing.T, command string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestUpstreamMesh(t *testing.T) {
+func benchTools(t *testing.T, env, name string) (dir, bin string) {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Fatal("the netns test bench requires root")
 	}
-	dir := "."
+	dir = "."
 	if _, err := os.Stat("topology.sh"); os.IsNotExist(err) {
 		dir = filepath.Join("test", "netns")
 	}
@@ -36,11 +37,16 @@ func TestUpstreamMesh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := os.Getenv("YGGDRASIL_BIN")
+	bin = os.Getenv(env)
 	if bin == "" {
-		bin = filepath.Join(t.TempDir(), "yggdrasil")
-		run(t, "go", "-C", filepath.Join(dir, "..", ".."), "build", "-o", bin, "./cmd/yggdrasil")
+		bin = filepath.Join(t.TempDir(), name)
+		run(t, "go", "-C", filepath.Join(dir, "..", ".."), "build", "-o", bin, "./cmd/"+name)
 	}
+	return dir, bin
+}
+
+func TestUpstreamMesh(t *testing.T) {
+	dir, bin := benchTools(t, "YGGDRASIL_BIN", "yggdrasil")
 	for _, mode := range []string{"persistent", "random"} {
 		t.Run(mode, func(t *testing.T) {
 			prefix := "yt-" + strconv.Itoa(os.Getpid()) + "-" + mode
@@ -122,4 +128,12 @@ func startUpstream(t *testing.T, bin, ns string, public bool) string {
 		}
 	})
 	return address
+}
+
+// TestManifestNetwork exercises the administrator and four separate node installations.
+func TestManifestNetwork(t *testing.T) {
+	dir, bin := benchTools(t, "YGGTAIL_BIN", "yggtail")
+	for _, mode := range []string{"persistent", "random"} {
+		t.Run(mode, func(t *testing.T) { run(t, filepath.Join(dir, "stage1.sh"), bin, t.TempDir(), mode) })
+	}
 }

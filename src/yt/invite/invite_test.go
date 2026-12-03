@@ -1,0 +1,34 @@
+package invite
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func TestKeylessInvite(t *testing.T) {
+	root := strings.Repeat("42", 32)
+	i := Invite{V: 1, ID: "3c", RootKeys: []string{root}, Bootstrap: []string{"quic://203.0.113.7:23100", "wss://vpn.example.org/mesh"}}
+	encoded, err := i.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(encoded)
+	if err != nil || got.ID != i.ID || got.Bootstrap[1] != i.Bootstrap[1] || got.RootKeys[0] != root {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []Invite{{V: 2, ID: "3c", RootKeys: i.RootKeys}, {V: 1, ID: "3d", RootKeys: i.RootKeys}, {V: 1, ID: "3c", RootKeys: []string{root, root}}, {V: 1, ID: "3c", RootKeys: i.RootKeys, Bootstrap: make([]string, 9)}} {
+		if _, err := bad.Encode(); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	badJSON := `{"v":1,"id":"3c","root_keys":["` + root + `"],"key":"not-a-stage-1-invite"}`
+	if _, err := Decode(prefix + base64.RawURLEncoding.EncodeToString([]byte(badJSON))); err == nil {
+		t.Fatal("accepted an unsupported key-bearing invite")
+	}
+	for _, s := range []string{"tcp://foo:6", "192.0.2.1", "tls://user:pass@a:1", "tls://a:1?key=x", "wss://a:", "quic://a:99999"} {
+		if ValidateURI(s) == nil {
+			t.Fatal(s)
+		}
+	}
+}

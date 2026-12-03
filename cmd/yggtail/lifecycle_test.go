@@ -1,0 +1,220 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
+	"golang.org/x/sys/unix"
+)
+
+type fixture struct {
+	cli
+	out, err bytes.Buffer
+}
+
+func testCLI(t *testing.T) *fixture {
+	t.Helper()
+	f := new(fixture)
+	d := t.TempDir()
+	f.cli = cli{&f.out, &f.err, filepath.Join(d, "state"), filepath.Join(d, "etc"), filepath.Join(d, "run"), filepath.Join(d, "init")}
+	return f
+}
+func (f *fixture) call(t *testing.T, code int, cmd string, args ...string) string {
+	t.Helper()
+	f.out.Reset()
+	f.err.Reset()
+	if got := f.command(cmd, args); got != code {
+		t.Fatalf("%s %v: got %d, want %d: %s", cmd, args, got, code, f.err.String())
+	}
+	return strings.TrimSpace(f.out.String())
+}
+func TestOfflineLifecycle(t *testing.T) {
+	f := testCLI(t)
+	d := t.TempDir()
+	nodeFile := filepath.Join(d, "n.key")
+	keyData := f.call(t, 0, "keygen", "--out", nodeFile, "--json")
+	var key struct{ Key, Fp string }
+	if err := json.Unmarshal([]byte(keyData), &key); err != nil || len(key.Key) != 64 || key.Fp == "" {
+		t.Fatal(key, err)
+	}
+	f.call(t, 3, "keygen", "--out", nodeFile)
+	f.call(t, 0, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "3c")
+	f.call(t, 3, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "3c")
+	source := filepath.Join(d, "network.hjson")
+	b, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(source, append([]byte("# Network operators' notes\n"), b...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 0, "net add-node", "--dir", d, "--name", "a1", "--tags", "client", "--key", key.Key)
+	f.call(t, 1, "net add-node", "--dir", d, "--name", "a2", "--key", key.Key)
+	signed := filepath.Join(d, "network.signed")
+	first, _, err := localManifest(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 0, "net sign", "--dir", d)
+	next, _, err := localManifest(signed)
+	if err != nil || next.Network.Serial <= first.Network.Serial {
+		t.Fatal(next, err)
+	}
+	f.call(t, 0, "net verify", signed, "--dir", d)
+	other, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := keys.PublicHex(other)
+	f.call(t, 0, "net root add", pub, "--dir", d)
+	f.call(t, 0, "net root remove", "--dir", d, keys.Fingerprint(other.Public().(ed25519.PublicKey)))
+	f.call(t, 0, "net add-node", "--dir", d, "--name", "other", "--key", pub)
+	f.call(t, 0, "net remove-node", "--dir", d, "--name", "other")
+	b, err = os.ReadFile(source)
+	if err != nil || !bytes.Contains(b, []byte("Network operators' notes")) {
+		t.Fatal("lost comments", err)
+	}
+	f.call(t, 0, "join", "--manifest", signed, "--key", nodeFile, "--no-start")
+	dir := filepath.Join(f.state, "3c")
+	s, err := trust.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, m, _ := s.Snapshot()
+	if m == nil || len(m.Nodes) != 1 || m.Nodes[0].Name != "a1" {
+		t.Fatal(m)
+	}
+	conf, err := os.ReadFile(f.configFile("3c"))
+	if err != nil || !bytes.Contains(conf, []byte(`systemd_resolved: "off"`)) {
+		t.Fatal("resolved mode", err)
+	}
+	f.call(t, 3, "join", "--manifest", signed, "--key", nodeFile, "--no-start")
+	l, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := unix.Flock(int(l.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 3, "trust reset", "--id", "3c", "--root", pub)
+	if err := unix.Flock(int(l.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 0, "trust reset", "--root", pub)
+	s, err = trust.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, m, _ := s.Snapshot()
+	if m != nil || st.RootKeys[0] != pub {
+		t.Fatal(st, m)
+	}
+	f.call(t, 0, "trust reset", "--manifest", signed)
+	s, err = trust.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, m, _ = s.Snapshot()
+	if m == nil {
+		t.Fatal("manifest missing after reset")
+	}
+	hint := "tls://192.0.2.8:23100"
+	if err = os.WriteFile(filepath.Join(d, "admin.hjson"), []byte(`{bootstrap:["`+hint+`"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invite := f.call(t, 0, "net invite", "--dir", d)
+	g := testCLI(t)
+	if err = os.MkdirAll(filepath.Dir(g.configFile("3c")), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(g.configFile("3c"), []byte("existing"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := g.call(t, 0, "join", invite, "--key", nodeFile, "--no-start"); !strings.Contains(out, key.Key) {
+		t.Fatal(out)
+	}
+	b, err = os.ReadFile(g.configFile("3c"))
+	if err != nil || string(b) != "existing" {
+		t.Fatal("overwrote config")
+	}
+	b, err = os.ReadFile(filepath.Join(g.state, "3c", "peers.cache"))
+	if err != nil || !bytes.Contains(b, []byte(hint)) {
+		t.Fatal(string(b), err)
+	}
+	s, err = trust.Open(filepath.Join(g.state, "3c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, m, _ = s.Snapshot()
+	if m != nil {
+		t.Fatal("keyless invite did not create pending state")
+	}
+	// Verify detects tampering and does not write the source.
+	var envelope manifest.Envelope
+	b, err = os.ReadFile(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(b, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	envelope.Sigs[0].Sig[0] ^= 1
+	b, err = json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(d, "bad")
+	if err = os.WriteFile(bad, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 1, "net verify", bad, "--dir", d)
+}
+func TestAdminClient(t *testing.T) {
+	f := testCLI(t)
+	path := filepath.Join(t.TempDir(), "s")
+	if err := os.MkdirAll(filepath.Dir(f.configFile("3c")), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.configFile("3c"), []byte(`{admin:"unix://`+path+`"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	done := make(chan error, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer c.Close()
+		var req admin.AdminSocketRequest
+		if err = json.NewDecoder(c).Decode(&req); err != nil {
+			done <- err
+			return
+		}
+		if req.Name != "connect" || !bytes.Contains(req.Arguments, []byte(`"forget":true`)) {
+			done <- os.ErrInvalid
+			return
+		}
+		done <- json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"ok":true}`)})
+	}()
+	f.call(t, 0, "connect", "tls://example.org:23100", "--id", "3c", "--forget", "--json")
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}

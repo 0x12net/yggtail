@@ -26,7 +26,8 @@ type AdminSocket struct {
 	handlers map[string]handler
 	done     chan struct{}
 	config   struct {
-		listenaddr ListenAddress
+		listenaddr   ListenAddress
+		validatePeer func(string) error // yggtail: enforce instance transport policy for addPeer.
 	}
 }
 
@@ -138,6 +139,23 @@ func New(c *core.Core, log core.Logger, opts ...SetupOption) (*AdminSocket, erro
 		strings.ToUpper(a.listener.Addr().Network()),
 		a.listener.Addr().String())
 
+	return a.start()
+}
+
+// NewOnListener serves a caller-owned local endpoint. All handlers are installed
+// before clients can dispatch a request.
+// yggtail: use a permission-checked Unix socket and validate outgoing hints.
+func NewOnListener(c *core.Core, log core.Logger, listener net.Listener, validatePeer func(string) error, register func(*AdminSocket) error) (*AdminSocket, error) {
+	a := &AdminSocket{core: c, log: log, listener: listener, handlers: make(map[string]handler)}
+	a.config.validatePeer = validatePeer
+	a.SetupAdminHandlers()
+	if err := register(a); err != nil {
+		return nil, err
+	}
+	return a.start()
+}
+
+func (a *AdminSocket) start() (*AdminSocket, error) {
 	_ = a.AddHandler("list", "List available commands", []string{}, func(_ json.RawMessage) (any, error) {
 		res := &ListResponse{}
 		for name, handler := range a.handlers {
@@ -153,8 +171,12 @@ func New(c *core.Core, log core.Logger, opts ...SetupOption) (*AdminSocket, erro
 		return res, nil
 	})
 	a.done = make(chan struct{})
+	// yggtail: finish handler registration before accepting requests.
+	if err := a.core.SetAdmin(a); err != nil {
+		return nil, err
+	}
 	go a.listen()
-	return a, a.core.SetAdmin(a)
+	return a, nil
 }
 
 func (a *AdminSocket) SetupAdminHandlers() {

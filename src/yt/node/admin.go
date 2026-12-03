@@ -1,0 +1,186 @@
+package node
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+)
+
+func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
+	path := filepath.Join("/run/yggtail", n.id+".sock")
+	if n.cfg.Admin != "" {
+		u, err := url.Parse(n.cfg.Admin)
+		if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) {
+			return nil, errors.New("admin requires an absolute unix socket URI")
+		}
+		path = u.Path
+	}
+	dir := filepath.Dir(path)
+	gid := os.Getegid()
+	socketMode := os.FileMode(0600)
+	if g, err := user.LookupGroup("yggtail"); err == nil {
+		socketMode = 0660
+		gid, err = strconv.Atoi(g.Gid)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(dir, 0750); err != nil {
+		return nil, err
+	}
+	if dir == "/run/yggtail" {
+		if err := os.Chown(dir, os.Geteuid(), gid); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(dir, 0750); err != nil {
+			return nil, err
+		}
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("admin path already exists: %s", path)
+		}
+		c, err := net.DialTimeout("unix", path, time.Second)
+		if err == nil {
+			c.Close()
+			return nil, errors.New("admin socket already in use")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range []func() error{func() error { return os.Chown(path, os.Geteuid(), gid) }, func() error { return os.Chmod(path, socketMode) }} {
+		if err := op(); err != nil {
+			l.Close()
+			return nil, err
+		}
+	}
+	a, err := admin.NewOnListener(n.core, n.log, l, func(raw string) error { _, err := hintURI(raw); return err }, n.handlers)
+	if err != nil {
+		l.Close()
+	}
+	return a, err
+}
+func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
+	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect"} {
+		if err := a.AddHandler(name, name, nil, func(raw json.RawMessage) (any, error) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.stopped {
+				return nil, errors.New("instance is stopping")
+			}
+			return n.handle(name, raw)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
+	v := n.view.Load()
+	switch name {
+	case "getManifest":
+		if v.raw == nil {
+			return nil, errors.New("no manifest")
+		}
+		return json.RawMessage(v.raw), nil
+	case "publishManifest":
+		var args struct {
+			Envelope json.RawMessage `json:"envelope"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		reason := ""
+		err := n.accept(args.Envelope)
+		if err != nil {
+			reason = err.Error()
+		}
+		return map[string]any{"accepted": err == nil, "reason": reason}, nil
+	case "connect":
+		var args struct {
+			URI    string
+			Forget bool
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return nil, err
+		}
+		if err := n.hint(args.URI, args.Forget); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"ok": true}, nil
+	case "getStatus":
+		st, _, _ := n.store.Snapshot()
+		state := "pending"
+		if v.active {
+			state = "active"
+		}
+		var fps []string
+		for _, key := range st.RootKeys {
+			k, _ := keys.ParsePublic(key)
+			fps = append(fps, keys.Fingerprint(k))
+		}
+		count := 0
+		for _, p := range n.core.GetPeers() {
+			if p.Up {
+				count++
+			}
+		}
+		subnet := n.core.Subnet()
+		return map[string]any{"id": n.id, "serial": v.serial, "stale_trust": n.store.Stale(), "state": state, "root_fps": fps, "acl": "none", "dns": "off", "nat": "unknown", "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+	case "getLinks":
+		return n.links(n.core.GetPeers()), nil
+	case "getNodes":
+		_, m, _ := n.store.Snapshot()
+		list := []map[string]any{}
+		if m != nil {
+			online := map[string]bool{n.self: true}
+			for _, p := range n.core.GetPaths() {
+				online[hex.EncodeToString(p.Key)] = true
+			}
+			for _, node := range m.Nodes {
+				k, _ := keys.ParsePublic(node.Key)
+				list = append(list, map[string]any{"address": net.IP(address.AddrForKey(k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": false, "online": online[node.Key]})
+			}
+		}
+		return list, nil
+	case "getManifestPropagation":
+		list := []map[string]any{}
+		for key, o := range n.offers {
+			list = append(list, map[string]any{"key": key, "name": v.members[key].Name, "serial": o.Serial, "public": false})
+		}
+		return list, nil
+	}
+	return nil, errors.New("unknown request")
+}
+func (n *runtimeNode) links(peers []core.PeerInfo) []map[string]any {
+	list := []map[string]any{}
+	for _, p := range peers {
+		k := hex.EncodeToString(p.Key)
+		list = append(list, map[string]any{"key": k, "name": n.view.Load().members[k].Name, "uri": p.URI, "up": p.Up, "inbound": p.Inbound, "remote_addr": p.RemoteAddr, "rx_bytes": p.RXBytes, "tx_bytes": p.TXBytes, "uptime": p.Uptime.Seconds(), "latency": p.Latency.Seconds()})
+	}
+	return list
+}

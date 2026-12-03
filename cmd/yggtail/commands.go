@@ -1,0 +1,183 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type cli struct {
+	stdout, stderr           io.Writer
+	state, config, run, init string
+}
+
+func systemCLI(out, errout io.Writer) cli {
+	return cli{out, errout, "/var/lib/yggtail", "/etc/yggtail", "/run", "/etc/init.d"}
+}
+
+type cliError struct {
+	code int
+	err  error
+}
+
+func (e cliError) Unwrap() error { return e.err }
+func (e cliError) Error() string { return e.err.Error() }
+func usage(s string) error       { return cliError{2, errors.New(s)} }
+func negative(err error) error   { return cliError{1, err} }
+
+type options struct {
+	dir, id, domain, out, key, name, tags, file string
+	roots, hints                                []string
+	json, wait, forget, nostart                 bool
+	args                                        []string
+}
+
+func parseOptions(command string, args []string, w io.Writer) (options, error) {
+	var o options
+	f := flag.NewFlagSet(command, flag.ContinueOnError)
+	f.SetOutput(w)
+	if strings.HasPrefix(command, "net ") {
+		f.StringVar(&o.dir, "dir", ".", "admin working directory")
+	}
+	f.BoolVar(&o.json, "json", false, "print JSON")
+	switch command {
+	case "run", "status", "peers", "nodes", "connect", "trust reset", "net init", "net publish":
+		f.StringVar(&o.id, "id", "", "network ID")
+	}
+	switch command {
+	case "run", "net invite":
+		f.Func("bootstrap", "bootstrap URI", func(s string) error { o.hints = append(o.hints, s); return nil })
+	case "net init":
+		f.StringVar(&o.domain, "base-domain", "", "network DNS domain")
+	case "keygen":
+		f.StringVar(&o.out, "out", "node.key", "private key file")
+	case "net sign", "net add-node", "net remove-node":
+		f.Func("root-key", "root key file", func(s string) error { o.roots = append(o.roots, s); return nil })
+	}
+	switch command {
+	case "net add-node", "net remove-node":
+		f.StringVar(&o.name, "name", "", "node name")
+		if command == "net add-node" {
+			f.StringVar(&o.key, "key", "", "public key")
+			f.StringVar(&o.tags, "tags", "", "comma-separated tags")
+		}
+	case "join":
+		f.StringVar(&o.key, "key", "", "existing private key file")
+		f.BoolVar(&o.nostart, "no-start", false, "skip service startup")
+		f.StringVar(&o.file, "manifest", "", "local signed manifest")
+	case "trust reset":
+		f.StringVar(&o.file, "manifest", "", "local signed manifest")
+		f.Func("root", "full trusted root public key", func(s string) error { o.roots = append(o.roots, s); return nil })
+	case "net publish":
+		f.BoolVar(&o.wait, "wait", false, "wait for propagation")
+	case "connect":
+		f.BoolVar(&o.forget, "forget", false, "remove the bootstrap hint")
+	}
+	// Allow options on either side of a positional argument.
+	var flags []string
+	for len(args) > 0 {
+		a := args[0]
+		args = args[1:]
+		if a == "--" {
+			o.args = append(o.args, args...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			o.args = append(o.args, a)
+			continue
+		}
+		flags = append(flags, a)
+		name, _, explicit := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		item := f.Lookup(name)
+		if item != nil && !explicit {
+			if b, ok := item.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				continue
+			}
+			if len(args) > 0 {
+				flags = append(flags, args[0])
+				args = args[1:]
+			}
+		}
+	}
+	if err := f.Parse(flags); err != nil {
+		return o, cliError{2, err}
+	}
+	if o.id != "" && !validID(o.id) {
+		return o, usage("invalid network ID")
+	}
+	min, max := 0, 0
+	switch command {
+	case "join", "net publish", "net verify":
+		max = 1
+	case "net root add", "net root remove", "connect":
+		min, max = 1, 1
+	}
+	if len(o.args) < min || len(o.args) > max {
+		return o, usage("unexpected number of positional arguments")
+	}
+	return o, nil
+}
+
+func (c cli) command(cmd string, args []string) int {
+	o, err := parseOptions(cmd, args, c.stderr)
+	if err == nil {
+		switch cmd {
+		case "keygen":
+			err = c.keygen(o)
+		case "join":
+			err = c.join(o)
+		case "trust reset":
+			err = c.reset(o)
+		case "run":
+			err = c.runNode(o)
+		case "status", "peers", "nodes", "connect", "net publish":
+			err = c.online(cmd, o)
+		case "acl show", "acl check":
+			err = errors.New("ACL is not implemented yet")
+		default:
+			err = c.offline(cmd, o)
+		}
+	}
+	if err == nil {
+		return 0
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	fmt.Fprintln(c.stderr, err)
+	var ce cliError
+	if errors.As(err, &ce) {
+		return ce.code
+	}
+	return 3
+}
+
+func (c cli) print(o options, text string, data any) error {
+	if o.json {
+		return json.NewEncoder(c.stdout).Encode(data)
+	}
+	_, err := fmt.Fprintln(c.stdout, text)
+	return err
+}
+
+func (c cli) instance(o options) (string, error) {
+	if o.id != "" {
+		return o.id, nil
+	}
+	return instanceID(c.state)
+}
+
+func readOptional(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+func (c cli) configFile(id string) string { return filepath.Join(c.config, id, "config.hjson") }

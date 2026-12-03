@@ -1,0 +1,275 @@
+package manifest
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/hjson/hjson-go/v4"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+)
+
+const ManifestContext = "yggtail-manifest-v1"
+const MaxEnvelope = 60 * 1024
+
+var ErrUnknownSigner = errors.New("manifest has no valid signature from a trusted root")
+var ErrBadSignature = errors.New("invalid signature")
+
+type Signature struct {
+	Key string `json:"key"`
+	Sig []byte `json:"sig"`
+}
+type Envelope struct {
+	V       int         `json:"v"`
+	Payload []byte      `json:"payload"`
+	Sigs    []Signature `json:"sigs"`
+}
+
+func message(context string, payload []byte) []byte {
+	b := make([]byte, 0, len(context)+1+len(payload))
+	b = append(b, context...)
+	b = append(b, 0)
+	return append(b, payload...)
+}
+func SignEnvelope(context string, payload []byte, privateKeys ...ed25519.PrivateKey) ([]byte, error) {
+	if len(privateKeys) < 1 || len(privateKeys) > 8 {
+		return nil, errors.New("expected 1 to 8 signing keys")
+	}
+	e := Envelope{V: 1, Payload: payload}
+	msg := message(context, payload)
+	for _, k := range privateKeys {
+		if len(k) != ed25519.PrivateKeySize {
+			return nil, errors.New("invalid signing key")
+		}
+		e.Sigs = append(e.Sigs, Signature{Key: keys.PublicHex(k), Sig: ed25519.Sign(k, msg)})
+	}
+	return json.Marshal(e)
+}
+
+func Sign(m *Manifest, privateKeys ...ed25519.PrivateKey) ([]byte, error) {
+	if _, err := m.Validate(); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxPayload {
+		return nil, errors.New("manifest payload exceeds 40 KiB")
+	}
+	return SignEnvelope(ManifestContext, b, privateKeys...)
+}
+func ParseEnvelope(raw []byte) (*Envelope, error) {
+	if len(raw) > MaxEnvelope {
+		return nil, errors.New("envelope exceeds 60 KiB")
+	}
+	var e Envelope
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return nil, err
+	}
+	if e.V != 1 || e.Payload == nil || len(e.Sigs) < 1 || len(e.Sigs) > 8 {
+		return nil, errors.New("invalid envelope version, payload, or signature count")
+	}
+	return &e, nil
+}
+
+// Signers verifies the original payload bytes and returns the trusted keys that signed it.
+func (e *Envelope) Signers(context string, roots []string) ([]string, error) {
+	trusted := map[string]bool{}
+	for _, s := range roots {
+		trusted[s] = true
+	}
+	msg := message(context, e.Payload)
+	var signers []string
+	known, validUnknown := false, false
+	for _, s := range e.Sigs {
+		pub, err := keys.ParsePublic(s.Key)
+		if err != nil {
+			continue
+		}
+		known = known || trusted[s.Key]
+		if !ed25519.Verify(pub, msg, s.Sig) {
+			continue
+		}
+		if trusted[s.Key] {
+			signers = append(signers, s.Key)
+		} else {
+			validUnknown = true
+		}
+	}
+	if len(signers) > 0 {
+		return signers, nil
+	}
+	if validUnknown && !known {
+		return nil, ErrUnknownSigner
+	}
+	return nil, ErrBadSignature
+}
+
+func parsePayload(data []byte, strict bool) (*Manifest, []string, error) {
+	if len(data) > MaxPayload {
+		return nil, nil, errors.New("manifest payload exceeds 40 KiB")
+	}
+	var m Manifest
+	var fields any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, nil, err
+	}
+	var warnings []string
+	if err := inspectFields(fields, reflect.TypeFor[Manifest](), "", &warnings); err != nil {
+		return nil, nil, err
+	}
+	if strict && len(warnings) > 0 {
+		return nil, nil, errors.New(warnings[0])
+	}
+	if !json.Valid(data) {
+		return nil, nil, errors.New("invalid manifest JSON")
+	}
+	if len(warnings) > 0 {
+		var err error
+		data, err = json.Marshal(fields)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, nil, err
+	}
+	if strict {
+		m.normalize()
+	}
+	w, err := m.Validate()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &m, append(warnings, w...), nil
+}
+
+// inspectFields detects unknown keys at each nesting level. encoding/json's
+// case-insensitive aliases would otherwise allow an unknown key to set policy.
+func inspectFields(value any, t reflect.Type, path string, warnings *[]string) error {
+	if value == nil {
+		return fmt.Errorf("null value at %s", path)
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		obj, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("expected object at %s", path)
+		}
+		for key, v := range obj {
+			var typ reflect.Type
+			for i := 0; i < t.NumField(); i++ {
+				f := t.Field(i)
+				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if name == key {
+					typ = f.Type
+					break
+				}
+			}
+			if typ == nil {
+				delete(obj, key)
+				*warnings = append(*warnings, "unknown field "+path+key)
+				continue
+			}
+			if err := inspectFields(v, typ, path+key+".", warnings); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice:
+		values, ok := value.([]any)
+		if !ok {
+			return fmt.Errorf("expected array at %s", path)
+		}
+		for _, v := range values {
+			if err := inspectFields(v, t.Elem(), path, warnings); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manifest) normalize() {
+	m.Network.BaseDomain = strings.ToLower(m.Network.BaseDomain)
+	for i := range m.Nodes {
+		n := &m.Nodes[i]
+		n.Name = strings.ToLower(n.Name)
+		for j, s := range n.Tags {
+			n.Tags[j] = strings.ToLower(s)
+		}
+		for j, s := range n.Domains {
+			if !strings.HasPrefix(s, "re:") {
+				n.Domains[j] = strings.ToLower(s)
+			}
+		}
+	}
+	for i := range m.ACL {
+		for _, list := range [][]string{m.ACL[i].From, m.ACL[i].To} {
+			for j, s := range list {
+				list[j] = strings.ToLower(s)
+			}
+		}
+	}
+}
+
+// ParseSource validates the editable HJSON document before signing.
+func ParseSource(source []byte) (*Manifest, []string, error) {
+	opts := hjson.DefaultDecoderOptions()
+	opts.UseJSONNumber = true
+	opts.DisallowDuplicateKeys = true
+	var fields map[string]any
+	if err := hjson.UnmarshalWithOptions(source, &fields, opts); err != nil {
+		return nil, nil, err
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsePayload(data, true)
+}
+func Decode(raw []byte) (*Manifest, []string, error) {
+	e, err := ParseEnvelope(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return parsePayload(e.Payload, false)
+}
+func Verify(raw []byte, roots []string) (*Manifest, []string, error) {
+	e, err := ParseEnvelope(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, w, err := parsePayload(e.Payload, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, err = e.Signers(ManifestContext, roots)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, w, nil
+}
+
+// VerifyLocal verifies using roots from a file received locally from an administrator.
+func VerifyLocal(raw []byte) (*Manifest, []string, error) {
+	m, w, err := Decode(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	e, err := ParseEnvelope(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, err = e.Signers(ManifestContext, m.RootKeys)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, w, nil
+}

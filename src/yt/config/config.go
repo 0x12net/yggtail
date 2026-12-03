@@ -189,12 +189,12 @@ func (c Config) validate() error {
 		}
 	}
 	for _, entry := range c.Listen {
-		if err := validateEndpoint(entry, true); err != nil {
+		if err := ValidateEndpoint(entry, true); err != nil {
 			return fmt.Errorf("listen %q: %w", entry, err)
 		}
 	}
 	for _, entry := range c.Advertise {
-		if err := validateEndpoint(entry, false); err != nil {
+		if err := ValidateEndpoint(entry, false); err != nil {
 			return fmt.Errorf("advertise %q: %w", entry, err)
 		}
 	}
@@ -213,7 +213,7 @@ func validPort(port string) bool {
 	return err == nil && n > 0
 }
 
-func validateEndpoint(entry string, listen bool) error {
+func ValidateEndpoint(entry string, listen bool) error {
 	if strings.Contains(entry, "://") {
 		u, err := url.Parse(entry)
 		if err != nil {

@@ -12,5 +12,6 @@ const (
 	typeProtoDummy = iota
 	typeProtoNodeInfoRequest
 	typeProtoNodeInfoResponse
+	typeProtoExt   = 0x80 // yggtail: application extension messages.
 	typeProtoDebug = 255
 )

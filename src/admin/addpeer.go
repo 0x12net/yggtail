@@ -13,6 +13,12 @@ type AddPeerRequest struct {
 type AddPeerResponse struct{}
 
 func (a *AdminSocket) addPeerHandler(req *AddPeerRequest, _ *AddPeerResponse) error {
+	// yggtail: apply the instance policy before dialing an admin-supplied URI.
+	if check := a.config.validatePeer; check != nil {
+		if err := check(req.Uri); err != nil {
+			return err
+		}
+	}
 	u, err := url.Parse(req.Uri)
 	if err != nil {
 		return fmt.Errorf("unable to parse peering URI: %w", err)

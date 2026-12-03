@@ -112,3 +112,28 @@ func TestAddress_Subnet_GetKey(t *testing.T) {
 		t.Fatal("invalid public key returned")
 	}
 }
+
+// yggtail: deriving a foreign manifest address must not change local state.
+func TestNetworkPrefix(t *testing.T) {
+	t.Cleanup(resetPrefixForTest)
+	key := make(ed25519.PublicKey, ed25519.PublicKeySize)
+	key[0] = 0x80
+	prefix := []byte{0xfd, 0x5a, 0xa2}
+	addr := AddrForKeyWithPrefix(prefix, key)
+	subnet := SubnetForKeyWithPrefix(prefix, key)
+	if addr.IsValid() || subnet.IsValid() {
+		t.Fatal("foreign prefix accepted")
+	}
+	SetPrefix(prefix...)
+	prefix[0] = 0
+	GetPrefix()[0] = 0
+	if *addr != *AddrForKey(key) || !addr.IsValid() || *subnet != *SubnetForKey(key) || !subnet.IsValid() || subnet[2] != 0xa3 {
+		t.Fatal("bad custom prefix derivation")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("second SetPrefix succeeded")
+		}
+	}()
+	SetPrefix(2)
+}

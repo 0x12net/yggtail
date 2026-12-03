@@ -619,7 +619,7 @@ func (l *links) dialerFor(u *url.URL) (linkProtocol, error) {
 	return dialer, nil
 }
 
-func (l *links) handler(linkType linkType, options linkOptions, conn net.Conn, success func(), local bool) error {
+func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, success func(), local bool) error {
 	meta := version_getBaseMetadata()
 	meta.publicKey = l.core.public
 	meta.priority = options.priority
@@ -664,6 +664,12 @@ func (l *links) handler(linkType linkType, options linkOptions, conn net.Conn, s
 		if _, allowed := pinned[key]; !allowed {
 			return fmt.Errorf("node public key that does not match pinned keys")
 		}
+	}
+	// yggtail: publish the authenticated identity before testing membership so
+	// revocation either rejects this handshake or can find the connection.
+	phony.Block(l, func() { conn.remoteKey = meta.publicKey })
+	if f := l.core.keyFilter.Load(); f != nil && !(*f)(meta.publicKey, linkType == linkTypeIncoming) {
+		return errors.New("key not allowed")
 	}
 	// Check if we're authorized to connect to this key / IP
 	if !local {
@@ -763,13 +769,14 @@ func urlForLinkInfo(u url.URL) url.URL {
 type linkConn struct {
 	// tx and rx are at the beginning of the struct to ensure 64-bit alignment
 	// on 32-bit platforms, see https://pkg.go.dev/sync/atomic#pkg-note-BUG
-	rx     uint64
-	tx     uint64
-	rxrate uint64
-	txrate uint64
-	lastrx uint64
-	lasttx uint64
-	up     time.Time
+	rx        uint64
+	tx        uint64
+	rxrate    uint64
+	txrate    uint64
+	lastrx    uint64
+	lasttx    uint64
+	up        time.Time
+	remoteKey []byte // yggtail: authenticated peer, protected by the links actor.
 	net.Conn
 }
 

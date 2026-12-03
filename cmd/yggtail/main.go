@@ -42,8 +42,7 @@ func execute(args []string, stdout, stderr io.Writer) int {
 		if words[0] == "config" {
 			return configCommand(words[1], args[len(words):], stdout, stderr)
 		}
-		fmt.Fprintf(stderr, "%s is not implemented yet\n", command)
-		return 3
+		return systemCLI(stdout, stderr).command(command, args[len(words):])
 	}
 	fmt.Fprintln(stderr, "Unknown command. Run yggtail --help for usage.")
 	return 2

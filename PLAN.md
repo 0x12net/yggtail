@@ -1206,6 +1206,8 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 - A manifest with a lower serial is rejected.
 - Root rotation following the procedure in 7.1 completes without loss of connectivity.
 
+**Local verification (2026-12-03):** Stage 1 passed with four nodes under both NAT configurations, including eviction, readmission, serial rollback and live root rotation. Two instances passed start, restart and stop checks under systemd, OpenRC and BusyBox.
+
 ### Stage 2. DNS and ACL
 
 | # | Task | Check |
@@ -1341,3 +1343,5 @@ Decisions that were not discussed separately but were made while preparing the s
 38. Default is `dns.systemd_resolved: "domains"` (owner's decision, like Tailscale's split DNS): the machine's DNS does not depend on yggtail; `all` is enabled explicitly.
 39. A fixed suffix is derived from a regular expression and registered as a routing domain; a suffix that is a public TLD is not registered, a suffix within a public domain produces a `net sign` warning (owner's decision, section 7.8).
 40. `config check` accepts either an explicit file or an instance ID. `config default --json` prints the effective defaults as a JSON object.
+41. If a rotation manifest removes its own signer, the node records the previous signer and the exact accepted envelope hash in local trust state. This permits revalidation of that envelope after restart. New envelopes always require a current root.
+42. A second initial manifest announcement four seconds after a link appears lets the encrypted session finish establishing before waiting for periodic reconciliation.

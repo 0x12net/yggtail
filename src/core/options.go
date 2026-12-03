@@ -25,6 +25,8 @@ func (c *Core) _applyOption(opt SetupOption) (err error) {
 		}
 	case ListenAddress:
 		c.config._listeners[v] = struct{}{}
+	case KeyFilter: // yggtail: require authenticated network membership.
+		c.SetKeyFilter(v)
 	case PeerFilter:
 		c.config.peerFilter = v
 	case NodeInfo:
@@ -63,3 +65,16 @@ func (a NodeInfoPrivacy) isSetupOption()  {}
 func (a AllowedPublicKey) isSetupOption() {}
 func (a PeerFilter) isSetupOption()       {}
 func (a GroupPassword) isSetupOption()    {}
+
+// yggtail: KeyFilter authorizes authenticated inbound, outbound and local peers.
+type KeyFilter func(key ed25519.PublicKey, inbound bool) bool
+
+func (KeyFilter) isSetupOption() {}
+
+func (c *Core) SetKeyFilter(f KeyFilter) {
+	if f == nil {
+		c.keyFilter.Store(nil)
+	} else {
+		c.keyFilter.Store(&f)
+	}
+}

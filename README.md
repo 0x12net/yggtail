@@ -1,4 +1,17 @@
-# Yggdrasil
+# yggtail
+
+yggtail runs a private IPv6 mesh on Linux. Each instance pins the root keys of one network. A signed manifest identifies its members. Build the combined daemon and CLI with `go build ./cmd/yggtail`.
+
+## Rotating a root key
+
+1. On the admin machine, run `yggtail keygen --out next-root.key`. Record its public key and fingerprint.
+2. Run `yggtail net root add <new-public-key>`, then `yggtail net sign --root-key root.key`. The old root now authorizes both keys.
+3. Transfer only `network.signed` to a member and run `yggtail net publish network.signed` there. Verify that each node reports the new serial and both fingerprints in `yggtail status`. Give offline nodes time to receive this intermediate manifest.
+4. On the admin machine, run `yggtail net root remove <old-public-key>` and `yggtail net sign --root-key next-root.key`. Publish the resulting envelope. Keep using the new key for subsequent signatures.
+5. For a node that missed the intermediate manifest, verify the new public key out of band, stop that instance, run `yggtail trust reset --id <id> --root <new-public-key>`, and start it again.
+
+## Upstream Yggdrasil
+
 
 [![Build status](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml/badge.svg)](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml)
 

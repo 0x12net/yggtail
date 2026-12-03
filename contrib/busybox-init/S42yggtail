@@ -1,0 +1,42 @@
+#!/bin/sh
+# Manage every joined instance using BusyBox start-stop-daemon.
+set -eu
+case "${1:-}" in
+    start)
+        mkdir -p /run/yggtail
+        chown root:yggtail /run/yggtail
+        chmod 0750 /run/yggtail
+        ;;
+    stop) ;;
+    restart) "$0" stop; exec "$0" start ;;
+    *) echo "Usage: $0 {start|stop|restart}" >&2; exit 2 ;;
+esac
+
+rc=0
+for trust in /var/lib/yggtail/[0-9a-f][02468ace]/trust.json; do
+    test -f "$trust" || continue
+    instance=${trust%/trust.json}
+    id=${instance##*/}
+    pidfile="/run/yggtail/$id.pid"
+    case "$1" in
+        start)
+            test -e /dev/net/tun || modprobe tun
+            start-stop-daemon -S -q -b -m -o -p "$pidfile" -x /usr/bin/yggtail -- run --id "$id" || rc=1
+            ;;
+        stop)
+            if start-stop-daemon -K -q -o -s TERM -p "$pidfile" -x /usr/bin/yggtail; then
+                # Wait for the old instance to release its lock before a restart.
+                timeout=30
+                while start-stop-daemon -K -q -t -p "$pidfile" -x /usr/bin/yggtail; do
+                    test "$timeout" -gt 0 || break
+                    sleep 1
+                    timeout=$((timeout - 1))
+                done
+                if test "$timeout" -gt 0; then rm -f "$pidfile"; else rc=1; fi
+            else
+                rc=1
+            fi
+            ;;
+    esac
+done
+exit "$rc"

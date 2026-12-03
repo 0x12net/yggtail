@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sync/atomic"
 
 	iwe "github.com/Arceliar/ironwood/encrypted"
 	iwn "github.com/Arceliar/ironwood/network"
@@ -44,6 +45,7 @@ type Core struct {
 		_allowedPublicKeys map[[32]byte]struct{}      // configurable after startup
 		groupPassword      string                     // immutable after startup
 	}
+	keyFilter  atomic.Pointer[KeyFilter] // yggtail: updatable membership policy.
 	pathNotify func(ed25519.PublicKey)
 }
 

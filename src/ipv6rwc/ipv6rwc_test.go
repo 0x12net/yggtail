@@ -1,7 +1,15 @@
 package ipv6rwc
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"net/url"
 	"testing"
+	"time"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"github.com/yggdrasil-network/yggdrasil-go/src/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 )
 
 // writePC indexed bs[0] before checking len(bs), so an empty buffer
@@ -67,4 +75,102 @@ func TestWritePCReportsIPv4AsNonIPv6(t *testing.T) {
 			}
 		})
 	}
+}
+
+// yggtail: traffic admitted by the transport still needs manifest authorization at the TUN.
+func TestManifestPacketPolicy(t *testing.T) {
+	newNode := func() (*core.Core, *ReadWriteCloser) {
+		cfg := config.GenerateConfig()
+		if err := cfg.GenerateSelfSignedCertificate(); err != nil {
+			t.Fatal(err)
+		}
+		c, err := core.New(cfg.Certificate, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Stop)
+		return c, NewReadWriteCloser(c)
+	}
+	a, ra := newNode()
+	b, rb := newNode()
+	listen, err := url.Parse("tcp://127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := a.Listen(listen, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &url.URL{Scheme: listen.Scheme, Host: l.Addr().String()}
+	if err := b.CallPeer(peer, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	dropped := make(chan bool, 1)
+	ra.SetSourceFilter(func(key ed25519.PublicKey) bool {
+		select {
+		case dropped <- key.Equal(b.PublicKey()):
+		default:
+		}
+		return false
+	})
+	go func() { _, _, _ = b.ReadFrom(make([]byte, 64)) }()
+	received := make(chan []byte, 1)
+	go func() {
+		p := make([]byte, 64)
+		n, err := ra.Read(p)
+		if err == nil {
+			received <- p[:n]
+		}
+	}()
+	rb.SetKeyResolver(func(addr address.Address) (ed25519.PublicKey, bool) { return a.PublicKey(), addr == ra.Address() })
+	rb.SetSubnetResolver(func(net address.Subnet) (ed25519.PublicKey, bool) { return a.PublicKey(), net == ra.Subnet() })
+	packet := make([]byte, 41)
+	packet[0] = 0x60
+	copy(packet[8:24], b.Address())
+	copy(packet[24:40], a.Address())
+	packet[40] = 1
+	deadline := time.After(10 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+loop:
+	for {
+		select {
+		case <-tick.C:
+			if _, err := rb.Write(packet); err != nil {
+				t.Fatal(err)
+			}
+		case ok := <-dropped:
+			if !ok {
+				t.Fatal("incorrect source key")
+			}
+			break loop
+		case <-deadline:
+			t.Fatal("source filter not reached")
+		}
+	}
+	ra.SetSourceFilter(func(k ed25519.PublicKey) bool { return k.Equal(b.PublicKey()) })
+	net := ra.Subnet()
+	copy(packet[24:32], net[:])
+	packet[40] = 2
+	if _, err := rb.Write(packet); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-received:
+		if !bytes.Equal(got, packet) {
+			t.Fatalf("unexpected packet delivered: %x", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("authorized subnet packet was not delivered")
+	}
+}
+
+// yggtail: unknown addresses and subnets never fall back to upstream key lookups.
+func TestManifestResolverMiss(t *testing.T) {
+	var rwc ReadWriteCloser
+	rwc.SetKeyResolver(func(address.Address) (ed25519.PublicKey, bool) { return nil, false })
+	rwc.SetSubnetResolver(func(address.Subnet) (ed25519.PublicKey, bool) { return nil, false })
+	rwc.sendToAddress(address.Address{}, nil)
+	rwc.sendToSubnet(address.Subnet{}, nil)
 }

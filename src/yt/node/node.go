@@ -1,0 +1,374 @@
+// Package node owns the lifetime of a single yggtail instance.
+package node
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	upstream "github.com/yggdrasil-network/yggdrasil-go/src/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
+	"golang.org/x/sys/unix"
+)
+
+type membership struct {
+	active    bool
+	members   map[string]manifest.Node
+	addresses map[address.Address]ed25519.PublicKey
+	subnets   map[address.Subnet]ed25519.PublicKey
+	serial    uint64
+	hash      string
+	raw       []byte
+}
+
+type peerCache struct {
+	Version   int                        `json:"v"`
+	Bootstrap []string                   `json:"bootstrap"`
+	Records   map[string]json.RawMessage `json:"records"`
+	Dial      map[string]json.RawMessage `json:"dial"`
+}
+type offer struct {
+	Serial uint64 `json:"serial"`
+	Hash   string `json:"hash"`
+}
+type request struct {
+	offer
+	key     string
+	expires time.Time
+}
+type runtimeNode struct {
+	warmup                       map[string]time.Time
+	stopped                      bool
+	id, dir, self                string
+	cfg                          config.Config
+	log                          core.Logger
+	core                         *core.Core
+	rwc                          *ipv6rwc.ReadWriteCloser
+	store                        *trust.Store
+	view                         atomic.Pointer[membership]
+	device                       atomic.Pointer[os.File]
+	mu                           sync.Mutex
+	cache                        peerCache
+	dirty                        bool
+	peers                        map[string]bool
+	offers                       map[string]offer
+	requests                     map[uint64]request
+	grace                        map[string]time.Time
+	nextDial, nextHave, nextSave time.Time
+	delay                        time.Duration
+	stale                        bool
+	fatal                        chan error
+}
+
+func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger) error {
+	rawID, err := hex.DecodeString(id)
+	if err != nil || len(rawID) != 1 || rawID[0]&1 != 0 || strings.ToLower(id) != id {
+		return errors.New("invalid network id")
+	}
+	lock, err := os.OpenFile(filepath.Join(stateDir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("node is not joined, use yggtail join")
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("lock instance: %w", err)
+	}
+	keyPath := filepath.Join(stateDir, "node.key")
+	if info, err := os.Stat(keyPath); err == nil && info.Mode().Perm()&0077 != 0 {
+		logger.Warnln("Private key permissions should be 0600:", keyPath)
+	}
+	key, err := keys.Load(keyPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("node is not joined, use yggtail join")
+	}
+	if err != nil {
+		return err
+	}
+	store, err := trust.Open(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("node is not joined, use yggtail join")
+	}
+	if err != nil {
+		return err
+	}
+	st, m, envelope := store.Snapshot()
+	if st.ID != id {
+		return errors.New("trust id differs from instance id")
+	}
+	if cfg.Firewall != "none" {
+		return errors.New("nftables not implemented yet: set firewall to none to run this stage")
+	}
+	local := &upstream.NodeConfig{PrivateKey: upstream.KeyBytes(key)}
+	if err := local.GenerateSelfSignedCertificate(); err != nil {
+		return err
+	}
+	address.SetPrefix(0xfd, 0x5a, rawID[0])
+	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, grace: map[string]time.Time{}, fatal: make(chan error, 1)}
+	n.warmup = make(map[string]time.Time)
+	n.setView(m, envelope)
+	if err = n.loadCache(bootstrap); err != nil {
+		return err
+	}
+	n.core, err = core.New(local.Certificate, logger, core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		n.mu.Lock()
+		n.stopped = true
+		n.mu.Unlock()
+		n.core.SetExtHandler(nil)
+		n.stopTun()
+		n.core.Stop()
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if err := n.saveCache(); err != nil {
+			logger.Errorln("Saving peer cache:", err)
+		}
+	}()
+	n.rwc = ipv6rwc.NewReadWriteCloser(n.core)
+	n.rwc.SetKeyResolver(func(a address.Address) (ed25519.PublicKey, bool) { k, ok := n.view.Load().addresses[a]; return k, ok })
+	n.rwc.SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool) { k, ok := n.view.Load().subnets[s]; return k, ok })
+	n.rwc.SetSourceFilter(func(k ed25519.PublicKey) bool {
+		v := n.view.Load()
+		_, ok := v.members[hex.EncodeToString(k)]
+		return v.active && ok
+	})
+	n.core.SetExtHandler(n.receive)
+	for _, raw := range listenerURIs(cfg.Listen, rawID[0]) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return err
+		}
+		if u.Scheme == "ws" && !net.ParseIP(u.Hostname()).IsLoopback() {
+			logger.Warnln("WebSocket listener exposes the node key on the reverse proxy segment")
+		}
+		_, err = n.core.Listen(u, "")
+		if u.Hostname() == "::" && (err != nil || ipv6Only()) {
+			u.Host = net.JoinHostPort("0.0.0.0", u.Port())
+			_, err = n.core.Listen(u, "")
+		}
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", raw, err)
+		}
+	}
+	if n.view.Load().active {
+		if err := n.startTun(); err != nil {
+			return err
+		}
+	}
+
+	go func() {
+		p := make([]byte, 65535)
+		for {
+			count, err := n.rwc.Read(p)
+			if err != nil {
+				return
+			}
+			if f := n.device.Load(); f != nil {
+				_, _ = f.Write(p[:count])
+			}
+		}
+	}()
+	adm, err := n.startAdmin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = adm.Stop() }()
+	logger.Warnln("DNS, endpoint discovery, multicast and NAT traversal are not implemented yet")
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-n.fatal:
+			return err
+		case now := <-tick.C:
+			n.tick(now)
+		}
+	}
+}
+
+func ipv6Only() bool {
+	data, _ := os.ReadFile("/proc/sys/net/ipv6/bindv6only")
+	return strings.TrimSpace(string(data)) == "1"
+}
+
+func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
+	v := &membership{members: map[string]manifest.Node{}, addresses: map[address.Address]ed25519.PublicKey{}, subnets: map[address.Subnet]ed25519.PublicKey{}, raw: raw}
+	if m != nil {
+		if _, warnings, _ := manifest.Decode(raw); n.log != nil {
+			for _, warning := range warnings {
+				n.log.Warnln(warning)
+			}
+		}
+		sum := sha256.Sum256(raw)
+		v.hash = hex.EncodeToString(sum[:])
+		v.serial = m.Network.Serial
+		for _, node := range m.Nodes {
+			k, _ := keys.ParsePublic(node.Key)
+			v.members[node.Key] = node
+			v.addresses[*address.AddrForKey(k)] = k
+			v.subnets[*address.SubnetForKey(k)] = k
+		}
+		_, v.active = v.members[n.self]
+	}
+	n.view.Store(v)
+}
+func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
+	v := n.view.Load()
+	key := hex.EncodeToString(k)
+	if key == n.self {
+		return false
+	}
+	if !v.active {
+		return !inbound
+	}
+	_, ok := v.members[key]
+	return ok
+}
+
+func (n *runtimeNode) loadCache(hints []string) error {
+	n.cache = peerCache{Version: 1, Records: map[string]json.RawMessage{}, Dial: map[string]json.RawMessage{}}
+	data, err := os.ReadFile(filepath.Join(n.dir, "peers.cache"))
+	if err == nil {
+		if err = json.Unmarshal(data, &n.cache); err != nil {
+			return err
+		}
+		if n.cache.Version != 1 {
+			return errors.New("unknown peer cache version")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	orig := n.cache.Bootstrap
+	n.cache.Bootstrap = nil
+	for _, h := range append(slices.Clone(orig), hints...) {
+		if err := n.hint(h, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (n *runtimeNode) hint(h string, forget bool) error {
+	if _, err := hintURI(h); err != nil {
+		return err
+	}
+	n.cache.Bootstrap = slices.DeleteFunc(n.cache.Bootstrap, func(s string) bool { return s == h })
+	if !forget {
+		n.cache.Bootstrap = append(n.cache.Bootstrap, h)
+		if len(n.cache.Bootstrap) > 8 {
+			n.cache.Bootstrap = n.cache.Bootstrap[1:]
+		}
+	}
+	n.dirty = true
+	n.nextDial = time.Time{}
+	n.delay = 0
+	return nil
+}
+func (n *runtimeNode) saveCache() error {
+	if !n.dirty {
+		return nil
+	}
+	raw, err := json.Marshal(n.cache)
+	if err == nil {
+		err = statefile.Write(filepath.Join(n.dir, "peers.cache"), raw, 0600)
+	}
+	if err == nil {
+		n.dirty = false
+	}
+	return err
+}
+func (n *runtimeNode) tick(now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	peers := map[string]bool{}
+	refresh := !now.Before(n.nextHave)
+	if refresh {
+		n.nextHave = now.Add(time.Duration(50+rand.IntN(21)) * time.Second)
+	}
+	for _, p := range n.core.GetPeers() {
+		if !p.Up || len(p.Key) != ed25519.PublicKeySize {
+			continue
+		}
+		key := hex.EncodeToString(p.Key)
+		peers[key] = true
+		if !n.peers[key] {
+			n.warmup[key] = now.Add(4 * time.Second)
+		}
+		due, warming := n.warmup[key]
+		if refresh || !n.peers[key] || (warming && !now.Before(due)) {
+			n.sendHave(p.Key)
+			if warming && !now.Before(due) {
+				delete(n.warmup, key)
+			}
+		}
+	}
+	for k := range n.offers {
+		if !peers[k] {
+			delete(n.offers, k)
+		}
+	}
+	for key := range n.warmup {
+		if !peers[key] {
+			delete(n.warmup, key)
+		}
+	}
+	n.peers = peers
+	for key, until := range n.grace {
+		if !now.Before(until) {
+			k, _ := keys.ParsePublic(key)
+			n.core.CloseLinksTo(k)
+			delete(n.grace, key)
+		}
+	}
+	n.retryRequests(now)
+	if len(peers) == 0 && !now.Before(n.nextDial) {
+		for _, raw := range n.cache.Bootstrap {
+			u, _ := hintURI(raw)
+			_ = n.core.CallPeer(u, "")
+		}
+		n.delay = min(60*time.Second, max(time.Second, 2*n.delay))
+		n.nextDial = now.Add(n.delay)
+	} else if len(peers) > 0 {
+		n.delay = 0
+		n.nextDial = time.Time{}
+	}
+	if !now.Before(n.nextSave) {
+		if err := n.saveCache(); err != nil {
+			n.log.Errorln("Saving peer cache:", err)
+		}
+		n.nextSave = now.Add(30 * time.Second)
+	}
+	if stale := n.store.Stale(); stale != n.stale {
+		n.stale = stale
+		if stale {
+			n.log.Warnln("Root rotation may have been missed. Check trust with the network administrator.")
+		}
+	}
+}

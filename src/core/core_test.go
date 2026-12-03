@@ -378,3 +378,119 @@ func TestGroupPassword(t *testing.T) {
 	_, _, err = connC.ReadFrom(buf[:])
 	require_Error(t, err)
 }
+
+// yggtail: admission applies identically to local and regular handshakes.
+func TestKeyFilterHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kind  linkType
+		local bool
+	}{
+		{"inbound", linkTypeIncoming, false}, {"outbound", linkTypeEphemeral, false}, {"local", linkTypeIncoming, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.GenerateConfig()
+			require_NoError(t, cfg.GenerateSelfSignedCertificate())
+			remote, secret, err := ed25519.GenerateKey(nil)
+			require_NoError(t, err)
+			c, err := New(cfg.Certificate, nil, KeyFilter(func(key ed25519.PublicKey, inbound bool) bool {
+				if !key.Equal(remote) || inbound != (tc.kind == linkTypeIncoming) {
+					t.Error("incorrect filter arguments")
+				}
+				return false
+			}))
+			require_NoError(t, err)
+			defer c.Stop()
+			local, peer := net.Pipe()
+			defer local.Close()
+			defer peer.Close()
+			go func() {
+				var m version_metadata
+				if err := m.decode(peer, nil); err != nil {
+					return
+				}
+				m = version_getBaseMetadata()
+				m.publicKey = remote
+				wire, err := m.encode(secret, nil)
+				if err == nil {
+					_, _ = peer.Write(wire)
+				}
+			}()
+			err = c.links.handler(tc.kind, linkOptions{}, &linkConn{Conn: local}, nil, tc.local)
+			if err == nil || err.Error() != "key not allowed" {
+				t.Fatalf("handshake error = %v", err)
+			}
+		})
+	}
+}
+
+// yggtail: extensions are delivered by encrypted sessions, independent of IP traffic.
+func TestExtAndCloseLinks(t *testing.T) {
+	a, b := CreateAndConnectTwo(t, false)
+	defer a.Stop()
+	defer b.Stop()
+	if !WaitConnected(a, b) {
+		t.Fatal("nodes did not connect")
+	}
+	peers := a.GetPeers()
+	if len(peers) != 1 || peers[0].RemoteAddr == "" {
+		t.Fatal("missing transport address")
+	}
+	got := make(chan string, 1)
+	a.SetExtHandler(func(from ed25519.PublicKey, sub byte, body []byte) {
+		if from.Equal(b.PublicKey()) && sub == 3 {
+			got <- string(body)
+		}
+	})
+	go func() { _, _, _ = a.ReadFrom(make([]byte, 64)) }()
+	go func() { _, _, _ = b.ReadFrom(make([]byte, 64)) }()
+	if err := b.SendExt(a.PublicKey(), 3, make([]byte, MaxExtBodySize+1)); err == nil {
+		t.Fatal("oversize message accepted")
+	}
+	require_NoError(t, b.SendExt(a.PublicKey(), 3, []byte("hello")))
+	select {
+	case v := <-got:
+		if v != "hello" {
+			t.Fatalf("got %q", v)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("extension not delivered")
+	}
+	a.CloseLinksTo(b.PublicKey())
+	deadline := time.Now().Add(3 * time.Second)
+	for len(a.GetPeers()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(a.GetPeers()) > 0 {
+		t.Fatal("revoked peer still connected")
+	}
+}
+
+// yggtail: excess messages from one sender do not use another sender's budget.
+func TestExtRateLimit(t *testing.T) {
+	var c Core
+	delivered := make(chan byte, 60)
+	c.SetExtHandler(func(_ ed25519.PublicKey, sub byte, _ []byte) { delivered <- sub })
+	for range 52 {
+		c.proto.receiveExt(keyArray{1}, []byte{1})
+	}
+	c.proto.receiveExt(keyArray{2}, []byte{2})
+	c.proto.receiveExt(keyArray{3}, make([]byte, MaxExtBodySize+2))
+	counts := map[byte]int{}
+	for range 51 {
+		select {
+		case s := <-delivered:
+			counts[s]++
+		case <-time.After(time.Second):
+			t.Fatal("missing deliveries")
+		}
+	}
+	if counts[1] != 50 || counts[2] != 1 {
+		t.Fatal(counts)
+	}
+	select {
+	case <-delivered:
+		t.Fatal("unexpected delivery")
+	case <-time.After(25 * time.Millisecond):
+	}
+}

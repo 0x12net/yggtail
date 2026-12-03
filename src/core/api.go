@@ -1,13 +1,16 @@
 package core
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/url"
 	"sync/atomic"
 	"time"
 
+	iwt "github.com/Arceliar/ironwood/types"
 	"github.com/Arceliar/phony"
 
 	"github.com/Arceliar/ironwood/network"
@@ -20,6 +23,7 @@ type SelfInfo struct {
 }
 
 type PeerInfo struct {
+	RemoteAddr    string // yggtail: actual remote transport address.
 	URI           string
 	Up            bool
 	Inbound       bool
@@ -85,6 +89,7 @@ func (c *Core) GetPeers() []PeerInfo {
 			peerinfo.LastErrorTime = state._errtime
 			if c := state._conn; c != nil {
 				conn = c
+				peerinfo.RemoteAddr = c.RemoteAddr().String() // yggtail: expose the observed transport endpoint.
 				peerinfo.Up = true
 				peerinfo.Inbound = state.linkType == linkTypeIncoming
 				peerinfo.RXBytes = atomic.LoadUint64(&c.rx)
@@ -262,4 +267,43 @@ func (c *Core) SetAdmin(a AddHandler) error {
 		return err
 	}
 	return nil
+}
+
+// yggtail: close every authenticated transport for a revoked identity.
+func (c *Core) CloseLinksTo(key ed25519.PublicKey) {
+	if len(key) != ed25519.PublicKeySize {
+		return
+	}
+	var matches []net.Conn
+	phony.Block(&c.links, func() {
+		for _, link := range c.links._links {
+			if conn := link._conn; conn != nil && bytes.Equal(conn.remoteKey, key) {
+				matches = append(matches, conn)
+			}
+		}
+	})
+	for _, conn := range matches {
+		_ = conn.Close()
+	}
+}
+
+// yggtail: ext messages share the encrypted session with IP traffic.
+const MaxExtBodySize = 60 * 1024
+
+func (c *Core) SendExt(to ed25519.PublicKey, subtype byte, body []byte) error {
+	if len(to) != ed25519.PublicKeySize {
+		return errors.New("invalid extension destination key")
+	}
+	if len(body) > MaxExtBodySize {
+		return errors.New("extension message exceeds 60 KiB")
+	}
+	packet := append([]byte{typeSessionProto, typeProtoExt, subtype}, body...)
+	_, err := c.PacketConn.WriteTo(packet, iwt.Addr(to))
+	return err
+}
+
+func (c *Core) SetExtHandler(f func(ed25519.PublicKey, byte, []byte)) {
+	c.proto.extMu.Lock()
+	defer c.proto.extMu.Unlock()
+	c.proto.extHandler = f
 }

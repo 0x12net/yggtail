@@ -78,9 +78,9 @@ jobs:
       - name: Network namespace integration tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y iproute2 iputils-ping nftables
+          sudo apt-get install -y iproute2 iputils-ping nftables jq
           go test -c -tags netns -o "$RUNNER_TEMP/netns.test" ./test/netns
-          sudo env YGGDRASIL_BIN="$RUNNER_TEMP/bin/yggdrasil" "$RUNNER_TEMP/netns.test" -test.v
+          sudo env YGGDRASIL_BIN="$RUNNER_TEMP/bin/yggdrasil" YGGTAIL_BIN="$RUNNER_TEMP/bin/yggtail" "$RUNNER_TEMP/netns.test" -test.v
 
   tests-ok:
     name: All tests passed

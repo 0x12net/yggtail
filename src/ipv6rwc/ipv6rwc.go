@@ -31,16 +31,20 @@ const (
 type keyArray [ed25519.PublicKeySize]byte
 
 type keyStore struct {
-	core         *core.Core
-	address      address.Address
-	subnet       address.Subnet
-	mutex        sync.Mutex
-	keyToInfo    map[keyArray]*keyInfo
-	addrToInfo   map[address.Address]*keyInfo
-	addrBuffer   map[address.Address]*buffer
-	subnetToInfo map[address.Subnet]*keyInfo
-	subnetBuffer map[address.Subnet]*buffer
-	mtu          uint64
+	// yggtail: manifest lookups and source policy are replaced under mutex.
+	keyResolver    func(address.Address) (ed25519.PublicKey, bool)
+	subnetResolver func(address.Subnet) (ed25519.PublicKey, bool)
+	sourceFilter   func(ed25519.PublicKey) bool
+	core           *core.Core
+	address        address.Address
+	subnet         address.Subnet
+	mutex          sync.Mutex
+	keyToInfo      map[keyArray]*keyInfo
+	addrToInfo     map[address.Address]*keyInfo
+	addrBuffer     map[address.Address]*buffer
+	subnetToInfo   map[address.Subnet]*keyInfo
+	subnetBuffer   map[address.Subnet]*buffer
+	mtu            uint64
 }
 
 type keyInfo struct {
@@ -76,6 +80,14 @@ func (k *keyStore) init(c *core.Core) {
 
 func (k *keyStore) sendToAddress(addr address.Address, bs []byte) {
 	k.mutex.Lock()
+	// yggtail: a manifest resolver is authoritative even when a cached route exists.
+	if resolve := k.keyResolver; resolve != nil {
+		k.mutex.Unlock()
+		if key, ok := resolve(addr); ok && len(key) == ed25519.PublicKeySize {
+			_, _ = k.core.WriteTo(bs, iwt.Addr(key))
+		}
+		return
+	}
 	if info := k.addrToInfo[addr]; info != nil {
 		k.resetTimeout(info)
 		k.mutex.Unlock()
@@ -105,6 +117,14 @@ func (k *keyStore) sendToAddress(addr address.Address, bs []byte) {
 
 func (k *keyStore) sendToSubnet(subnet address.Subnet, bs []byte) {
 	k.mutex.Lock()
+	// yggtail: a manifest resolver is authoritative even when a cached route exists.
+	if resolve := k.subnetResolver; resolve != nil {
+		k.mutex.Unlock()
+		if key, ok := resolve(subnet); ok && len(key) == ed25519.PublicKeySize {
+			_, _ = k.core.WriteTo(bs, iwt.Addr(key))
+		}
+		return
+	}
 	if info := k.subnetToInfo[subnet]; info != nil {
 		k.resetTimeout(info)
 		k.mutex.Unlock()
@@ -248,7 +268,11 @@ func (k *keyStore) readPC(p []byte) (int, error) {
 		}
 		k.mutex.Lock()
 		mtu := int(k.mtu)
+		filter := k.sourceFilter // yggtail: enforce membership before sending ICMP or learning routes.
 		k.mutex.Unlock()
+		if filter != nil && !filter(ed25519.PublicKey(from.(iwt.Addr))) {
+			continue
+		}
 		if len(bs) > mtu {
 			// Using bs would make it leak off the stack, so copy to buf
 			buf := make([]byte, 512)
@@ -368,4 +392,23 @@ func (rwc *ReadWriteCloser) Close() error {
 	err := rwc.core.Close()
 	rwc.core.Stop()
 	return err
+}
+
+// yggtail: authoritative manifest lookups replace the upstream DHT fallback.
+func (rwc *ReadWriteCloser) SetKeyResolver(f func(address.Address) (ed25519.PublicKey, bool)) {
+	rwc.mutex.Lock()
+	defer rwc.mutex.Unlock()
+	rwc.keyResolver = f
+}
+
+func (rwc *ReadWriteCloser) SetSubnetResolver(f func(address.Subnet) (ed25519.PublicKey, bool)) {
+	rwc.mutex.Lock()
+	defer rwc.mutex.Unlock()
+	rwc.subnetResolver = f
+}
+
+func (rwc *ReadWriteCloser) SetSourceFilter(f func(ed25519.PublicKey) bool) {
+	rwc.mutex.Lock()
+	defer rwc.mutex.Unlock()
+	rwc.sourceFilter = f
 }

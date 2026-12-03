@@ -1,0 +1,392 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hjson/hjson-go/v4"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
+	"golang.org/x/sys/unix"
+)
+
+func (c cli) loadKey(path string) (ed25519.PrivateKey, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode().Perm()&^0600 != 0 {
+		fmt.Fprintf(c.stderr, "Warning: private key %s has permissions wider than 0600\n", path)
+	}
+	return keys.Load(path)
+}
+
+// createFile installs a complete file without replacing an existing path.
+func createFile(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	stage, err := os.MkdirTemp(dir, ".create-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	tmp := filepath.Join(stage, "file")
+	if err := statefile.Write(tmp, data, mode); err != nil {
+		return err
+	}
+	if err := os.Link(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func (c cli) keygen(o options) error {
+	key, err := keys.Generate()
+	if err != nil {
+		return err
+	}
+	pem, err := keys.Marshal(key)
+	if err != nil {
+		return err
+	}
+	if err = createFile(o.out, pem, 0600); err != nil {
+		return err
+	}
+	pub, fp := keys.PublicHex(key), keys.Fingerprint(key.Public().(ed25519.PublicKey))
+	return c.print(o, pub+" "+fp, map[string]string{"key": pub, "fp": fp})
+}
+
+func (c cli) offline(cmd string, o options) error {
+	if cmd == "net init" {
+		if err := os.MkdirAll(o.dir, 0700); err != nil {
+			return err
+		}
+	}
+	// A directory lock also serializes init and the first signature.
+	d, err := os.Open(o.dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := unix.Flock(int(d.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	if cmd == "net init" {
+		return c.initNet(o)
+	}
+	if cmd == "net verify" {
+		m, raw, err := localManifest(signedPath(o))
+		if err != nil {
+			return negative(err)
+		}
+		return c.signSummary(o, m, raw)
+	}
+	sourcePath := filepath.Join(o.dir, "network.hjson")
+	src, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return err
+	}
+	var doc hjson.Node
+	opts := hjson.DefaultDecoderOptions()
+	opts.UseJSONNumber = true
+	opts.DisallowDuplicateKeys = true
+	if err = hjson.UnmarshalWithOptions(src, &doc, opts); err != nil {
+		return err
+	}
+	switch cmd {
+	case "net invite":
+		var head manifest.Manifest
+		if err = hjson.Unmarshal(src, &head); err != nil {
+			return err
+		}
+		return c.makeInvite(o, head)
+	case "net root add", "net root remove":
+		if err = editRoots(cmd, doc.NK("root_keys"), o.args[0]); err != nil {
+			return err
+		}
+		return saveSource(sourcePath, &doc)
+	case "net add-node":
+		if o.name == "" || o.key == "" {
+			return usage("--name and --key are required")
+		}
+		var tags []string
+		if o.tags != "" {
+			tags = strings.Split(strings.ToLower(o.tags), ",")
+		}
+		if err = doc.NK("nodes").Append(manifest.Node{Name: strings.ToLower(o.name), Key: o.key, Tags: tags}); err != nil {
+			return err
+		}
+	case "net remove-node":
+		if o.name == "" {
+			return usage("--name is required")
+		}
+		nodes := doc.NK("nodes")
+		found := false
+		if nodes != nil {
+			for j := 0; j < nodes.Len(); j++ {
+				name := nodes.NI(j).NK("name")
+				if name != nil && name.Value == o.name {
+					_, _, err = nodes.DeleteIndex(j)
+					if err != nil {
+						return err
+					}
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return errors.New("node name not found")
+		}
+	case "net sign":
+	default:
+		return fmt.Errorf("unknown net command %q", cmd)
+	}
+	return c.sign(o, &doc, sourcePath)
+}
+
+func signedPath(o options) string {
+	if len(o.args) > 0 {
+		return o.args[0]
+	}
+	return filepath.Join(o.dir, "network.signed")
+}
+func localManifest(path string) (*manifest.Manifest, []byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, _, err := manifest.VerifyLocal(raw)
+	return m, raw, err
+}
+
+func saveSource(path string, doc *hjson.Node) error {
+	out, err := hjson.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	return statefile.Write(path, append(out, '\n'), 0600)
+}
+
+func (c cli) initNet(o options) error {
+	if o.domain == "" {
+		return usage("--base-domain is required")
+	}
+	id := o.id
+	if id == "" {
+		var b [1]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		b[0] &= 0xfe
+		id = hex.EncodeToString(b[:])
+	}
+	domain := strings.ToLower(o.domain)
+	if !manifest.ValidBaseDomain(domain) {
+		return usage("invalid --base-domain")
+	}
+	path := filepath.Join(o.dir, "network.hjson")
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			return os.ErrExist
+		}
+		return err
+	}
+	root := filepath.Join(o.dir, "root.key")
+	key, err := c.loadKey(root)
+	if errors.Is(err, os.ErrNotExist) {
+		key, err = keys.Generate()
+		if err != nil {
+			return err
+		}
+		pem, err := keys.Marshal(key)
+		if err != nil {
+			return err
+		}
+		if err = createFile(root, pem, 0600); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	all := []string{"*"}
+	m := manifest.Manifest{Network: manifest.Network{ID: id, BaseDomain: domain}, RootKeys: []string{keys.PublicHex(key)}, Nodes: []manifest.Node{}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
+	raw, err := hjson.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if err = createFile(path, append(raw, '\n'), 0600); err != nil {
+		return err
+	}
+	fp := keys.Fingerprint(key.Public().(ed25519.PublicKey))
+	return c.print(o, "Network "+id+", root "+fp, map[string]string{"id": id, "root_fp": fp})
+}
+
+func editRoots(cmd string, n *hjson.Node, arg string) error {
+	if n == nil {
+		return errors.New("missing root_keys")
+	}
+	if _, ok := n.Value.([]any); !ok {
+		return errors.New("root_keys must be an array")
+	}
+	i := -1
+	var roots []string
+	for j := 0; j < n.Len(); j++ {
+		s, ok := n.NI(j).Value.(string)
+		if !ok {
+			return errors.New("invalid root_keys")
+		}
+		pub, err := keys.ParsePublic(s)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, s)
+		if arg == s || arg == keys.Fingerprint(pub) {
+			if i != -1 {
+				return errors.New("ambiguous root key selector")
+			}
+			i = j
+		}
+	}
+	if cmd == "net root add" {
+		if err := manifest.ValidateRoots(append(roots, arg)); err != nil {
+			return err
+		}
+		return n.Append(arg)
+	}
+	if i == -1 {
+		return errors.New("root key not found")
+	}
+	if err := manifest.ValidateRoots(slices.Delete(roots, i, i+1)); err != nil {
+		return err
+	}
+	_, _, err := n.DeleteIndex(i)
+	return err
+}
+
+func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
+	path := filepath.Join(o.dir, "network.signed")
+	prev, err := readOptional(path)
+	if err != nil {
+		return err
+	}
+	serial := uint64(time.Now().Unix())
+	if prev != nil {
+		m, _, err := manifest.Decode(prev)
+		if err != nil {
+			return fmt.Errorf("previous manifest: %w", err)
+		}
+		if m.Network.Serial == math.MaxUint64 {
+			return errors.New("serial overflow")
+		}
+		serial = max(serial, m.Network.Serial+1)
+	}
+	if _, _, err = doc.NK("network").SetKey("serial", serial); err != nil {
+		return err
+	}
+	src, err := hjson.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	m, warnings, err := manifest.ParseSource(src)
+	if err != nil {
+		return negative(err)
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(c.stderr, "Warning:", w)
+	}
+	files := o.roots
+	if len(files) == 0 {
+		files = []string{filepath.Join(o.dir, "root.key")}
+	}
+	var signers []ed25519.PrivateKey
+	for _, p := range files {
+		k, err := c.loadKey(p)
+		if err != nil {
+			return err
+		}
+		signers = append(signers, k)
+	}
+	raw, err := manifest.Sign(m, signers...)
+	if err != nil {
+		return err
+	}
+	if err = statefile.Write(sourcePath, append(src, '\n'), 0600); err != nil {
+		return err
+	}
+	if err = statefile.Write(path, raw, 0600); err != nil {
+		return err
+	}
+	return c.signSummary(o, m, raw)
+}
+
+func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte) error {
+	e, err := manifest.ParseEnvelope(raw)
+	if err != nil {
+		return err
+	}
+	var roots []string
+	for _, sig := range e.Sigs {
+		roots = append(roots, sig.Key)
+	}
+	signers, err := e.Signers(manifest.ManifestContext, roots)
+	if err != nil {
+		return err
+	}
+	var fps []string
+	for _, key := range signers {
+		pub, err := keys.ParsePublic(key)
+		if err != nil {
+			return err
+		}
+		fps = append(fps, keys.Fingerprint(pub))
+	}
+	return c.print(o, fmt.Sprintf("Serial %d, signed by %s", m.Network.Serial, strings.Join(fps, ", ")), map[string]any{"serial": m.Network.Serial, "signers": fps})
+}
+
+func (c cli) makeInvite(o options, m manifest.Manifest) error {
+	hints := o.hints
+	if len(hints) == 0 {
+		raw, err := readOptional(filepath.Join(o.dir, "admin.hjson"))
+		if err != nil {
+			return err
+		}
+		if raw != nil {
+			var admin struct {
+				Bootstrap []string `json:"bootstrap"`
+			}
+			if err := hjson.Unmarshal(raw, &admin); err != nil {
+				return err
+			}
+			hints = admin.Bootstrap
+		}
+	}
+	s, err := (invite.Invite{V: 1, ID: m.Network.ID, RootKeys: m.RootKeys, Bootstrap: hints}).Encode()
+	if err != nil {
+		return err
+	}
+	if len(hints) == 0 {
+		fmt.Fprintln(c.stderr, "Warning: an invite without bootstrap needs LAN multicast discovery")
+	}
+	return c.print(o, s, map[string]string{"invite": s})
+}

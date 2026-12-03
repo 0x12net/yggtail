@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run all three real init-system checks, or select e.g. "run.sh busybox".
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+guest=
+cleanup() {
+    if [[ -n "$guest" ]]; then docker rm -f "$guest" >/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+cd "$repo"
+CGO_ENABLED=0 go build -o "$work/yggtail" ./cmd/yggtail
+key=$("$work/yggtail" keygen --out "$work/node.key" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+for id in 3c 3e; do
+    mkdir "$work/$id"
+    "$work/yggtail" net init --dir "$work/$id" --id "$id" --base-domain mesh.test
+    "$work/yggtail" net add-node --dir "$work/$id" --name testnode --key "$key"
+done
+
+if [[ $# == 0 ]]; then set -- systemd openrc busybox; fi
+for kind in "$@"; do
+    flags=(--memory 512m --pids-limit 128 --device /dev/net/tun --cap-add NET_ADMIN)
+    case "$kind" in
+        systemd)
+            # PID 1 owns a private container cgroup hierarchy.
+            flags+=(--privileged --cgroupns private --tmpfs /run --tmpfs /tmp --tmpfs /run/lock
+                -v "$repo/contrib/systemd/yggtail@.service:/etc/systemd/system/yggtail@.service:ro") ;;
+        openrc)
+            flags+=(-v "$repo/contrib/openrc/yggtail:/etc/init.d/yggtail:ro") ;;
+        busybox)
+            flags+=(-v "$repo/contrib/busybox-init/S42yggtail:/etc/init.d/S42yggtail:ro") ;;
+        *) echo "Unknown init system: $kind" >&2; exit 2 ;;
+    esac
+    image=$(docker build -q --target "$kind" test/init)
+    guest=$(docker run -d "${flags[@]}" -v "$work:/fixtures:ro" \
+        -v "$work/yggtail:/usr/bin/yggtail:ro" -v "$repo/test/init/check.sh:/check.sh:ro" "$image")
+    if ! timeout 100 docker exec "$guest" /bin/sh /check.sh "$kind"; then
+        docker logs --tail 100 "$guest" >&2
+        if [[ $kind == systemd ]]; then docker exec "$guest" journalctl -b -u 'yggtail@*' --no-pager >&2 || true; fi
+        exit 1
+    fi
+    docker rm -f "$guest" >/dev/null
+    guest=
+    echo "$kind start, restart, and stop passed"
+done

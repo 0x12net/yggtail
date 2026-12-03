@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	iwt "github.com/Arceliar/ironwood/types"
@@ -32,7 +33,17 @@ type reqInfo struct {
 
 type keyArray [ed25519.PublicKeySize]byte
 
+// yggtail: timestamps for a sliding one-second per-sender budget.
+type extWindow struct {
+	times [50]time.Time
+	next  int
+}
+
 type protoHandler struct {
+	extMu      sync.Mutex // yggtail: protects receiver registration and rate limits.
+	extHandler func(ed25519.PublicKey, byte, []byte)
+	extRates   map[keyArray]*extWindow
+	extSweep   time.Time
 	phony.Inbox
 
 	core     *Core
@@ -64,6 +75,8 @@ func (p *protoHandler) handleProto(from phony.Actor, key keyArray, bs []byte) {
 		p.nodeinfo.handleReq(p, key)
 	case typeProtoNodeInfoResponse:
 		p.nodeinfo.handleRes(p, key, bs[1:])
+	case typeProtoExt: // yggtail: dispatch extensions outside routing actors.
+		p.receiveExt(key, bs[1:])
 	case typeProtoDebug:
 		p.handleDebug(from, key, bs[1:])
 	}
@@ -373,4 +386,40 @@ func (p *protoHandler) getTreeHandler(in json.RawMessage) (any, error) {
 		res := DebugGetTreeResponse{ip.String(): msg}
 		return res, nil
 	}
+}
+
+// yggtail: the node-level handler applies current membership, pending and revocation rules.
+func (p *protoHandler) receiveExt(key keyArray, data []byte) {
+	if len(data) == 0 || len(data)-1 > MaxExtBodySize {
+		return
+	}
+	p.extMu.Lock()
+	defer p.extMu.Unlock()
+	if p.extHandler == nil {
+		return
+	}
+	now := time.Now()
+	if p.extRates == nil {
+		p.extRates = make(map[keyArray]*extWindow)
+	}
+	if now.Sub(p.extSweep) >= time.Second {
+		for k, w := range p.extRates {
+			last := w.times[(w.next+len(w.times)-1)%len(w.times)]
+			if now.Sub(last) >= time.Second {
+				delete(p.extRates, k)
+			}
+		}
+		p.extSweep = now
+	}
+	w := p.extRates[key]
+	if w == nil {
+		w = new(extWindow)
+		p.extRates[key] = w
+	}
+	if now.Sub(w.times[w.next]) < time.Second {
+		return
+	}
+	w.times[w.next] = now
+	w.next = (w.next + 1) % len(w.times)
+	go p.extHandler(key[:], data[0], data[1:])
 }

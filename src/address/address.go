@@ -3,7 +3,9 @@
 package address
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"sync/atomic"
 )
 
 // Address represents an IPv6 address in the yggdrasil address range.
@@ -16,8 +18,25 @@ type Subnet [8]byte
 // The current implementation requires this to be a multiple of 8 bits + 7 bits.
 // The 8th bit of the last byte is used to signal nodes (0) or /64 prefixes (1).
 // Nodes that configure this differently will be unable to communicate with each other using IP packets, though routing and the DHT machinery *should* still work.
-func GetPrefix() [1]byte {
-	return [...]byte{0x02}
+func GetPrefix() []byte {
+	// yggtail: callers cannot mutate the process-wide network prefix.
+	if p := networkPrefix.Load(); p != nil {
+		return bytes.Clone(*p)
+	}
+	return []byte{0x02}
+}
+
+// yggtail: network identity is fixed before starting the core.
+var networkPrefix atomic.Pointer[[]byte]
+
+func SetPrefix(p ...byte) {
+	if len(p) == 0 || len(p) >= len(Subnet{}) || p[len(p)-1]&1 != 0 {
+		panic("invalid address prefix")
+	}
+	p = bytes.Clone(p)
+	if !networkPrefix.CompareAndSwap(nil, &p) {
+		panic("address prefix already set")
+	}
 }
 
 // IsValid returns true if an address falls within the range used by nodes in the network.
@@ -49,13 +68,18 @@ func (s *Subnet) IsValid() bool {
 // The following 8 bits are set to the number of leading 1 bits in the bitwise inverse of the public key.
 // The bitwise inverse of the key, excluding the leading 1 bits and the first leading 0 bit, is truncated to the appropriate length and makes up the remainder of the address.
 func AddrForKey(publicKey ed25519.PublicKey) *Address {
+	return AddrForKeyWithPrefix(GetPrefix(), publicKey)
+}
+
+// yggtail: derive addresses for a manifest without changing the process prefix.
+func AddrForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Address {
 	// 128 bit address
 	// Begins with prefix
 	// Next bit is a 0
 	// Next 7 bits, interpreted as a uint, are # of leading 1s in the NodeID
 	// Leading 1s and first leading 0 of the NodeID are truncated off
 	// The rest is appended to the IPv6 address (truncated to 128 bits total)
-	if len(publicKey) != ed25519.PublicKeySize {
+	if len(publicKey) != ed25519.PublicKeySize || len(prefix) == 0 || len(prefix) >= len(Subnet{}) || prefix[len(prefix)-1]&1 != 0 {
 		return nil
 	}
 	var buf [ed25519.PublicKeySize]byte
@@ -86,8 +110,7 @@ func AddrForKey(publicKey ed25519.PublicKey) *Address {
 			temp = append(temp, bits)
 		}
 	}
-	prefix := GetPrefix()
-	copy(addr[:], prefix[:])
+	copy(addr[:], prefix)
 	addr[len(prefix)] = ones
 	copy(addr[len(prefix)+1:], temp)
 	return &addr
@@ -99,16 +122,20 @@ func AddrForKey(publicKey ed25519.PublicKey) *Address {
 // The following 8 bits are set to the number of leading 1 bits in the bitwise inverse of the key.
 // The bitwise inverse of the key, excluding the leading 1 bits and the first leading 0 bit, is truncated to the appropriate length and makes up the remainder of the subnet.
 func SubnetForKey(publicKey ed25519.PublicKey) *Subnet {
+	return SubnetForKeyWithPrefix(GetPrefix(), publicKey)
+}
+
+// yggtail: derive subnets for a manifest without changing the process prefix.
+func SubnetForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Subnet {
 	// Exactly as the address version, with two exceptions:
 	//  1) The first bit after the fixed prefix is a 1 instead of a 0
 	//  2) It's truncated to a subnet prefix length instead of 128 bits
-	addr := AddrForKey(publicKey)
+	addr := AddrForKeyWithPrefix(prefix, publicKey)
 	if addr == nil {
 		return nil
 	}
 	var snet Subnet
 	copy(snet[:], addr[:])
-	prefix := GetPrefix() // nolint:staticcheck
 	snet[len(prefix)-1] |= 0x01
 	return &snet
 }
