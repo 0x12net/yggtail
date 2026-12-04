@@ -41,7 +41,7 @@ type links struct {
 	ws    *linkWS    // WS interface support
 	wss   *linkWSS   // WSS interface support
 	// _links can only be modified safely from within the links actor
-	_links     map[linkInfo]*link // *link is nil if connection in progress
+	_links     map[linkInfo]*link
 	_listeners map[*Listener]context.CancelFunc
 }
 
@@ -52,8 +52,9 @@ type linkProtocol interface {
 
 // linkInfo is used as a map key
 type linkInfo struct {
-	uri   string // Peering URI in complete form
-	sintf string // Peering source interface (i.e. from InterfacePeers)
+	listener *Listener // Incoming connections are owned by their receiving listener.
+	uri      string    // Peering URI in complete form
+	sintf    string    // Peering source interface (i.e. from InterfacePeers)
 }
 
 // link tracks the state of a connection, either persistent or non-persistent
@@ -358,17 +359,18 @@ func (l *links) add(u *url.URL, sintf string, linkType linkType) error {
 
 				// Update the link state with our newly wrapped connection.
 				// Clear the error state.
-				var doRet bool
+				var cancelled bool
 				phony.Block(l, func() {
-					if state._conn != nil {
-						// If a peering has come up in this time, abort this one.
-						doRet = true
+					if state.ctx.Err() != nil {
+						cancelled = true
+						return
 					}
 					state._conn = lc
 					state._err = nil
 					state._errtime = time.Now()
 				})
-				if doRet {
+				if cancelled {
+					_ = lc.Close()
 					return
 				}
 
@@ -516,61 +518,28 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 				pu := *u
 				pu.Host = conn.RemoteAddr().String()
 				lu := urlForLinkInfo(pu)
-				info := linkInfo{
-					uri:   lu.String(),
-					sintf: sintf,
-				}
-
-				// If there's an existing link state for this link, get it.
-				// If this node is already connected to us, just drop the
-				// connection. This prevents duplicate peerings.
-				var lc *linkConn
-				var state *link
+				info := linkInfo{uri: lu.String(), sintf: sintf, listener: li}
+				lc := &linkConn{Conn: conn, up: time.Now()}
+				state := &link{linkType: linkTypeIncoming, linkProto: strings.ToUpper(u.Scheme), _conn: lc}
+				var accepted bool
 				phony.Block(l, func() {
-					var ok bool
-					state, ok = l._links[info]
-					if !ok || state == nil {
-						state = &link{
-							linkType:  linkTypeIncoming,
-							linkProto: strings.ToUpper(u.Scheme),
-							kick:      make(chan struct{}),
-						}
+					if l._links[info] == nil && l.core.ctx.Err() == nil {
+						l._links[info] = state
+						accepted = true
 					}
-					if state._conn != nil {
-						// If a connection has come up in this time, abort
-						// this one.
-						return
-					}
-
-					// The linkConn wrapper allows us to track the number of
-					// bytes written to and read from this connection without
-					// the help of ironwood.
-					lc = &linkConn{
-						Conn: conn,
-						up:   time.Now(),
-					}
-
-					// Update the link state with our newly wrapped connection.
-					// Clear the error state.
-					state._conn = lc
-					state._err = nil
-					state._errtime = time.Time{}
-
-					// Store the state of the link so that it can be queried later.
-					l._links[info] = state
 				})
+				if !accepted {
+					return
+				}
 				defer phony.Block(l, func() {
 					if l._links[info] == state {
 						delete(l._links, info)
 					}
 				})
-				if lc == nil {
-					return
-				}
 
 				// Give the connection to the handler. The handler will block
 				// for the lifetime of the connection.
-				switch err = l.handler(linkTypeIncoming, options, lc, nil, local); {
+				switch err := l.handler(linkTypeIncoming, options, lc, nil, local); {
 				case err == nil:
 				case errors.Is(err, io.EOF):
 				case errors.Is(err, net.ErrClosed):
