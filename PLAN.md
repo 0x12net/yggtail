@@ -1274,6 +1274,12 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 - 4.5 Correlate observations with the actual local QUIC socket. Require two independent observer IPs per socket. Test different stable mappings on two local ports, a destination-dependent mapping on one port, and ambiguous legacy responses.
 - 4.6 Send all observed endpoints in bounded, independently usable messages. Merge valid responses for the current nonce, tolerate duplicates and reordering, and replace old observations on refresh. Test more than 128 addresses and the extension message size limit.
 - Local acceptance (2026-12-03): tasks 4.5 and 4.6 passed the two-socket classification tests, live QUIC socket identification, reordered and duplicated 280-row response, and both four-node NAT scenarios.
+#### Local release qualification
+
+1. Keep SSH and bulk TCP sessions open during direct-path and relay outages. Measure traffic gaps to one-second resolution and record any reconnects.
+2. Run DNS and ACLs with both leaves behind symmetric NATs. Withdraw one relay, verify DNS and allowed traffic, revoke an active session and verify denial after the relay returns.
+3. Install two packaged nodes, upgrade one and check mixed-version traffic. Downgrade and restore from a backup. Verify node identity, address, trust and service startup without a new invite.
+
 - Operational follow-up: run a separate 12–24 hour local soak with repeated path changes, resource sampling and recovery-time measurement. Short protocol regression runs cover different acceptance criteria.
 
 ### Stage 5 (not planned)
