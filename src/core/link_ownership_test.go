@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/url"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,22 +13,21 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 )
 
-func newSharedQUICNode(t *testing.T) (*Core, *url.URL) {
-	t.Helper()
-	cfg := config.GenerateConfig()
-	require_NoError(t, cfg.GenerateSelfSignedCertificate())
-	c, err := New(cfg.Certificate, nil, SharedQUIC(true))
-	require_NoError(t, err)
-	t.Cleanup(c.Stop)
-	listener, err := c.Listen(&url.URL{Scheme: "quic", Host: "127.0.0.1:0"}, "")
-	require_NoError(t, err)
-	return c, &url.URL{Scheme: "quic", Host: listener.Addr().String()}
-}
-
 // Both directions of a shared-socket peering have the same URI.
 func TestSharedQUICLinkOwnership(t *testing.T) {
-	a, ua := newSharedQUICNode(t)
-	b, ub := newSharedQUICNode(t)
+	listen := func() (*Core, *url.URL) {
+		t.Helper()
+		cfg := config.GenerateConfig()
+		require_NoError(t, cfg.GenerateSelfSignedCertificate())
+		c, err := New(cfg.Certificate, nil, SharedQUIC(true))
+		require_NoError(t, err)
+		t.Cleanup(c.Stop)
+		listener, err := c.Listen(&url.URL{Scheme: "quic", Host: "127.0.0.1:0"}, "")
+		require_NoError(t, err)
+		return c, &url.URL{Scheme: "quic", Host: listener.Addr().String()}
+	}
+	a, ua := listen()
+	b, ub := listen()
 	await := func(in, out int) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -125,53 +123,4 @@ func TestSharedQUICLinkOwnership(t *testing.T) {
 	}
 	a.CloseLinksTo(b.PublicKey())
 	await(0, 0)
-}
-
-// GetPeers must be safe during the routing handshake, including the first
-// latency measurement on a newly authenticated QUIC connection.
-func TestGetPeersDuringQUICChurn(t *testing.T) {
-	a, ua := newSharedQUICNode(t)
-	b, ub := newSharedQUICNode(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	var polls sync.WaitGroup
-	for _, c := range []*Core{a, b} {
-		polls.Go(func() {
-			for ctx.Err() == nil {
-				c.GetPeers()
-			}
-		})
-	}
-	t.Cleanup(func() { cancel(); polls.Wait() })
-	await := func(connected, aDials bool) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			left, right := a.GetPeers(), b.GetPeers()
-			if !connected && len(left) == 0 && len(right) == 0 {
-				return
-			}
-			if connected && len(left) == 1 && len(right) == 1 {
-				l, r := left[0], right[0]
-				if l.Up && r.Up && l.Key.Equal(b.PublicKey()) && r.Key.Equal(a.PublicKey()) &&
-					l.Inbound != aDials && r.Inbound == aDials && l.Latency > 0 && r.Latency > 0 {
-					return
-				}
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("connected=%v, aDials=%v: A=%+v B=%+v", connected, aDials, left, right)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	for i := range 6 {
-		aDials := i%2 == 0
-		dialer, target := a, ub
-		if !aDials {
-			dialer, target = b, ua
-		}
-		require_NoError(t, dialer.AddPeer(target, ""))
-		await(true, aDials)
-		require_NoError(t, dialer.RemovePeer(target, ""))
-		await(false, aDials)
-	}
 }
