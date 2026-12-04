@@ -7,6 +7,7 @@ import (
 
 	//"math"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/Arceliar/phony"
@@ -111,9 +112,9 @@ type peer struct {
 	order       uint64 // order in which peers were connected (relative uptime)
 	monitor     peerMonitor
 	writer      peerWriter
-	ready       bool      // is the writer ready for traffic?
-	srst        time.Time // sigReq send time
-	srrt        time.Time // sigRes receive time
+	ready       bool         // is the writer ready for traffic?
+	srst        time.Time    // sigReq send time
+	latency     atomic.Int64 // Nanoseconds, published by the peer actor for Debug.GetPeers.
 }
 
 type peerMonitor struct {
@@ -321,6 +322,7 @@ func (p *peer) _handleSigReq(bs []byte) error {
 func (p *peer) sendSigReq(from phony.Actor, req *routerSigReq) {
 	p.sendDirect(from, wireProtoSigReq, req, func() {
 		p.srst = time.Now()
+		p.latency.Store(0) // A new request is waiting for its response.
 	})
 }
 
@@ -332,8 +334,10 @@ func (p *peer) _handleSigRes(bs []byte) error {
 	if !res.check(p.peers.core.crypto.publicKey, p.key) {
 		return types.ErrBadMessage
 	}
-	p.srrt = time.Now()
-	rtt := p.srrt.Sub(p.srst)
+	rtt := time.Since(p.srst)
+	if !p.srst.IsZero() {
+		p.latency.Store(int64(rtt))
+	}
 	p.peers.core.router.handleResponse(p, p, res, rtt)
 	return nil
 }
