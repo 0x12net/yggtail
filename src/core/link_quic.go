@@ -81,8 +81,8 @@ func (l *links) newLinkQUIC() *linkQUIC {
 		links:     l,
 		tlsconfig: l.core.config.tls.Clone(),
 		quicconfig: &quic.Config{
-			MaxIdleTimeout:        time.Minute,
-			KeepAlivePeriod:       time.Second * 20,
+			MaxIdleTimeout:        l.core.config.quicLiveness.IdleTimeout,
+			KeepAlivePeriod:       l.core.config.quicLiveness.KeepAlive,
 			TokenStore:            quic.NewLRUTokenStore(255, 255),
 			MaxIncomingStreams:    1,
 			MaxIncomingUniStreams: -1,

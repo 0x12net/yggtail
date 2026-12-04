@@ -45,7 +45,7 @@ pids+=("$SESSION_PID")
 probe() {
     local response
     printf '%s\n' "$1" >&"${SESSION[1]}"
-    IFS= read -r -t 18 response <&"${SESSION[0]}"
+    IFS= read -r -t 36 response <&"${SESSION[0]}"
     [[ $response == "OK $1" ]] || { echo "Probe $1 returned $response" >&2; return 1; }
 }
 probe baseline

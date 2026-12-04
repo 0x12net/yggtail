@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"sync/atomic"
+	"time"
 
 	iwe "github.com/Arceliar/ironwood/encrypted"
 	iwn "github.com/Arceliar/ironwood/network"
@@ -36,7 +37,8 @@ type Core struct {
 	proto  protoHandler
 	log    Logger
 	config struct {
-		tls *tls.Config // immutable after startup
+		tls          *tls.Config // immutable after startup
+		quicLiveness QUICLiveness
 		//_peers             map[Peer]*linkInfo         // configurable after startup
 		_listeners         map[ListenAddress]struct{} // configurable after startup
 		peerFilter         func(ip net.IP) bool       // immutable after startup
@@ -70,6 +72,7 @@ func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, erro
 	}
 
 	var err error
+	c.config.quicLiveness = QUICLiveness{IdleTimeout: time.Minute, KeepAlive: 20 * time.Second}
 	c.config._listeners = map[ListenAddress]struct{}{}
 	c.config._allowedPublicKeys = map[[32]byte]struct{}{}
 	for _, opt := range opts {

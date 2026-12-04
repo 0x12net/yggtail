@@ -55,6 +55,8 @@ Give new members at least one reachable bootstrap URI, or place them on a shared
 
 With QUIC listeners, neighbors report the UDP endpoints they observe. Two independent observers are required to classify a mapping. The node can request UDP and TCP port mappings from a compatible gateway when `nat.upnp` is enabled. With `nat.hole_punching` enabled, members can attempt a direct QUIC connection through compatible mappings. Traffic can continue through other members while a direct connection is unavailable.
 
+For established yggtail QUIC links the keepalive interval is one second and the negotiated idle timeout is at most four seconds, subject to the QUIC probe timeout floor. This lets a standby relay notice a silent neighbor even while application traffic uses another route. An idle link generates keepalive traffic. Application recovery also depends on route convergence and the next retransmission by the application’s transport.
+
 ## Upstream Yggdrasil
 
 [![Build status](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml/badge.svg)](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml)

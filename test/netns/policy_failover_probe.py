@@ -3,6 +3,7 @@ import selectors
 import socket
 import sys
 import threading
+import time
 
 REVOKED = 22101
 CONTROL = 22102
@@ -48,7 +49,12 @@ def client(host):
         address = control.getpeername()[0]
         for line in sys.stdin:
             stage = line.strip()
+            # Keep the same established socket. A relay transition can cover
+            # several TCP retransmissions before its first echo reaches us.
+            control.settimeout(20 if stage in ("returned", "switched") else 4)
+            start = time.monotonic()
             round_trip(control, stage)
+            print(f"{stage}: established control echo in {time.monotonic()-start:.3f}s", file=sys.stderr)
             if stage == "baseline":
                 round_trip(revoked, stage)
             else:

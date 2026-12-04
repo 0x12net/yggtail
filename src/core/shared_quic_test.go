@@ -133,3 +133,31 @@ func TestSharedQUICAddressFamilies(t *testing.T) {
 		t.Fatal("missing listener family")
 	}
 }
+
+func TestQUICLivenessOption(t *testing.T) {
+	cfg := config.GenerateConfig()
+	if err := cfg.GenerateSelfSignedCertificate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		opts []SetupOption
+		want QUICLiveness
+	}{
+		{"default", nil, QUICLiveness{IdleTimeout: time.Minute, KeepAlive: 20 * time.Second}},
+		{"shared socket only", []SetupOption{SharedQUIC(true)}, QUICLiveness{IdleTimeout: time.Minute, KeepAlive: 20 * time.Second}},
+		{"explicit", []SetupOption{QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second}}, QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(cfg.Certificate, nil, tc.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Stop)
+			got := c.links.quic.quicconfig
+			if got.MaxIdleTimeout != tc.want.IdleTimeout || got.KeepAlivePeriod != tc.want.KeepAlive {
+				t.Fatalf("QUIC idle timeout %v, keepalive %v; want %+v", got.MaxIdleTimeout, got.KeepAlivePeriod, tc.want)
+			}
+		})
+	}
+}

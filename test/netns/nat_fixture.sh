@@ -25,7 +25,7 @@ for router in natA natB; do
     [[ $router == natA ]] && remote=203.0.113.22
     ip netns exec "$prefix-$router" nft -f - <<NFT
 table ip filter {
- set punched { type ipv4_addr; flags dynamic, timeout; timeout 30s; }
+ set punched { type ipv4_addr; flags dynamic, timeout; timeout ${YGGTAIL_PUNCH_WINDOW:-30s}; }
  counter probes {}
  # Unmatched packets addressed to the router must not create a local-input
  # conntrack tuple which would force a different source port on the LAN flow.

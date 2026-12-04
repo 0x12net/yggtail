@@ -1286,6 +1286,17 @@ Local verification (2026-12-04):
 - `TestPolicyWithSymmetricNATAndRelayLoss` verifies local DNS on both leaves, an established control session and new connections while applying a signed policy through the remaining relay. It also checks revocation after switching traffic back to the restored relay.
 - `test/upgrade/run.sh old.deb new.deb` passed with Debian amd64 packages from `08c1413` and `ff35cdd`, including mixed-version root rotation, downgrade and clean-machine restore. Restart each running systemd instance after package replacement.
 
+#### Relay failover timing
+
+- Instrument the fault injection, peer removal on the leaves and standby, alternate underlay traffic, bidirectional overlay delivery and the sequence numbers and transmission times of inner TCP data. The passive mode of `TestFailoverSessions` observes the original SSH and TCP connections. Set `YGGTAIL_FAILOVER_PASSIVE=0` to add timestamped one-way UDP probes at 10 Hz in both directions.
+- Compare QUIC neighbor detection under an actual relay blackhole and under ordinary packet loss. `TestImpairedRoute` holds a busy path under 1% random loss and 80 ± 20 ms of egress delay. Record drops, application progress, link continuity and the observed traffic path.
+
+- The yggtail daemon sets a one-second QUIC keepalive interval and a four-second idle timeout. This covers standby links between relays where no application payload triggers the mesh peer monitor. The underlying QUIC implementation enforces a minimum idle deadline of three probe timeouts.
+- With shared UDP sockets, inbound and outbound connections can have the same remote URI. Track inbound connections by receiving listener and remote URI. Removing a configured dial or rejecting a duplicate must leave other live connections registered.
+- Local verification (2026-12-04): with the same four identities, the same failed relay carrying both directions and the link ownership fix in both builds, the standby dropped the unreachable peer at 6.509 s with the original idle settings and 4.138 s with the new settings. Fresh A→B datagrams arrived at 8.066 s and 5.993 s. SSH replied at 13.688 s and 6.774 s; the control TCP retransmission at 6.839 s preceded path recovery. These are observations for that topology, not a failover guarantee.
+- The release binary stayed on its direct path during an 80 s impaired run (127 netem drops, 465 verified 64 KiB frames, 91 SSH replies). With impairment still active, a separate run cut the direct link and the active relay in succession; the same two sessions delivered 10,878,976 verified bytes and 36 SSH replies without reconnecting. The longest SSH gap on relay removal in that run was 6.848 s.
+- Separate dependency finding: the race detector reports a concurrent read in the pinned Ironwood `network.Debug.GetPeers` latency calculation while a peer updates its timing fields. The local link ownership regression exercises the public peer snapshot; the upstream latency race remains open.
+
 - Operational follow-up: run a separate 12–24 hour local soak with repeated path changes, resource sampling and recovery-time measurement. Short protocol regression runs cover different acceptance criteria.
 
 ### Stage 5 (not planned)

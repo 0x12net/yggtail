@@ -5,10 +5,16 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"time"
 )
 
 func (c *Core) _applyOption(opt SetupOption) (err error) {
 	switch v := opt.(type) {
+	case QUICLiveness:
+		if v.KeepAlive <= 0 || v.IdleTimeout <= v.KeepAlive {
+			return fmt.Errorf("QUIC liveness requires a positive keepalive interval shorter than the idle timeout")
+		}
+		c.config.quicLiveness = v
 	case SharedQUIC: // yggtail: this option applies before listeners are created.
 		c.sharedQUIC = bool(v)
 	case Peer:
@@ -86,3 +92,11 @@ func (c *Core) SetKeyFilter(f KeyFilter) {
 type SharedQUIC bool
 
 func (SharedQUIC) isSetupOption() {}
+
+// QUICLiveness controls how an established transport detects an unreachable peer.
+type QUICLiveness struct {
+	IdleTimeout time.Duration
+	KeepAlive   time.Duration
+}
+
+func (QUICLiveness) isSetupOption() {}

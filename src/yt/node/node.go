@@ -146,7 +146,13 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	n.initRecords(key)
-	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true), core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
+	// A standby relay must also detect a silent neighbor when no mesh payload is
+	// crossing their QUIC link. Allow one keepalive interval plus the three
+	// seconds Ironwood allows an active peer to respond. QUIC extends the idle
+	// deadline to at least three probe timeouts on high-latency paths.
+	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true),
+		core.QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second},
+		core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
 	if err != nil {
 		if n.firewall != nil {
 			_ = n.firewall.Remove()
