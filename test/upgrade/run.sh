@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Run on a Linux Docker host with two native Debian packages built by contrib/deb/generate.sh.
+# Usage: test/upgrade/run.sh old.deb new.deb
+set -euo pipefail
+old=$(realpath "${1:?old .deb required}")
+new=$(realpath "${2:?new .deb required}")
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+network="yt-upgrade-${work##*.}"
+a="$network-a"
+b="$network-b"
+unit=yggtail@3c.service
+enabled="etc/systemd/system/multi-user.target.wants/$unit"
+config=etc/yggtail/3c
+state=var/lib/yggtail/3c
+cleanup() {
+    local status=$?
+    if ((status)); then
+        for guest in "$a" "$b"; do
+            docker exec "$guest" journalctl -b -u "$unit" -n 25 --no-pager >&2 || true
+        done
+    fi
+    docker rm -f "$a" "$b" >/dev/null 2>&1 || true
+    docker network rm "$network" >/dev/null 2>&1 || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+image=$(docker build -q --target systemd "$repo/test/init")
+docker network create --internal "$network" >/dev/null
+guest() { local name=$1; shift; docker exec "$name" "$@"; }
+spawn() {
+    docker run -d --name "$1" --network "$network" --privileged --cgroupns private \
+        --memory 400m --cpus 1 --pids-limit 128 --tmpfs /run --tmpfs /tmp --tmpfs /run/lock \
+        --device /dev/net/tun --mount "type=bind,src=$old,dst=/old.deb,readonly" \
+        --mount "type=bind,src=$new,dst=/new.deb,readonly" "$image" >/dev/null
+    ready "$1"
+}
+ready() {
+    local end=$((SECONDS+60))
+    until guest "$1" systemctl is-active --quiet multi-user.target >/dev/null 2>&1; do
+        ((SECONDS < end)) || { echo "systemd unavailable on $1" >&2; return 1; }
+        sleep .3
+    done
+}
+install_pkg() {
+    local guest_name=$1 package=$2
+    guest "$guest_name" dpkg -i "/$package.deb" >/dev/null
+    test "$(guest "$guest_name" dpkg-query -W '-f=${Version}' yggtail)" = "$(guest "$guest_name" dpkg-deb -f "/$package.deb" Version)"
+}
+running_hash() {
+    guest "$1" sh -ec 'pid=$(systemctl show -p MainPID --value "$1"); test "$pid" -gt 0; sha256sum "/proc/$pid/exe"' _ "$unit" | cut -d ' ' -f 1
+}
+installed_hash() { guest "$1" sha256sum /usr/bin/yggtail | cut -d ' ' -f 1; }
+status() { guest "$1" yggtail status --json --id 3c; }
+active() {
+    local end=$((SECONDS+60))
+    while ! status "$1" 2>/dev/null | jq -e --argjson expected "$serial" \
+            '.state=="active" and .serial==$expected and .stale_trust==false' >/dev/null; do
+        ((SECONDS < end)) || { echo "$1 did not become active at serial $serial" >&2; return 1; }
+        sleep .5
+    done
+}
+# Prove routed application traffic and verify a fresh challenge on every attempt.
+traffic() {
+    local phase=$1 message="probe-$1-$RANDOM" end=$((SECONDS+60))
+    until guest "$a" timeout 4 bash -ec \
+            'exec 3<>"/dev/tcp/$1/40817"; printf "%s\n" "$2" >&3; read -r line <&3; [[ $line == "$2" ]]' \
+            _ "$address_b" "$message" >/dev/null 2>&1; do
+        ((SECONDS < end)) || { echo "No TCP echo in $phase" >&2; return 1; }
+        sleep .5
+    done
+    echo "PASS IPv6 TCP echo: $phase"
+}
+admin() { "$work/yggtail" net "$@" --dir "$work/admin"; }
+trust_hash() { guest "$1" sha256sum "/$state/trust.json" "/$state/manifest.signed"; }
+identity() { status "$1" | jq -ce '[.self.key,.self.address,.root_fps,.serial]'; }
+verify_current() {
+    active "$a"; active "$b"
+    test "$(identity "$a")" = "$identity_a"
+    test "$(identity "$b")" = "$identity_b"
+    test "$(trust_hash "$a")" = "$trust"
+    test "$(trust_hash "$b")" = "$trust"
+    test "$(running_hash "$a")" = "$(installed_hash "$a")"
+    test "$(running_hash "$b")" = "$old_hash"
+}
+spawn "$a"; spawn "$b"
+install_pkg "$a" old; install_pkg "$b" old
+old_version=$(guest "$a" dpkg-deb -f /old.deb Version)
+new_version=$(guest "$a" dpkg-deb -f /new.deb Version)
+guest "$a" dpkg --compare-versions "$old_version" lt "$new_version"
+echo "Debian packages: $old_version -> $new_version"
+docker cp "$a:/usr/bin/yggtail" "$work/yggtail"
+mkdir "$work/admin"
+admin init --id 3c --base-domain upgrade.test >/dev/null
+for n in "$a" "$b"; do
+    key=$(guest "$n" yggtail keygen --out /tmp/join.key --json | jq -er .key)
+    admin add-node --name "${n##*-}" --key "$key" >/dev/null
+done
+serial=$(admin verify --json | jq -er .serial)
+for n in "$a" "$b"; do
+    docker exec -i "$n" sh -c 'cat > /tmp/initial.signed' < "$work/admin/network.signed"
+    guest "$n" mkdir -p "/$config"
+    guest "$n" sh -c 'echo "$2" > "$1"' _ "/$config/config.hjson" \
+        '{"firewall":"none","dns":{"enabled":false,"systemd_resolved":"off"},"multicast":{"enabled":false},"nat":{"upnp":false}}'
+    guest "$n" yggtail join --manifest /tmp/initial.signed --key /tmp/join.key
+    guest "$n" rm /tmp/join.key
+    guest "$n" systemctl is-enabled --quiet "$unit"
+    active "$n"
+done
+underlay_b=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$b")
+guest "$a" yggtail connect --id 3c "quic://$underlay_b:23100"
+address_b=$(status "$b" | jq -er .self.address)
+docker exec -d "$b" systemd-socket-activate --accept --inetd --listen="[$address_b]:40817" /bin/cat
+old_hash=$(installed_hash "$a")
+test "$(running_hash "$a")" = "$old_hash"
+baseline_a=$(identity "$a"); baseline_b=$(identity "$b")
+traffic baseline
+install_pkg "$a" new
+new_hash=$(installed_hash "$a")
+test "$new_hash" != "$old_hash"
+if [[ $(running_hash "$a") == "$old_hash" ]]; then
+    echo "Package upgraded on disk; running instance still uses previous executable until restart"
+fi
+guest "$a" systemctl restart "$unit"
+active "$a"
+test "$(running_hash "$a")" = "$new_hash"
+test "$(running_hash "$b")" = "$old_hash"
+test "$(identity "$a")" = "$baseline_a"
+test "$(identity "$b")" = "$baseline_b"
+traffic mixed-versions
+# Rotate trust over the mixed network. Back up the resulting state, including the enabled unit.
+old_root=$(jq -er '.sigs[0].key' "$work/admin/network.signed")
+new_root=$("$work/yggtail" keygen --out "$work/new-root.key" --json | jq -er .key)
+admin root add "$new_root" >/dev/null
+admin sign >/dev/null
+publish() {
+    serial=$(admin verify --json | jq -er .serial)
+    docker exec -i "$a" sh -c 'cat > /tmp/update.signed' < "$work/admin/network.signed"
+    guest "$a" yggtail net publish /tmp/update.signed
+    active "$a"; active "$b"
+}
+publish
+admin root remove "$old_root" >/dev/null
+admin sign --root-key "$work/new-root.key" >/dev/null
+publish
+guest "$a" cat "/$state/trust.json" | jq -e --arg k "$new_root" '.root_keys==[$k]' >/dev/null
+identity_a=$(identity "$a"); identity_b=$(identity "$b"); trust=$(trust_hash "$a")
+verify_current
+guest "$a" systemctl stop "$unit"
+docker exec "$a" tar -C / -cpf - "$config" "$state" "$enabled" > "$work/backup.tar"
+install_pkg "$a" old
+guest "$a" systemctl start "$unit"
+verify_current
+test "$(running_hash "$a")" = "$old_hash"
+traffic downgraded
+# Replace the disposable machine and recover in a clean installation, without join or bootstrap.
+docker rm -f "$a" >/dev/null
+spawn "$a"
+install_pkg "$a" new
+guest "$a" test ! -e "/$state/node.key"
+guest "$a" test ! -e "/$enabled"
+docker exec -i "$a" tar -C / -xpf - < "$work/backup.tar"
+guest "$a" systemctl daemon-reload
+guest "$a" systemctl is-enabled --quiet "$unit"
+docker restart "$a" >/dev/null
+ready "$a"
+verify_current
+test "$(running_hash "$a")" = "$new_hash"
+traffic restored-after-boot
+echo "PASS restored key, IPv6 address, rotated roots and manifest serial $serial; service started on boot"

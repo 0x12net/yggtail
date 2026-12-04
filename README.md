@@ -21,6 +21,14 @@ An optional `admin.hjson` in the admin working directory supplies default bootst
 4. On the admin machine, run `yggtail net root remove <old-public-key>` and `yggtail net sign --root-key next-root.key`. Publish the resulting envelope. Keep using the new key for subsequent signatures.
 5. For a node that missed the intermediate manifest, verify the new public key out of band, stop that instance, run `yggtail trust reset --id <id> --root <new-public-key>`, and start it again.
 
+## Updating or restoring a Debian node
+
+For a systemd instance such as `3c`, record the node address, public key, manifest serial and trusted root fingerprints from `yggtail status --id 3c --json`. For a consistent backup, stop `yggtail@3c` and archive both `/etc/yggtail/3c` and `/var/lib/yggtail/3c` with their ownership and permissions. Protect the archive as a private key. Start the instance again if you are only taking a backup.
+
+Install the new package with `dpkg -i ./<package>.deb`, then run `systemctl restart yggtail@3c` for each instance being updated. Package installation reloads systemd unit definitions. The restart loads the new executable. Verify the node's identity, trust and connectivity to a peer still running the previous version before updating that peer.
+
+To roll back between compatible versions, install the previous package, restart the instance and verify its current manifest and roots. To recover an instance onto an empty installation, restore both directories from the same backup with the service stopped, then run `systemctl enable --now yggtail@3c`. Keep the original instance offline while the restored copy uses its identity. Compare the restored serial and root fingerprints with the network administrator's current values. Follow the root rotation procedure above for backups that missed a trust transition.
+
 ## DNS for a yggtail instance
 
 The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-3c`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.

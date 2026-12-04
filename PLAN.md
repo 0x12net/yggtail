@@ -1280,6 +1280,12 @@ Each task lists its files, essence and check. A stage is closed when its accepta
 2. Run DNS and ACLs with both leaves behind symmetric NATs. Withdraw one relay, verify DNS and allowed traffic, revoke an active session and verify denial after the relay returns.
 3. Install two packaged nodes, upgrade one and check mixed-version traffic. Downgrade and restore from a backup. Verify node identity, address, trust and service startup without a new invite.
 
+Local verification (2026-12-04):
+
+- `TestFailoverSessions` verifies the active data path using transport byte counters and keeps the same SSH channel and bulk TCP socket across both outages. It records per-event delivery gaps and validates payload sequence and hashes.
+- `TestPolicyWithSymmetricNATAndRelayLoss` verifies local DNS on both leaves, an established control session and new connections while applying a signed policy through the remaining relay. It also checks revocation after switching traffic back to the restored relay.
+- `test/upgrade/run.sh old.deb new.deb` passed with Debian amd64 packages from `08c1413` and `ff35cdd`, including mixed-version root rotation, downgrade and clean-machine restore. Restart each running systemd instance after package replacement.
+
 - Operational follow-up: run a separate 12–24 hour local soak with repeated path changes, resource sampling and recovery-time measurement. Short protocol regression runs cover different acceptance criteria.
 
 ### Stage 5 (not planned)
