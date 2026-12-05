@@ -498,7 +498,7 @@ The signed payload is limited to 40 KiB. That is roughly 150–250 nodes, depend
 
 ### 5.2. Names
 
-Every node gets `<name>.<base_domain>` and `*.<name>.<base_domain>` automatically. `domains` adds more names that resolve to the node's address. There are no regular expressions; an entry is one of:
+Every node gets `<name>.<base_domain>` and `*.<name>.<base_domain>` automatically. `domains` adds more names that resolve to the node's address. There are no regular expressions (`net sign` rejects entries starting with `re:`); an entry is one of:
 - an exact name (`git.example.com`) matches only itself;
 - a wildcard (`*.media.home`) matches names under the suffix, not the suffix itself.
 
@@ -593,11 +593,11 @@ Examples:
 
 ### 6.1. DNS modes
 
-The resolver answers network names, `domains` and reverse lookups of network addresses. It forwards everything else upstream: `dns.nameservers`, otherwise `network.nameservers`. It answers only its own machine.
+The resolver answers network names, `domains` and reverse lookups of network addresses. It forwards everything else upstream: `dns.nameservers`, otherwise `network.nameservers`. Without any upstream server, forwarded queries get SERVFAIL. It answers only its own machine.
 
 | `dns.system` | What goes to the resolver | If the node is down |
 | --- | --- | --- |
-| `"resolved"` | only the network's names, `domains` and reverse zones (split DNS via systemd-resolved; there is no mode that routes all names there) | network names fail, everything else works |
+| `"resolved"` | only the network's names, `domains` and reverse zones (split DNS via systemd-resolved; inspect the routes with `resolvectl domain yggtail-<id>`; there is no mode that routes all names there) | network names fail, everything else works |
 | `"resolv.conf"` | all DNS of the machine; the node rewrites `/etc/resolv.conf` and restores it on stop | all DNS fails until the file is restored (`yggtail dns restore`) |
 | `"off"` | whatever you route there yourself | depends on your setup |
 
@@ -606,6 +606,8 @@ The resolver answers network names, `domains` and reverse lookups of network add
 - the resolver is not on port 53;
 - there is no upstream server;
 - another network already owns the file.
+
+The original is kept in `/var/lib/yggtail/<id>/resolv.conf.orig`. If a DHCP client or NetworkManager rewrites the file, the node takes it back within 30 seconds.
 
 With `"off"`, `yggtail status` shows the resolver address to use. Two typical setups:
 - **`/etc/resolv.conf` by hand**, keeping a fallback server so external names survive a stopped node:
@@ -659,7 +661,7 @@ journalctl -u yggtail@a1b2c3
 systemctl disable --now yggtail@a1b2c3
 ```
 
-The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/run/yggtail` and `/etc/resolv.conf`, no devices except `/dev/net/tun`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash.
+The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/run/yggtail` and `/etc/resolv.conf`, no devices except `/dev/net/tun`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash. It also allows only `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` sockets and the `@system-service` system calls, hides home directories and gives the service a private `/tmp`; the `nft` and `resolvectl` processes it starts inherit the same limits.
 
 **OpenRC** (Alpine package; it creates the `yggtail` group and installs `/etc/init.d/yggtail`):
 
@@ -743,6 +745,8 @@ A node that was offline during the first step rejects the second manifest. Its `
 yggtail trust reset --manifest network.signed
 ```
 
+Or, without copying the manifest, trust the new root key directly. Verify the key out of band first (compare the fingerprint with the admin), then stop the instance, run `yggtail trust reset --id <id> --root <public key of root2>` and start it again; the node fetches the current manifest from the network. It needs a way in: a bootstrap address (from its invite or `yggtail connect`) or a member on the same LAN.
+
 ### 8.6. Leave a network / remove an instance
 
 ```sh
@@ -806,6 +810,12 @@ Back up `/var/lib/yggtail/<id>/node.key` only. To restore on a clean machine:
 
 The address, name and access rules stay the same.
 
+**Full state copy.** To move an instance without the admin, stop it and archive `/etc/yggtail/<id>` and `/var/lib/yggtail/<id>` with ownership and permissions; protect the archive like a private key. Restore both directories with the service stopped, then start it. Keep the original instance offline while the copy uses its identity, and compare the restored serial and root fingerprints (`yggtail status`) with the admin's: a copy older than a root rotation needs the repair of section 8.5.
+
+### 8.10. Update the package
+
+Record the node address, key, serial and root fingerprints (`yggtail status --id <id> --json`). Install the new package (`dpkg -i ./<package>.deb` or `apk add ./<package>.apk`), then restart each instance (`systemctl restart yggtail@<id>` or `rc-service yggtail.<id> restart`): the package does not restart running services. Check identity, trust and a link to a peer that still runs the previous version before updating that peer. To roll back between compatible versions, install the previous package and restart.
+
 ---
 
 ## 9. Troubleshooting
@@ -818,7 +828,7 @@ The address, name and access rules stay the same.
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
 | `run` exits: prefix conflict | Another interface already routes `fd<id>::/32`. |
 | `run` exits: port in use | Another network on this machine uses the same default port. Set `listen`. |
-| No direct link between two nodes behind NAT | Both NATs are symmetric, or hole punching is off. Traffic still flows through other nodes. Check `yggtail status` (NAT type) and `yggtail peers`. |
+| No direct link between two nodes behind NAT | Both NATs are symmetric, or hole punching is off. Traffic still flows through other nodes. Check `yggtail status` (NAT type) and `yggtail peers`. When a relay fails, idle QUIC links notice it within about 4 s (they send keepalives every second); an application then recovers on its own next retransmission. |
 | External names stop resolving after a crash in `"resolv.conf"` mode | Run `yggtail dns restore`. |
 | A rule change did not cut an open UDP flow | Known limitation: while an application on the node keeps sending to the former peer, replies still pass. TCP is cut immediately. |
 

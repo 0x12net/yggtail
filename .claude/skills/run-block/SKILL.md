@@ -89,8 +89,8 @@ for docs, packaging, CLI text and test fixtures.
 ## Close the block
 
 1. On `block/N`: check every acceptance item; `scripts/check.sh --full` and
-   the named container benches. README and `docs/usage.md` match the
-   behavior.
+   the named container benches. `docs/usage.md` matches the behavior; the
+   feature list in `README.md` is still true.
 2. Make sure every decision worth keeping is in the spec (section 15 or the
    subsystem section). Remove the block text from `PLAN.md` (leave "No block
    is open." under "Current"). Commit `plan: close block N`.
