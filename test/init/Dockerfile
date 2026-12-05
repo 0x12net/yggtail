@@ -17,7 +17,7 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/usr/local/sbin/guest-init"]
 
 FROM alpine:3 AS openrc
-RUN apk add --no-cache openrc nftables && addgroup -S yggtail
+RUN apk add --no-cache openrc nftables
 # Supply a real PID 1 to reap background services.
 CMD ["/sbin/init"]
 

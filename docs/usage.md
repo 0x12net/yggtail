@@ -21,7 +21,7 @@ This builds a network with two nodes. `pub1` is a server that other nodes can re
 Requirements on every node:
 - Linux on x86_64 or arm64, with the `tun` module;
 - the `nft` binary (nftables);
-- yggtail installed from the deb package, or from the tarball for OpenRC and BusyBox.
+- yggtail installed from the deb package (Debian, Ubuntu; systemd) or the apk package (Alpine; OpenRC), or the binary plus `contrib/busybox-init/S42yggtail` for BusyBox init.
 
 To check the overlay later, install `ping` and `dig` as well.
 
@@ -659,9 +659,10 @@ systemctl disable --now yggtail@a1b2c3
 
 The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/etc/yggtail`, `/run/yggtail` and `/etc/resolv.conf`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash.
 
-**OpenRC** (tarball):
+**OpenRC** (Alpine package; it creates the `yggtail` group and installs `/etc/init.d/yggtail`):
 
 ```sh
+apk add ./yggtail-<version>.apk   # trust the .rsa.pub that came with it in /etc/apk/keys, or add --allow-untrusted
 ln -s /etc/init.d/yggtail /etc/init.d/yggtail.a1b2c3
 rc-update add yggtail.a1b2c3 default
 rc-service yggtail.a1b2c3 start
@@ -669,7 +670,7 @@ rc-service yggtail.a1b2c3 start
 
 The service keeps only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE` in its bounding set, sets `no_new_privs` and runs `yggtail dns restore` on stop.
 
-**BusyBox init** (tarball): `/etc/init.d/S42yggtail start`, `stop` and `restart` act on every network that has `/var/lib/yggtail/<id>/trust.json`; `stop` runs `yggtail dns restore`. It runs without a sandbox: the daemon keeps full root privileges.
+**BusyBox init** (copy `contrib/busybox-init/S42yggtail` to `/etc/init.d/` and create the `yggtail` group): `/etc/init.d/S42yggtail start`, `stop` and `restart` act on every network that has `/var/lib/yggtail/<id>/trust.json`; `stop` runs `yggtail dns restore`. It runs without a sandbox: the daemon keeps full root privileges.
 
 **Docker**: run with `--cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --security-opt no-new-privileges`, `--device /dev/net/tun`, volumes for `/etc/yggtail` and `/var/lib/yggtail`, and host networking or a dedicated network namespace. The image's entrypoint is `yggtail`, so the arguments are the command itself:
 

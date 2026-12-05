@@ -79,3 +79,57 @@ jobs:
           name: Debian package (${{ matrix.pkgarch }})
           path: "*.deb"
           if-no-files-found: error
+
+  build-packages-alpine:
+    strategy:
+      fail-fast: false
+      matrix:
+        pkgarch: ["x86_64", "aarch64"]
+
+    name: Package (Alpine, ${{ matrix.pkgarch }})
+
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6.5.0
+        with:
+          go-version: "stable"
+
+      - name: Build binary
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: ${{ matrix.pkgarch == 'aarch64' && 'arm64' || 'amd64' }}
+        run: go build -trimpath -o yggtail.bin ./cmd/yggtail
+
+      - name: Build package
+        # abuild runs in Alpine; the version is computed here, where git history exists.
+        run: |
+          version=$(sh contrib/semver/version.sh --bare)
+          printf '#!/bin/sh\necho %s\n' "$version" > contrib/semver/version.sh
+          docker run --rm -v "$PWD:/src" -w /src -e PKGARCH=${{ matrix.pkgarch }} -e YGGTAIL_BIN=/src/yggtail.bin alpine:3 \
+            sh -ec 'apk add --no-cache abuild >/dev/null; sh contrib/apk/generate.sh'
+          git checkout contrib/semver/version.sh
+
+      - name: Install and inspect native package
+        if: matrix.pkgarch == 'x86_64'
+        run: |
+          docker run --rm -v "$PWD:/src" alpine:3 sh -ec '
+            cp /src/*.rsa.pub /etc/apk/keys/
+            apk add --no-cache /src/yggtail-*.apk
+            getent group yggtail
+            test -x /etc/init.d/yggtail && test -d /etc/yggtail
+            test "$(stat -c %a /var/lib/yggtail)" = 700
+            yggtail config default | cmp - /usr/share/doc/yggtail/config.example.hjson'
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: Alpine package (${{ matrix.pkgarch }})
+          path: |
+            *.apk
+            *.rsa.pub
+          if-no-files-found: error

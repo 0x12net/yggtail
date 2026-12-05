@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Run all three real init-system checks, or select e.g. "run.sh busybox".
+# YGGTAIL_APK=<file.apk> (with its .rsa.pub next to it) checks OpenRC with the
+# Alpine package installed instead of the mounted binary and init script.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -23,6 +25,7 @@ done
 if [[ $# == 0 ]]; then set -- systemd openrc busybox; fi
 for kind in "$@"; do
     flags=(--memory 512m --pids-limit 128 --device /dev/net/tun --cap-add NET_ADMIN)
+    binary=(-v "$work/yggtail:/usr/bin/yggtail:ro")
     case "$kind" in
         systemd)
             # PID 1 owns a private cgroup hierarchy. Never --privileged: a privileged
@@ -30,15 +33,31 @@ for kind in "$@"; do
             flags+=(-t --cap-add SYS_ADMIN --cgroupns private --tmpfs /run --tmpfs /tmp --tmpfs /run/lock
                 -v "$repo/contrib/systemd/yggtail@.service:/etc/systemd/system/yggtail@.service:ro") ;;
         openrc)
-            flags+=(-v "$repo/contrib/openrc/yggtail:/etc/init.d/yggtail:ro") ;;
+            if [[ -n ${YGGTAIL_APK:-} ]]; then
+                pub=$(ls "$(dirname "$YGGTAIL_APK")"/*.rsa.pub | head -1)
+                flags+=(-v "$(realpath "$YGGTAIL_APK"):/pkg/yggtail.apk:ro" -v "$pub:/etc/apk/keys/$(basename "$pub"):ro")
+                binary=()
+            else
+                flags+=(-v "$repo/contrib/openrc/yggtail:/etc/init.d/yggtail:ro")
+            fi ;;
         busybox)
             flags+=(-v "$repo/contrib/busybox-init/S42yggtail:/etc/init.d/S42yggtail:ro") ;;
         *) echo "Unknown init system: $kind" >&2; exit 2 ;;
     esac
     image=$(docker build -q --target "$kind" test/init)
-    guest=$(docker run -d "${flags[@]}" -v "$work:/fixtures:ro" \
-        -v "$work/yggtail:/usr/bin/yggtail:ro" -v "$repo/test/init/check.sh:/check.sh:ro" \
+    guest=$(docker run -d "${flags[@]}" -v "$work:/fixtures:ro" "${binary[@]}" \
+        -v "$repo/test/init/check.sh:/check.sh:ro" \
         -v "$repo/test/init/sandbox.sh:/sandbox.sh:ro" "$image")
+    if [[ $kind == openrc && -n ${YGGTAIL_APK:-} ]]; then
+        # A signed package from a trusted key; its dependencies are in the image.
+        docker exec "$guest" sh -ec 'apk add --no-network /pkg/yggtail.apk
+            getent group yggtail
+            test -x /usr/bin/yggtail && test -x /etc/init.d/yggtail
+            test "$(stat -c %a /var/lib/yggtail)" = 700 && test -d /etc/yggtail
+            yggtail config default | cmp - /usr/share/doc/yggtail/config.example.hjson'
+    elif [[ $kind == openrc ]]; then
+        docker exec "$guest" addgroup -S yggtail
+    fi
     checks=(check.sh)
     # BusyBox runs the daemon unsandboxed, so there is nothing to verify there.
     if [[ $kind != busybox ]]; then checks+=(sandbox.sh); fi
