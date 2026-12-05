@@ -299,7 +299,7 @@ Both forms check `network.signed` first (see [checks](#checks-before-invite-and-
 
 **From the admin machine** (default): pushes the envelope (`./network.signed` by default) straight to members of the network: every bootstrap URI with `?key=` in `admin.hjson`, or the `--to` URIs. The admin machine does not have to be a node. Each member is checked against its pinned key before it gets the manifest; URIs without `?key=` are skipped. The command prints one line per member (`accepted`, `already newer or equal`, `rejected: …`, or the connection error) and exits with 0 if at least one member accepted it or already had it, 3 otherwise. Gossip delivers it to the rest within seconds.
 
-**`--local`**: on a machine that runs a node of this network, as root or a member of the `yggtail` group, hands the envelope to that node through its admin socket. Use it when no member can be reached from the admin machine. With `--wait`, it waits up to 60 s until at least one neighbor with a public endpoint has the new serial, and prints a warning if none does. `--to` cannot be combined with `--local`; `--id` and `--wait` need `--local`.
+**`--local`**: on a machine that runs a node of this network, as root or a member of the `yggtail` group, hands the envelope to that node through its admin socket. Use it when no member can be reached from the admin machine. With `--wait`, it waits up to 60 s until at least one directly linked neighbor whose endpoint record has a public address (a global IP or a DNS name, `scope=public` in `status`) announces the new serial, so the manifest has left the LAN. If none does, it prints a warning and still exits with 0. `--to` cannot be combined with `--local`; `--id` and `--wait` need `--local`.
 
 Adding a node needs no publishing (a joining node brings its manifest). Publish after removals and after edits of ACL, tags, domains or DNS servers:
 
@@ -331,7 +331,7 @@ Changes `root_keys` in `network.hjson` without signing. It is used for root rota
 Common rules:
 - `--id ID` can be left out when the machine has exactly one network.
 - `--json` switches any command's output to JSON.
-- Exit codes: `0` success, `1` negative result (`acl check` denied, a failed `net verify` or `config check`, a manifest that fails validation or is rejected by `net publish --local`), `2` usage error, `3` runtime error.
+- Exit codes: `0` success, `1` negative result: `acl check` denied; `net verify` or `config check` failed; `net sign`, `net add-node`, `net remove-node` or `net root add|remove` produced a manifest that fails validation (nothing is written); `net invite` or `net publish` found `network.signed` broken, of another network or older than unsigned edits in `network.hjson`; the node rejected the envelope of `net publish --local`, `2` usage error, `3` runtime error.
 
 ### `join`
 
