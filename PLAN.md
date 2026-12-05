@@ -772,6 +772,7 @@ port     = "*" | "icmp" | proto "/*" | proto "/" N | proto "/" N "-" M     ; pro
   - `ct state established,related`;
   - ICMPv6 packet-too-big, destination-unreachable, time-exceeded, parameter-problem.
 - **Destination is always explicit.** Every accept rule in `in_ygg` matches `ip6 daddr <node address>/128`, every accept rule in `fwd_ygg` matches `ip6 daddr <node subnet>/64`. Traffic arriving from tun for any other address of the machine (LAN addresses, Docker networks, other instances) is dropped even when the source is allowed.
+- **The node address only through tun** (from stage 7, task 7.1). The `input` chain of both tables drops `iifname != { "lo", <tun> } ip6 daddr <node address>` before the jump to `in_ygg`, so the weak host model of Linux cannot deliver LAN or other-instance traffic to the node address around the ACL. The node subnet is not matched: on a subnet router its addresses may live on the LAN side.
 - **Always forbidden:**
   - `ct state invalid`;
   - new TCP connections without SYN (`tcp flags & (syn|ack|fin|rst) != syn ct state new drop`) in `in_ygg`, `fwd_ygg` and on traffic leaving through tun (`output` and `forward` with `oifname <tun>`, section 15, item 43): after a conntrack flush a connection cannot be "picked up" mid-stream, including in the reverse direction, for example by a server keepalive;
@@ -1345,7 +1346,7 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
    - Pinned keys (`?key=`) and `KeyFilter` are checked against the authenticated key. The handshake stays within the 10 s timeout.
 11. **Admin socket** (`src/admin/admin.go`, `src/admin/addpeer.go`).
    - `NewOnListener(core, log, listener, validatePeer, register)` serves a caller-owned listener (the permission-checked unix socket of section 10) and registers all handlers before the first request is accepted.
-   - `validatePeer` is applied to the URI of the upstream `addPeer` handler, so it obeys the same scheme and host rules as `connect` (section 7.5). The `interface` argument is not checked yet (stage 6 finding I4).
+   - `validatePeer` is applied to the URI of the upstream `addPeer` handler, so it obeys the same scheme and host rules as `connect` (section 7.5). The `interface` argument is not checked yet (stage 6 finding I4); from stage 7 (task 7.2) a non-empty `interface` is rejected.
 12. **Manifest push protocol on link listeners** (option `ManifestPush`; `src/core/yggtail_push.go` with call sites in `link.go`, `link_tls.go`, `link_quic.go`, `tls.go`, `options.go`, `core.go`; stage 6, task 6.20).
    - The `tls` and `quic` listeners also offer the ALPN protocol `yggtail-manifest-v1`. A connection that negotiates it never enters the link handshake or ironwood; it is handed to `Core.SetManifestPushHandler(func(c net.Conn, remote net.Addr))` (for QUIC, the first bidirectional stream). Without a handler, such connections are closed; without the option, upstream behavior is unchanged.
    - `Core.PushManifest(ctx, u *url.URL, key ed25519.PublicKey, envelope []byte) (byte, error)` dials the URI with this ALPN (through the shared QUIC transport for `quic`), checks the server certificate key and performs the exchange of section 6.7.
@@ -1568,6 +1569,35 @@ Order: 6.0 → 6.15 → 6.1 → the remaining tasks in table order (6.2–6.14, 
 - Adding a node on the test bench takes `net add-node`, `net invite` and `join` only, and removing one takes `net remove-node` and `net publish` from the bench host, with no file copied to a node (tasks 6.20–6.21).
 - README and `docs/usage.md`: invites are encrypted files with the manifest inside, adding nodes without publishing, `net publish` from the admin machine, `admin.hjson`, bootstrap key pinning, sandbox and Docker flags, WebSocket removed and the SNI passthrough recipe, DNS without regular expressions and `all` mode, the `/etc/resolv.conf` and dnsmasq/unbound recipes.
 
+### Stage 7. Security hardening (audit 2026-12-05)
+
+Fixes for the security audit of 2026-12-05 (revision `a0e101b`; `govulncheck`, `go vet` and `go test -race` clean). Only findings whose fix is local and changes no behavior in legitimate setups are taken; the rest of the report is not acted on. Threat model as in section 13, item 10.
+
+**Findings** (code references are to commit `a0e101b`):
+
+| ID | Finding and attack scenario | Task |
+| --- | --- | --- |
+| A1 | The nft `input` chain filters only `iifname <tun>` with policy `accept`. Linux accepts a packet for any local address on any interface (weak host model), so a host on the same L2 segment (an excluded former member, a guest member whose ACL allows only some ports, a neighbor on hotel Wi-Fi) adds a route to the network prefix via the node's link-local address and reaches every service on the node address directly through `eth0`, bypassing membership, the manifest ACL and key revocation. The DNS resolver is not affected (`localClient`) | 7.1 |
+| A2 | The upstream `addPeer` handler passes the `interface` argument (`Sintf`) to core unchecked, and `peerAllowed` admits any link-local address when `Sintf` is set without calling the yggtail `PeerFilter`. A `yggtail` group member makes the root daemon keep dialing an arbitrary `fe80::` host and port on any interface, including interfaces excluded from multicast (section 13, item 7; stage 6 finding I4) | 7.2 |
+| A3 | `EndpointRecords` accepts up to 250 records and runs `endpoints.Verify` (envelope parse and Ed25519) for each before the `seq` check, under `n.mu`. A malicious member resends one known record ~160 times per 60 KiB message at 50 messages/s and holds `n.mu` for over half of every second, stalling `tick`, gossip, NAT and other members' ext messages | 7.3 |
+| A4 | The systemd unit leaves `/dev` open: a root process opens `/dev/sd*` (`root:disk 0660`) without `CAP_DAC_OVERRIDE`, so code execution in the daemon becomes raw disk writes and an escape from the sandbox. `/etc/yggtail` is writable although only `join` writes there | 7.4 |
+| A5 | The Docker build context has no `.dockerignore`: `COPY . .` sends `.git` and any local `root.key`, `keys/` or `*.invite` of a working copy to the builder stage and the build cache | 7.5 |
+
+Order: table order. 7.1 first: it is the only finding reachable by a non-member.
+
+| # | Finding | Task | Check |
+| --- | --- | --- | --- |
+| 7.1 | A1 | The node address is reachable only through tun (section 7.7, section 13, item 16): the `input` chain of both the "deny-all" and the manifest table gets `iifname != { "lo", <tun> } ip6 daddr <node address> drop` before the jump to `in_ygg`. Only the node address `/128` is matched, not the network prefix or the node subnet: a subnet router may carry addresses of its `/64` on the LAN side, and forwarding from the LAN into tun is the subnet router feature (section 7.2). Regenerate both golden files | unit: both generated tables contain the rule with the actual interface name and node address. Test bench: from a neighboring namespace on a shared veth with a route to the network prefix via the node, TCP to a port open on the node address times out, while a member allowed by the ACL still connects through tun; a second instance on the same machine cannot reach the first instance's address through its own tun |
+| 7.2 | A2 | `addPeerHandler` rejects a non-empty `interface` (section 11, item 11). The link-local exemption in `peerAllowed` stays for the multicast path; `connect` remains the yggtail way to add a hint | unit: `addPeer` with `interface` set returns an error and nothing is dialed; `addPeer` without it behaves as before (`test/netns/nat_fixture.sh` uses it that way) |
+| 7.3 | A3 | In the `EndpointRecords` handler (`src/yt/node/discovery.go`), at most one record per key per message: the `member` callback passed to `endpoints.Verify` also refuses a key already seen in this message, so repeated copies are dropped before the signature check. No change to `Verify`, locking or the wire format | unit: a message with 200 copies of one valid record performs one signature verification; a message with records of different members still saves each newer one |
+| 7.4 | A4 | `contrib/systemd/yggtail@.service`: add `DevicePolicy=closed` and `DeviceAllow=/dev/net/tun rw`; drop `/etc/yggtail` from `ReadWritePaths` (the daemon and `dns restore` only read it). Update the sandbox paragraphs of the README and `docs/usage*.md`. OpenRC and BusyBox unchanged | test bench (`test/init/`): under systemd the node creates tun, applies nft, revokes conntrack, registers DNS in resolved, takes over and restores `/etc/resolv.conf`, and stops cleanly; `systemd-analyze security yggtail@<id>` is recorded |
+| 7.5 | A5 | Add `.dockerignore`: `.git`, `*.key`, `keys/`, `*.invite`, `*.signed`, `build/` artifacts | `docker build` still produces a working image (`test/netns/docker.sh`); a `root.key` placed in the tree is absent from the build context |
+
+**Stage 7 acceptance:**
+- The A1 scenario is reproduced on the test bench and fails closed; the stage 1–4 regression and the subnet router scenario pass.
+- Unit checks of 7.2 and 7.3 pass; nft golden files are regenerated and green.
+- The sandboxed service check of 7.4 passes; README and `docs/usage*.md` match the unit file.
+
 ## 13. Security invariants
 
 1. A node never establishes a link with, accepts packets from, or processes ext messages (except `0x01–0x03` in `pending` and `ManifestGet` from a just-removed node for 10 s, section 7.2) from a key that is not in the accepted manifest. The only input taken from a non-member before linking is one manifest envelope over the push protocol (section 6.7), accepted solely by the rules of section 7.1.
@@ -1585,7 +1615,7 @@ Order: 6.0 → 6.15 → 6.1 → the remaining tasks in table order (6.2–6.14, 
 13. Ext messages from keys rejected by `KeyFilter` are dropped before any per-key state or goroutine is created; ext handling runs in a bounded pool.
 14. Invites are always encrypted with a passphrase; neither a private key nor the manifest travels in a plaintext invite.
 15. The DNS resolver never answers queries from other machines (section 7.8), with or without nftables; it is not an open resolver.
-16. Traffic from tun is accepted only for the node's own address and subnet (section 7.7); other addresses of the machine are never reachable through the network, even from allowed sources.
+16. Traffic from tun is accepted only for the node's own address and subnet (section 7.7); other addresses of the machine are never reachable through the network, even from allowed sources. From stage 7 (task 7.1), the node address is reachable only through tun and `lo`, never from another interface.
 17. A node pushes its manifest only to a destination that proves, in the TLS handshake, the member key it expects (section 6.7).
 
 ## 14. Test bench (`test/netns/`)
