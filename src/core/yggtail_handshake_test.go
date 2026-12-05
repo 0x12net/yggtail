@@ -314,7 +314,10 @@ func TestMaxInboundPerKey(t *testing.T) {
 	}
 	dial()
 	select {
-	case <-results:
+	case err := <-results:
+		if err == nil {
+			t.Fatal("fifth inbound link was closed without an error")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("fifth inbound link was not closed")
 	}

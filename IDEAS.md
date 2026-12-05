@@ -29,4 +29,15 @@ why, keep the entry so it is not proposed again).
 
 ---
 
-(none yet)
+## IDEA-01 [ ] Pin the golangci-lint version in CI (2026-12-05)
+- problem: `.github/workflows/ci.yml` runs golangci-lint-action without
+  `version:`, so CI takes the latest release (2.15.0) while
+  `scripts/check.sh` uses whatever is installed locally (2.13.1). The newer
+  errcheck failed CI on `src/core/yggtail_handshake_test.go:317` although
+  the local check passed (block 11.1).
+- idea: set `version: v2.15.0` in the lint step and name the same version in
+  `scripts/check.sh` (warn on mismatch, or run the pinned Docker image when
+  the local binary differs); bump both together.
+- cost / risk: two lines plus a version check; lint upgrades become
+  deliberate commits. No security invariants involved.
+- decision:
