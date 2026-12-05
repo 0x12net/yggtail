@@ -174,6 +174,7 @@ func (c *Core) Stop() {
 // This function is unsafe and should only be ran by the core actor.
 func (c *Core) _close() error {
 	c.cancel()
+	c.SetExtHandler(nil) // yggtail: stop the ext worker pool.
 	c.links.shutdown()
 	err := c.Close()
 	return err

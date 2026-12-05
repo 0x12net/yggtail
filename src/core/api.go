@@ -308,9 +308,3 @@ func (c *Core) SendExt(to ed25519.PublicKey, subtype byte, body []byte) error {
 	_, err := c.PacketConn.WriteTo(packet, iwt.Addr(to))
 	return err
 }
-
-func (c *Core) SetExtHandler(f func(ed25519.PublicKey, byte, []byte)) {
-	c.proto.extMu.Lock()
-	defer c.proto.extMu.Unlock()
-	c.proto.extHandler = f
-}

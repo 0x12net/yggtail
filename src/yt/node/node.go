@@ -86,7 +86,7 @@ type runtimeNode struct {
 	peers              map[string]bool
 	offers             map[string]offer
 	requests           map[uint64]request
-	grace              map[string]time.Time
+	grace              sync.Map // hex key -> time.Time; read without n.mu by allowExt
 	nextHave, nextSave time.Time
 	nextOverlay        time.Time
 	manager            *linkmgr.Manager
@@ -137,7 +137,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return err
 	}
 	address.SetNetwork(rawID)
-	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, grace: map[string]time.Time{}, fatal: make(chan error, 1)}
+	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, fatal: make(chan error, 1)}
 	n.raw = rawID
 	// Every network of this machine is an overlay range, never an underlay address.
 	overlay.Set(overlay.Scan(filepath.Dir(stateDir), id))
@@ -160,7 +160,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	// deadline to at least three probe timeouts on high-latency paths.
 	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true),
 		core.QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second},
-		core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
+		core.KeyFilter(n.allowKey), core.ExtFilter(n.allowExt), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
 		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey))
 	if err != nil {
 		if n.firewall != nil {
@@ -424,7 +424,7 @@ func (n *runtimeNode) tick(now time.Time) {
 		key := hex.EncodeToString(p.Key)
 		view := n.view.Load()
 		_, listed := view.members[key]
-		if (view.active && !listed && !now.Before(n.grace[key])) || (!view.active && p.Inbound) {
+		if (view.active && !listed && !n.inGrace(key, now)) || (!view.active && p.Inbound) {
 			n.core.CloseLinksTo(p.Key)
 			continue
 		}
@@ -457,13 +457,14 @@ func (n *runtimeNode) tick(now time.Time) {
 	}
 	n.natTick(now, peers)
 	n.peers = peers
-	for key, until := range n.grace {
-		if !now.Before(until) {
-			k, _ := keys.ParsePublic(key)
+	n.grace.Range(func(key, until any) bool {
+		if !now.Before(until.(time.Time)) {
+			k, _ := keys.ParsePublic(key.(string))
 			n.core.CloseLinksTo(k)
-			delete(n.grace, key)
+			n.grace.Delete(key)
 		}
-	}
+		return true
+	})
 	if (n.aclError != "" || n.dnsError != "") && !now.Before(n.retry) {
 		_, m, _ := n.store.Snapshot()
 		n.syncServices(m)

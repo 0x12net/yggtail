@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"time"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
@@ -50,47 +52,49 @@ func (n *runtimeNode) retryRequests(now time.Time) {
 		n.requestFrom(key, o, now)
 	}
 }
+
+// allowExt is the membership check for ext messages. It takes no locks, so
+// core runs it before any per-sender state and receive runs it before GetPeers
+// and n.mu. In pending, only manifest gossip is processed; an active node
+// accepts members, and ManifestGet from a just-removed key during its grace.
+func (n *runtimeNode) allowExt(from ed25519.PublicKey, sub byte) bool {
+	v := n.view.Load()
+	key := hex.EncodeToString(from)
+	if v == nil || key == n.self {
+		return false
+	}
+	if !v.active {
+		return ext.IsManifest(sub)
+	}
+	_, ok := v.members[key]
+	return ok || sub == ext.ManifestGet && n.inGrace(key, time.Now())
+}
+func (n *runtimeNode) inGrace(key string, now time.Time) bool {
+	until, ok := n.grace.Load(key)
+	return ok && now.Before(until.(time.Time))
+}
 func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
+	if !n.allowExt(from, sub) {
+		return
+	}
+	// Gossip is a neighbor protocol, even while acquiring initial membership.
+	if sub != ext.PunchOffer && sub != ext.PunchAnswer && !slices.ContainsFunc(n.core.GetPeers(), func(p core.PeerInfo) bool { return p.Up && p.Key.Equal(from) }) {
+		return
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.stopped {
+	// The view may have changed while waiting for the lock.
+	if n.stopped || !n.allowExt(from, sub) {
 		return
 	}
 	key := hex.EncodeToString(from)
 	now := time.Now()
 	v := n.view.Load()
-	if sub == ext.PunchOffer || sub == ext.PunchAnswer {
-		if v.active && n.member(key) {
-			n.punch(from, sub, data)
-		}
-		return
-	}
-	// Gossip is a neighbor protocol, even while acquiring initial membership.
-	linked := false
-	for _, p := range n.core.GetPeers() {
-		if p.Up && p.Key.Equal(from) {
-			linked = true
-			break
-		}
-	}
-	if !linked {
-		return
-	}
-	graceRequest := sub == ext.ManifestGet && now.Before(n.grace[key])
-	if _, ok := v.members[key]; v.active && !ok && !graceRequest {
-		return
-	}
-	if !ext.IsManifest(sub) {
-		if v.active && n.member(key) {
-			if sub == ext.ObservedReq || sub == ext.ObservedResp {
-				n.observe(from, sub, data)
-			} else {
-				n.receiveRecord(from, sub, data)
-			}
-		}
-		return
-	}
 	switch sub {
+	case ext.PunchOffer, ext.PunchAnswer:
+		n.punch(from, sub, data)
+	case ext.ObservedReq, ext.ObservedResp:
+		n.observe(from, sub, data)
 	case ext.ManifestHave:
 		var o offer
 		if json.Unmarshal(data, &o) != nil {
@@ -125,6 +129,8 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 				return
 			}
 		}
+	default:
+		n.receiveRecord(from, sub, data)
 	}
 }
 
@@ -162,9 +168,9 @@ func (n *runtimeNode) accept(raw []byte) error {
 		}
 		key := hex.EncodeToString(p.Key)
 		if _, ok := v.members[key]; v.active && !ok {
-			n.grace[key] = time.Now().Add(10 * time.Second)
+			n.grace.Store(key, time.Now().Add(10*time.Second))
 		} else {
-			delete(n.grace, key)
+			n.grace.Delete(key)
 		}
 		n.sendDigest(p.Key)
 		n.sendHave(p.Key)

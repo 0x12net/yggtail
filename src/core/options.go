@@ -42,6 +42,8 @@ func (c *Core) _applyOption(opt SetupOption) (err error) {
 		c.config._listeners[v] = struct{}{}
 	case KeyFilter: // yggtail: require authenticated network membership.
 		c.SetKeyFilter(v)
+	case ExtFilter: // yggtail: drop ext messages from non-members before any per-sender state.
+		c.proto.extFilter = v
 	case PeerFilter:
 		c.config.peerFilter = v
 	case NodeInfo:
