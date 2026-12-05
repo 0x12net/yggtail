@@ -794,7 +794,7 @@ table inet yggtail_a1b2c3 {
  set r4_src { type ipv6_addr; flags interval; auto-merge; elements = { <laptop> } }
  set r5_src { type ipv6_addr; flags interval; auto-merge; elements = { <monitor> } }
  set r10_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:1333:4444::/64 } }
- chain input { type filter hook input priority filter; policy accept; iifname "yggtail-a1b2c3" jump in_ygg; }
+ chain input { type filter hook input priority filter; policy accept; iifname != { "lo", "yggtail-a1b2c3" } ip6 daddr <nas> drop; iifname "yggtail-a1b2c3" jump in_ygg; }
  chain forward { type filter hook forward priority filter; policy accept; iifname "yggtail-a1b2c3" jump fwd_ygg; oifname "yggtail-a1b2c3" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
  chain output { type filter hook output priority filter; policy accept; oifname "yggtail-a1b2c3" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
  chain in_ygg {

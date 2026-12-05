@@ -242,3 +242,114 @@ func aclSSHClient(t *testing.T, ips []string) {
 	default:
 	}
 }
+
+// TestACLInterfaceBinding: the node address is reachable only through tun
+// (task 7.1). mesh0 stands for tun; lan0 is a LAN neighbor and other0 the tun
+// of another instance, both with a route to the node address. Without the
+// table both reach it around the ACL (weak host model); with it only the
+// member allowed by the ACL connects, through mesh0. An address of the node
+// subnet on the LAN side (a subnet router) stays reachable from the LAN.
+func TestACLInterfaceBinding(t *testing.T) {
+	m, ips := aclFixture()
+	id := strconv.Itoa(os.Getpid())
+	srv, member := "yt-bind-srv-"+id, "yt-bind-member-"+id
+	outsiders := []struct{ ns, dev, srvIP, ip string }{
+		{"yt-bind-lan-" + id, "lan0", "fd99::1", "fd99::2"},
+		{"yt-bind-other-" + id, "other0", "fd98::1", "fd98::2"},
+	}
+	for _, ns := range []string{srv, member, outsiders[0].ns, outsiders[1].ns} {
+		run(t, "ip", "netns", "add", ns)
+		t.Cleanup(func() { run(t, "ip", "netns", "delete", ns) })
+	}
+	run(t, "ip", "-n", srv, "link", "set", "lo", "up")
+	run(t, "ip", "-n", srv, "link", "add", "mesh0", "type", "veth", "peer", "name", "mesh0", "netns", member)
+	// tun has no neighbor discovery and in_ygg drops it: pin the neighbors.
+	macs := []string{"02:00:00:00:02:01", "02:00:00:00:02:02"}
+	for i, ns := range []string{srv, member} {
+		run(t, "ip", "-n", ns, "link", "set", "dev", "mesh0", "address", macs[i], "up")
+		run(t, "ip", "-n", ns, "addr", "add", ips[i]+"/32", "dev", "mesh0", "nodad")
+		run(t, "ip", "-n", ns, "-6", "route", "add", ips[1-i], "dev", "mesh0")
+		run(t, "ip", "-n", ns, "-6", "neigh", "replace", ips[1-i], "lladdr", macs[1-i], "nud", "permanent", "dev", "mesh0")
+	}
+	key, _ := hex.DecodeString(m.Nodes[0].Key)
+	subnet, _ := manifest.NodeSubnet("a1b2c3", key)
+	lanSubnetIP := subnet.Addr().Next().String()
+	for _, o := range outsiders {
+		run(t, "ip", "-n", srv, "link", "add", o.dev, "type", "veth", "peer", "name", o.dev, "netns", o.ns)
+		run(t, "ip", "-n", srv, "link", "set", "dev", o.dev, "up")
+		run(t, "ip", "-n", srv, "addr", "add", o.srvIP+"/64", "dev", o.dev, "nodad")
+		run(t, "ip", "-n", o.ns, "link", "set", "dev", o.dev, "up")
+		run(t, "ip", "-n", o.ns, "addr", "add", o.ip+"/64", "dev", o.dev, "nodad")
+		run(t, "ip", "-n", o.ns, "-6", "route", "add", ips[0], "via", o.srvIP, "dev", o.dev)
+	}
+	run(t, "ip", "-n", srv, "addr", "add", lanSubnetIP+"/64", "dev", outsiders[0].dev, "nodad")
+	run(t, "ip", "-n", outsiders[0].ns, "-6", "route", "add", subnet.String(), "via", outsiders[0].srvIP, "dev", outsiders[0].dev)
+	listener := exec.Command("ip", "netns", "exec", srv, "python3", "-c", `
+import socket, sys
+s = socket.socket(socket.AF_INET6)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("::", 2201))
+s.listen(16)
+print("ready", flush=True)
+while True:
+    c, _ = s.accept()
+    c.sendall(b"ok")
+    c.close()
+`)
+	out, err := listener.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = listener.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Process.Kill(); _ = listener.Wait() })
+	if line, _ := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
+		t.Fatalf("listener: %q", line)
+	}
+	reachAddr := func(ns, addr string) bool {
+		cmd := exec.Command("ip", "netns", "exec", ns, "python3", "-c", `
+import socket, sys
+s = socket.create_connection((sys.argv[1], 2201), timeout=2)
+sys.exit(0 if s.recv(2) == b"ok" else 1)
+`, addr)
+		return cmd.Run() == nil
+	}
+	reach := func(ns string) bool { return reachAddr(ns, ips[0]) }
+	for _, ns := range []string{member, outsiders[0].ns, outsiders[1].ns} {
+		if !reach(ns) {
+			t.Fatalf("%s cannot reach the node address without a table: the bench does not model the bypass", ns)
+		}
+	}
+	fw := acl.Firewall{ID: "a1b2c3", Interface: "mesh0", Self: m.Nodes[0].Key}
+	policy, err := acl.Compile(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*acl.Policy{nil, policy} {
+		script, err := fw.Script(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("ip", "netns", "exec", srv, "nft", "-f", "-")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("nft: %v %s", err, out)
+		}
+		name := "deny-all"
+		if p != nil {
+			name = "manifest"
+		}
+		for _, o := range outsiders {
+			if reach(o.ns) {
+				t.Errorf("%s table: %s reaches the node address through %s", name, o.ns, o.dev)
+			}
+		}
+		if allowed := reach(member); allowed != (p != nil) {
+			t.Errorf("%s table: member through tun allowed=%v", name, allowed)
+		}
+		if !reachAddr(outsiders[0].ns, lanSubnetIP) {
+			t.Errorf("%s table: the LAN lost the subnet address %s", name, lanSubnetIP)
+		}
+	}
+}

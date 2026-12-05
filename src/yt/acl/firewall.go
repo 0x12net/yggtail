@@ -76,7 +76,10 @@ func (f Firewall) Script(p *Policy) (string, error) {
 		}
 		fmt.Fprintf(&b, " set r%d_src { type ipv6_addr; flags interval; auto-merge; elements = { %s } }\n", i+1, strings.Join(elements, ", "))
 	}
-	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname %q jump in_ygg; }\n", f.Interface)
+	// Linux accepts a packet for a local address on any interface: the node
+	// address is reachable only through tun, so the ACL cannot be bypassed from
+	// the LAN or another instance. The subnet may live on the LAN side.
+	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), f.Interface)
 	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; oifname %q %s; }\n", f.Interface, f.Interface, badTCP)
 	// A reply sent by the server after deletion must not create a reverse flow.
 	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; oifname %q %s; }\n", f.Interface, badTCP)
