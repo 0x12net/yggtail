@@ -164,6 +164,8 @@ func (c cli) offline(cmd string, o options) error {
 		if o.name == "" {
 			return usage("--name is required")
 		}
+		// Names are stored lowercase, as add-node writes them.
+		o.name = strings.ToLower(o.name)
 		nodes := doc.NK("nodes")
 		found, key := false, ""
 		if nodes != nil {

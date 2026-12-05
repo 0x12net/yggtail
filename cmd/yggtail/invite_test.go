@@ -89,7 +89,8 @@ func TestInviteFiles(t *testing.T) {
 	}
 	k.call(t, 0, "join", nas, "--passphrase-file", pass, "--key", own)
 
-	f.call(t, 0, "net remove-node", "--dir", d, "--name", "worker")
+	// Names are case-insensitive on the command line, as in add-node.
+	f.call(t, 0, "net remove-node", "--dir", d, "--name", "Worker")
 	if _, err := os.Stat(keyFile); !os.IsNotExist(err) {
 		t.Fatal("remove-node kept the node key", err)
 	}
