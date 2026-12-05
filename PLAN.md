@@ -1594,7 +1594,7 @@ Order: table order. 7.1 first: it is the only finding reachable by a non-member.
 | 7.5 | A5 | Add `.dockerignore` as an allowlist: only `go.mod`, `go.sum`, `cmd/` and `src/` enter the context, and `*.key`, `*.invite` and `*.signed` are excluded inside them too (a `keys/` pattern would also drop the `src/yt/keys` package). The `test/*` benches build from their own directories and are not affected | the root `Dockerfile` still produces a working image; a `root.key`, a `*.key` under `src/`, an invite and a signed manifest placed in the tree are absent from the build context |
 
 **Stage 7 acceptance:**
-- The A1 scenario is reproduced on the test bench and fails closed; the stage 1–4 regression and the subnet router scenario pass.
+- The A1 scenario is reproduced on the test bench and fails closed (`TestACLInterfaceBinding`, which also checks that an address of the node subnet on the LAN side stays reachable from the LAN); the stage 1–4 regression passes.
 - Unit checks of 7.2 and 7.3 pass; nft golden files are regenerated and green.
 - The sandboxed service check of 7.4 passes; README and `docs/usage*.md` match the unit file.
 
