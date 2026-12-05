@@ -226,8 +226,18 @@ func (n *runtimeNode) receiveRecord(from ed25519.PublicKey, sub byte, body []byt
 		if json.Unmarshal(body, &msg) != nil || len(msg.R) > 250 {
 			return
 		}
+		// One record per key and message: further copies are refused before
+		// their signature is checked, so replays cannot hold n.mu.
+		seen := make(map[string]bool, len(msg.R))
+		fresh := func(key string) bool {
+			if seen[key] || !n.member(key) {
+				return false
+			}
+			seen[key] = true
+			return true
+		}
 		for _, raw := range msg.R {
-			r, err := endpoints.Verify(raw, n.id, n.member)
+			r, err := endpoints.Verify(raw, n.id, fresh)
 			if err != nil || r.Key == n.self || r.Seq <= n.records[r.Key].Seq {
 				continue
 			}

@@ -73,3 +73,62 @@ func TestBeaconPeerRequiresMember(t *testing.T) {
 		t.Fatal("membership ignored")
 	}
 }
+
+// A message carries at most one record per key (PLAN.md task 7.3): a later
+// copy is refused before its signature is checked, so a forged first copy
+// hides a valid second one, and 200 replays cost one verification.
+func TestEndpointRecordsOnePerKey(t *testing.T) {
+	self, _ := keys.Generate()
+	sender, _ := keys.Generate()
+	first, _ := keys.Generate()
+	second, _ := keys.Generate()
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Key: keys.PublicHex(self)}, {Key: keys.PublicHex(sender)}, {Key: keys.PublicHex(first)}, {Key: keys.PublicHex(second)}}}
+	n := &runtimeNode{id: "a1b2c3", self: keys.PublicHex(self), raw: [3]byte{0xa1, 0xb2, 0xc3}}
+	n.setView(m, nil)
+	n.initRecords(self)
+	n.sendRecordMessage = func(ed25519.PublicKey, byte, []byte) error { return nil }
+	n.mu.Lock()
+	defer func() {
+		n.stopped = true
+		if n.flush != nil {
+			n.flush.Stop()
+		}
+		n.mu.Unlock()
+	}()
+	issue := func(k ed25519.PrivateKey) (endpoints.Record, json.RawMessage) {
+		r, raw, err := endpoints.Issue(t.TempDir(), "a1b2c3", k, []string{"tls://203.0.113.10:23235"}, "unknown", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, raw
+	}
+	r1, raw1 := issue(first)
+	r2, raw2 := issue(second)
+	var env struct {
+		V       int                  `json:"v"`
+		Payload []byte               `json:"payload"`
+		Sigs    []manifest.Signature `json:"sigs"`
+	}
+	if err := json.Unmarshal(raw1, &env); err != nil {
+		t.Fatal(err)
+	}
+	env.Sigs[0].Sig[0] ^= 1
+	forged, _ := json.Marshal(env)
+	from := sender.Public().(ed25519.PublicKey)
+	deliver := func(rs ...json.RawMessage) {
+		body, _ := json.Marshal(map[string]any{"r": rs})
+		n.receiveRecord(from, ext.EndpointRecords, body)
+	}
+	deliver(forged, raw1)
+	if _, ok := n.records[r1.Key]; ok {
+		t.Fatal("a second copy of one key was verified")
+	}
+	copies := []json.RawMessage{raw2}
+	for range 200 {
+		copies = append(copies, raw1)
+	}
+	deliver(copies...)
+	if n.records[r1.Key].Seq != r1.Seq || n.records[r2.Key].Seq != r2.Seq {
+		t.Fatal("valid records of different members were not saved")
+	}
+}
