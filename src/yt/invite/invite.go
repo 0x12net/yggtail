@@ -78,6 +78,15 @@ func validPin(query string) bool {
 	return ok && err == nil && len(b) == ed25519.PublicKeySize && key == strings.ToLower(key)
 }
 
+// PinnedKey returns the key of a ?key= query, or "".
+func PinnedKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !validPin(u.RawQuery) {
+		return ""
+	}
+	return strings.TrimPrefix(u.RawQuery, "key=")
+}
+
 // NodeKey returns the key of the named node in m.
 func NodeKey(m *manifest.Manifest, name string) (string, bool) {
 	for _, n := range m.Nodes {

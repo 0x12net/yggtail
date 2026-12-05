@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -111,6 +112,8 @@ func (c cli) offline(cmd string, o options) error {
 		return err
 	}
 	var keyFile string
+	var admin *hjson.Node
+	var addresses []string
 	switch cmd {
 	case "net invite":
 		return c.netInvite(o)
@@ -123,10 +126,29 @@ func (c cli) offline(cmd string, o options) error {
 		if o.name == "" || (o.key == "") != o.generate {
 			return usage("supply --name and exactly one of --key or --generate-key")
 		}
+		if len(o.addresses) > 0 {
+			var head manifest.Manifest
+			if err = hjson.Unmarshal(src, &head); err != nil {
+				return err
+			}
+			for _, a := range o.addresses {
+				uris, err := expandAddress(a, head.Network.ID)
+				if err != nil {
+					return usage(err.Error())
+				}
+				addresses = append(addresses, uris...)
+			}
+			if admin, err = loadAdminDoc(o.dir); err != nil {
+				return err
+			}
+		}
 		if o.generate {
 			if keyFile, o.key, err = generateNodeKey(o.dir, strings.ToLower(o.name)); err != nil {
 				return err
 			}
+		}
+		for j := range addresses {
+			addresses[j] += "?key=" + o.key
 		}
 		var tags []string
 		if o.tags != "" {
@@ -143,11 +165,14 @@ func (c cli) offline(cmd string, o options) error {
 			return usage("--name is required")
 		}
 		nodes := doc.NK("nodes")
-		found := false
+		found, key := false, ""
 		if nodes != nil {
 			for j := 0; j < nodes.Len(); j++ {
 				name := nodes.NI(j).NK("name")
 				if name != nil && name.Value == o.name {
+					if k := nodes.NI(j).NK("key"); k != nil {
+						key, _ = k.Value.(string)
+					}
 					_, _, err = nodes.DeleteIndex(j)
 					if err != nil {
 						return err
@@ -160,8 +185,18 @@ func (c cli) offline(cmd string, o options) error {
 		if !found {
 			return errors.New("node name not found")
 		}
+		if exists(filepath.Join(o.dir, "admin.hjson")) {
+			if admin, err = loadAdminDoc(o.dir); err != nil {
+				return err
+			}
+		}
 		if err = c.sign(o, &doc, sourcePath); err != nil {
 			return err
+		}
+		if admin != nil && key != "" && editBootstrap(admin, nil, key) {
+			if err = saveSource(filepath.Join(o.dir, "admin.hjson"), admin); err != nil {
+				return err
+			}
 		}
 		if err = os.Remove(nodeKeyPath(o.dir, o.name)); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -176,6 +211,12 @@ func (c cli) offline(cmd string, o options) error {
 			os.Remove(keyFile)
 		}
 		return err
+	}
+	if admin != nil && editBootstrap(admin, addresses, "") {
+		// Only after network.signed was written.
+		if err = saveSource(filepath.Join(o.dir, "admin.hjson"), admin); err != nil {
+			return err
+		}
 	}
 	if cmd == "net add-node" {
 		a, err := readAdmin(o.dir)
@@ -209,7 +250,7 @@ func saveSource(path string, doc *hjson.Node) error {
 	if err != nil {
 		return err
 	}
-	return statefile.Write(path, append(out, '\n'), 0600)
+	return statefile.Write(path, append(bytes.TrimRight(out, "\n"), '\n'), 0600)
 }
 
 func (c cli) initNet(o options) error {
@@ -356,7 +397,7 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	if err != nil {
 		return err
 	}
-	if err = statefile.Write(sourcePath, append(src, '\n'), 0600); err != nil {
+	if err = statefile.Write(sourcePath, append(bytes.TrimRight(src, "\n"), '\n'), 0600); err != nil {
 		return err
 	}
 	if err = statefile.Write(path, raw, 0600); err != nil {

@@ -36,7 +36,7 @@ func negative(err error) error   { return cliError{1, err} }
 
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
-	roots, hints                                          []string
+	roots, hints, addresses                               []string
 	json, wait, forget, generate                          bool
 	args                                                  []string
 }
@@ -76,6 +76,7 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	case "net add-node", "net remove-node", "net invite":
 		f.StringVar(&o.name, "name", "", "node name")
 		if command == "net add-node" {
+			f.Func("address", "where the node can be dialed: host, host:port or a quic:// or tls:// URI", func(s string) error { o.addresses = append(o.addresses, s); return nil })
 			f.StringVar(&o.key, "key", "", "public key")
 			f.StringVar(&o.tags, "tags", "", "comma-separated tags")
 		}

@@ -113,12 +113,16 @@ func TestInviteFile(t *testing.T) {
 }
 
 func TestValidateURI(t *testing.T) {
-	for _, s := range []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443", "tls://[2001:db8::1]:443"} {
+	key := strings.Repeat("4a", 32)
+	for _, s := range []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443", "tls://[2001:db8::1]:443", "quic://203.0.113.7:23235?key=" + key} {
 		if err := ValidateURI(s); err != nil {
 			t.Fatal(s, err)
 		}
 	}
-	for _, s := range []string{"tcp://foo:6", "192.0.2.1", "tls://user:pass@a:1", "tls://a:1?key=x", "wss://a:", "wss://vpn.example.org/mesh", "wss://vpn.example.org:443", "ws://192.0.2.1:80", "tls://a:1/path", "quic://a:99999", "tls://a:1#f"} {
+	if PinnedKey("tls://a.example:1?key="+key) != key || PinnedKey("tls://a.example:1") != "" {
+		t.Fatal("PinnedKey")
+	}
+	for _, s := range []string{"tls://a:1?key=" + strings.ToUpper(key), "tls://a:1?key=" + key + "&x=1", "tls://a:1?x=1&key=" + key, "tls://a:1?key=" + key[:62], "tls://a:1?key=", "tls://a:1?Key=" + key, "tcp://foo:6", "192.0.2.1", "tls://user:pass@a:1", "tls://a:1?key=x", "wss://a:", "wss://vpn.example.org/mesh", "wss://vpn.example.org:443", "ws://192.0.2.1:80", "tls://a:1/path", "quic://a:99999", "tls://a:1#f"} {
 		if ValidateURI(s) == nil {
 			t.Fatal(s)
 		}

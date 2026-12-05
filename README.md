@@ -10,7 +10,9 @@ On the admin machine:
 
 ```sh
 yggtail net init --base-domain mesh.home          # root.key, network.hjson, admin.hjson
-yggtail net add-node --name gateway --generate-key # signs; the key goes to keys/gateway.key
+yggtail net add-node --name gateway --generate-key --address 203.0.113.5
+                                                   # signs; the key goes to keys/gateway.key,
+                                                   # pinned addresses to admin.hjson
 yggtail net invite --name gateway                  # asks for a passphrase twice, writes gateway.invite
 ```
 
@@ -18,7 +20,7 @@ Copy `gateway.invite` to the node and send the passphrase (at least 8 characters
 
 A node whose private key must never leave it runs `yggtail keygen --out node.key` and sends the printed public key to the admin, who runs `yggtail net add-node --name nas --key <public-key>` and `yggtail net invite --name nas`. The node joins with `yggtail join nas.invite --key node.key`.
 
-`net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson`, which `net init` creates with comments and an empty list, for example `bootstrap: ["quic://gateway.example.net:23235"]`. `net remove-node` also deletes `keys/<name>.key`. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
+`net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson`, which `net init` creates with comments and an empty list, for example `bootstrap: ["quic://gateway.example.net:23235"]`. `net add-node --address A` records where a reachable node can be dialed: a host means quic and tls on the network's default port, `host:port` means both on that port, and a `quic://` or `tls://` URI means exactly that. Each URI is pinned to the node's key with `?key=` and added to `bootstrap` in `admin.hjson`; every other node's invite lists it, the node's own invite does not. `net remove-node` also deletes `keys/<name>.key` and the `bootstrap` entries pinned to the removed key. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
 
 ## Running the service
 
