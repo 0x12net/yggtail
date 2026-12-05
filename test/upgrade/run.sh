@@ -30,7 +30,8 @@ docker network create --internal "$network" >/dev/null
 guest() { local name=$1; shift; docker exec "$name" "$@"; }
 spawn() {
     # Never --privileged: a privileged systemd guest takes over the host console.
-    docker run -d -t --name "$1" --network "$network" --cap-add SYS_ADMIN --cap-add NET_ADMIN --cgroupns private \
+    # SYS_PTRACE lets the check read /proc/<pid>/exe of the sandboxed service.
+    docker run -d -t --name "$1" --network "$network" --cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE --cgroupns private \
         --memory 400m --cpus 1 --pids-limit 128 --tmpfs /run --tmpfs /tmp --tmpfs /run/lock \
         --device /dev/net/tun --mount "type=bind,src=$old,dst=/old.deb,readonly" \
         --mount "type=bind,src=$new,dst=/new.deb,readonly" "$image" >/dev/null
