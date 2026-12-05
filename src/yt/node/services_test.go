@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gologme/log"
 	"github.com/vishvananda/netlink"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
 func TestStartupWithoutNft(t *testing.T) {
@@ -43,7 +45,9 @@ func TestStartupWithoutNft(t *testing.T) {
 	}
 }
 
-// fakeFirewall records nft scripts; nft and revoke make that step fail.
+// fakeFirewall records applied nft scripts. With nft set, nft rejects every
+// script with manifest rules and accepts the deny-all table; with revoke set,
+// the conntrack revocation fails.
 type fakeFirewall struct {
 	scripts     []string
 	nft, revoke bool
@@ -51,7 +55,7 @@ type fakeFirewall struct {
 
 func (f *fakeFirewall) install(fw *acl.Firewall) {
 	fw.Exec = func(input string, args ...string) (string, error) {
-		if f.nft {
+		if f.nft && strings.Contains(input, "comment \"acl[") {
 			return "", errors.New("nft: broken")
 		}
 		f.scripts = append(f.scripts, input)
@@ -93,5 +97,43 @@ func TestFirewallUsesCreatedTun(t *testing.T) {
 	count := len(fake.scripts)
 	if err := n.tunCreated("mesh1"); err != nil || len(fake.scripts) != count {
 		t.Fatalf("unchanged name reapplied: %v", err)
+	}
+}
+
+func TestACLFailureDenyAll(t *testing.T) {
+	n := testNode(t)
+	n.cfg.DNS.Enabled = false
+	n.firewall = &acl.Firewall{ID: n.id, Interface: "yggtail-a1b2c3", Self: n.self}
+	denyAll, err := n.firewall.Script(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{Network: manifest.Network{ID: n.id, BaseDomain: "home.test", Serial: 1}, RootKeys: []string{testNode(t).self}, Nodes: []manifest.Node{{Name: "nas", Key: n.self}}, ACL: []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}}}
+	n.setView(m, nil)
+	broken := *m
+	broken.ACL = nil // fails to compile
+	for _, tc := range []struct {
+		name        string
+		m           *manifest.Manifest
+		nft, revoke bool
+	}{{"compile", &broken, false, false}, {"nft", m, true, false}, {"conntrack", m, false, true}} {
+		fake := &fakeFirewall{}
+		fake.install(n.firewall)
+		n.syncServices(m)
+		if n.aclError != "" || !strings.Contains(fake.last(), `comment "acl[0]"`) {
+			t.Fatalf("%s: manifest ACL not applied: %s", tc.name, n.aclError)
+		}
+		fake.nft, fake.revoke = tc.nft, tc.revoke
+		before := time.Now()
+		n.syncServices(tc.m)
+		if fake.last() != denyAll || n.firewallStatus() != "error" || n.retry.Before(before.Add(59*time.Second)) {
+			t.Fatalf("%s: status %s, retry %v, last script:\n%s", tc.name, n.firewallStatus(), n.retry, fake.last())
+		}
+		// The retry after recovery restores the manifest ACL and clears the error.
+		fake.nft, fake.revoke = false, false
+		n.syncServices(m)
+		if n.firewallStatus() != "nftables" || !strings.Contains(fake.last(), `comment "acl[0]"`) {
+			t.Fatalf("%s: not recovered: %s", tc.name, n.aclError)
+		}
 	}
 }

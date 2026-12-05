@@ -79,12 +79,23 @@ jq '
 admin sign
 invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --json | jq -er .invite)
 declare -A addr
+nft=$(command -v nft)
 for n in "${nodes[@]}"; do
     if [[ $n == pub1 ]]; then join=(--manifest "$work/admin/network.signed"); else join=("$invite"); fi
     ctl "$n" join "${join[@]}" --key "$work/$n/key" --no-start
     printf '%s\n' '{"firewall":"nftables","dns":{"enabled":true,"systemd_resolved":"off","nameservers":["network"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
+    # An nft wrapper that rejects the manifest ACL (but not the deny-all table)
+    # while $work/<node>/nft-broken exists (task 6.11).
+    mkdir -p "$work/$n/bin"
+    cat > "$work/$n/bin/nft" <<EOF
+#!/usr/bin/env bash
+input=\$(cat)
+if [[ -e "$work/$n/nft-broken" && \$input == *'comment "acl['* ]]; then echo "nft: simulated failure" >&2; exit 1; fi
+printf '%s\n' "\$input" | exec "$nft" "\$@"
+EOF
+    chmod +x "$work/$n/bin/nft"
     # Start the binary as the background PID so TERM reaches the daemon.
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 > "$work/$n.log" 2>&1 &
+    PATH="$work/$n/bin:$PATH" ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 > "$work/$n.log" 2>&1 &
     pids+=("$!")
 done
 end=$((SECONDS+90))
@@ -160,6 +171,37 @@ if connect a1; then echo "disallowed TCP connection succeeded" >&2; exit 1; fi
 if node a1 dig @"${addr[pub1]}" +short +time=1 +tries=1 git.example.com AAAA >/dev/null 2>&1; then
     echo "network DNS request reached the local-only resolver" >&2; exit 1
 fi
+
+# Task 6.11: when nft cannot load the manifest ACL, the node falls back to the
+# deny-all table, reports acl: error and restores the ACL on a later retry.
+acl_state(){
+    local want=$1 deadline=$((SECONDS+$2)) result=
+    until result=$(ctl a2 status --json 2>/dev/null) && jq -e --arg a "$want" --argjson s "$3" '.acl == $a and .serial == $s' <<< "$result" >/dev/null; do
+        ((SECONDS<deadline)) || { echo "a2 did not reach acl $want at serial $3; last status: $result" >&2; return 1; }
+        sleep .5
+    done
+}
+touch "$work/a2/nft-broken"
+jq '.nodes |= map(if .name=="workstation" then .tags=["spare"] else . end)' "$work/admin/network.hjson" > "$work/admin/next.hjson"
+mv "$work/admin/next.hjson" "$work/admin/network.hjson"
+admin sign
+serial=$(admin verify --json | jq -er .serial)
+cp "$work/admin/network.signed" "$work/a2/update.signed"
+ctl a2 net publish "$work/a2/update.signed"
+acl_state error 30 "$serial"
+ctl a2 acl show > "$work/a2-denyall.nft"
+if grep -q 'comment "acl\[' "$work/a2-denyall.nft"; then echo "manifest ACL kept after a failed apply" >&2; exit 1; fi
+grep -q 'iifname "yggtail-a1b2c3" jump in_ygg' "$work/a2-denyall.nft"
+if connect pub1; then echo "allowed service reachable with the deny-all table" >&2; exit 1; fi
+rm "$work/a2/nft-broken"
+acl_state nftables 75 "$serial"
+grep -q 'comment "acl\[' <(ctl a2 acl show)
+for attempt in {1..5}; do
+    if connect pub1; then break; fi
+    if [[ $attempt == 5 ]]; then echo "manifest ACL not restored after recovery" >&2; exit 1; fi
+    sleep .2
+done
+if connect a1; then echo "disallowed TCP connection succeeded after recovery" >&2; exit 1; fi
 
 for pid in "${pids[@]:1:4}"; do kill "$pid"; done
 for pid in "${pids[@]:1:4}"; do wait "$pid"; done

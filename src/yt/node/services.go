@@ -64,18 +64,29 @@ func (n *runtimeNode) prepareFirewall() error {
 }
 func (n *runtimeNode) syncServices(m *manifest.Manifest) {
 	if n.firewall != nil {
+		active := n.view.Load().active
 		var p *acl.Policy
 		var err error
-		if n.view.Load().active {
+		if active {
 			p, err = acl.Compile(m)
 		}
 		if err == nil {
 			err = n.firewall.Apply(p)
 		}
+		// Never keep the previous, possibly wider table: close the node until a retry succeeds.
+		if err != nil && active {
+			if denyErr := n.firewall.Apply(nil); denyErr != nil {
+				err = fmt.Errorf("%w; deny-all: %v", err, denyErr)
+			}
+		}
+		if err != nil {
+			n.log.Errorln("Applying ACL:", err)
+		} else if n.aclError != "" {
+			n.log.Infoln("ACL applied after an earlier error")
+		}
 		n.aclError = ""
 		if err != nil {
 			n.aclError = err.Error()
-			n.log.Errorln("Applying ACL:", err)
 		}
 	}
 	n.dnsError = ""
