@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -49,6 +50,11 @@ func TestMiniUPnPd(t *testing.T) {
 	case a := <-result:
 		if !slices.Equal(a, want) {
 			t.Fatalf("mapped %v want %v", a, want)
+		}
+		// The node publishes a mapping once a member has seen its external IP.
+		seen := Observation{Address: netip.MustParseAddrPort("93.184.216.34:40000"), At: time.Now()}
+		if c := Confirmed(a, []Observation{seen}, time.Now()); !slices.Equal(c, want) {
+			t.Fatalf("published %v want %v", c, want)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("mapping deadline exceeded")

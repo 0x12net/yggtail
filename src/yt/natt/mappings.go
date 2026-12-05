@@ -157,40 +157,104 @@ func endpoint(ip netip.Addr, port uint16, proto string) string {
 	return scheme + "://" + netip.AddrPortFrom(ip, port).String()
 }
 
+// defaultRoute returns the gateway and preferred source of the default IPv4
+// route. A route lookup obtains them without transmitting traffic.
+var defaultRoute = func() (gw, src netip.Addr, ok bool) {
+	routes, err := netlink.RouteGet(net.IPv4(1, 1, 1, 1))
+	if err != nil || len(routes) == 0 {
+		return
+	}
+	gw, okGW := netip.AddrFromSlice(routes[0].Gw.To4())
+	src, okSrc := netip.AddrFromSlice(routes[0].Src.To4())
+	return gw, src, okGW && okSrc
+}
+
+var discoverIGD = func(ctx context.Context) []goupnp.MaybeRootDevice {
+	devices, _ := goupnp.DiscoverDevicesCtx(ctx, "upnp:rootdevice")
+	return devices
+}
+
+type pmpClient interface {
+	GetExternalAddress() (*natpmp.GetExternalAddressResult, error)
+	AddPortMapping(string, int, int, int) (*natpmp.AddPortMappingResult, error)
+}
+
+var newPMP = func(gw, local netip.Addr) pmpClient {
+	return natpmp.NewClientWithLocalAndTimeout(gw.AsSlice(), local.AsSlice(), time.Second)
+}
+
+var nonPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// public reports whether a router-reported external address is public unicast IPv4.
+func public(a netip.Addr) bool {
+	if !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() {
+		return false
+	}
+	for _, p := range nonPublic {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+func atHost(u *url.URL, gw netip.Addr) bool {
+	a, err := netip.ParseAddr(u.Hostname())
+	return err == nil && a.Unmap() == gw
+}
+func igdClient(d goupnp.MaybeRootDevice) (igdService, *url.URL) {
+	if v, _ := igd.NewWANIPConnection2ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
+		return v[0], &v[0].SOAPClient.EndpointURL
+	}
+	if v, _ := igd.NewWANIPConnection1ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
+		return v[0], &v[0].SOAPClient.EndpointURL
+	}
+	if v, _ := igd.NewWANPPPConnection1ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
+		return v[0], &v[0].SOAPClient.EndpointURL
+	}
+	return nil, nil
+}
+
 func createMappings(ctx context.Context, id string, binds []binding) map[leaseID]lease {
 	leases := map[leaseID]lease{}
 	if len(binds) == 0 || ctx.Err() != nil {
 		return leases
 	}
+	// Only the default-route gateway may report our external address: any LAN
+	// host can answer SSDP and would otherwise get its address published.
+	gw, src, ok := defaultRoute()
+	if !ok {
+		return leases
+	}
 	discover, stop := context.WithTimeout(ctx, 3*time.Second)
-	devices, _ := goupnp.DiscoverDevicesCtx(discover, "upnp:rootdevice")
+	devices := discoverIGD(discover)
 	stop()
 	found := false
 	for _, d := range devices {
-		if d.Err != nil || d.Root == nil || d.Location == nil {
+		if d.Err != nil || d.Root == nil || d.Location == nil || !atHost(d.Location, gw) {
 			continue
 		}
 		local, ok := netip.AddrFromSlice(d.LocalAddr)
 		if !ok {
 			continue
 		}
-		local = local.Unmap()
-		var service igdService
-		if v, _ := igd.NewWANIPConnection2ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
-			service = v[0]
-		} else if v, _ := igd.NewWANIPConnection1ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
-			service = v[0]
-		} else if v, _ := igd.NewWANPPPConnection1ClientsFromRootDevice(d.Root, d.Location); len(v) > 0 {
-			service = v[0]
-		}
-		if service == nil {
+		service, control := igdClient(d)
+		if service == nil || !atHost(control, gw) {
 			continue
 		}
 		found = true
-		mapIGD(ctx, service, id, d.Location.Host, local, binds, leases)
+		mapIGD(ctx, service, id, d.Location.Host, local.Unmap(), binds, leases)
 	}
 	if !found && ctx.Err() == nil {
-		mapPMP(ctx, binds, leases)
+		mapPMP(ctx, newPMP(gw, src), gw, src, binds, leases)
 	}
 	return leases
 }
@@ -202,7 +266,7 @@ func mapIGD(ctx context.Context, service igdService, id, router string, local ne
 		return
 	}
 	external, err := netip.ParseAddr(ip)
-	if err != nil || !external.Is4() || external.IsUnspecified() {
+	if external = external.Unmap(); err != nil || !public(external) {
 		return
 	}
 	for _, b := range binds {
@@ -232,28 +296,13 @@ func mapIGD(ctx context.Context, service igdService, id, router string, local ne
 	}
 }
 
-func mapPMP(ctx context.Context, binds []binding, leases map[leaseID]lease) {
-	// A route lookup obtains the preferred default gateway and source without transmitting traffic.
-	routes, err := netlink.RouteGet(net.IPv4(1, 1, 1, 1))
-	if err != nil || len(routes) == 0 {
-		return
-	}
-	r := routes[0]
-	if r.Gw.To4() == nil {
-		return
-	}
-	local, ok := netip.AddrFromSlice(r.Src)
-	if !ok {
-		return
-	}
-	local = local.Unmap()
-	client := natpmp.NewClientWithLocalAndTimeout(r.Gw, r.Src, time.Second)
+func mapPMP(ctx context.Context, client pmpClient, gw, local netip.Addr, binds []binding, leases map[leaseID]lease) {
 	ext, err := client.GetExternalAddress()
 	if err != nil {
 		return
 	}
 	external := netip.AddrFrom4(ext.ExternalIPAddress)
-	if external.IsUnspecified() {
+	if !public(external) {
 		return
 	}
 	for _, b := range binds {
@@ -268,7 +317,7 @@ func mapPMP(ctx context.Context, binds []binding, leases map[leaseID]lease) {
 		if err != nil || res.MappedExternalPort == 0 || res.PortMappingLifetimeInSeconds == 0 {
 			continue
 		}
-		k := leaseID{"pmp:" + r.Gw.String(), b.protocol, res.MappedExternalPort}
+		k := leaseID{"pmp:" + gw.String(), b.protocol, res.MappedExternalPort}
 		leases[k] = lease{endpoint(external, k.port, b.protocol), func(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()

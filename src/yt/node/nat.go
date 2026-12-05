@@ -34,22 +34,23 @@ type observedRequest struct {
 }
 
 type natState struct {
-	natWorkers     sync.WaitGroup
-	natContext     context.Context
-	mapping        *natt.Mappings
-	mappingChanges chan []string
-	mapped         []string
-	observations   map[string][]natt.Observation
-	expected       map[string]observedRequest
-	nextObserved   time.Time
-	offersSent     map[string]nonceRequest
-	punchRetry     map[string]time.Time
-	punchDelay     map[string]time.Duration
-	punchActive    map[string]bool
-	natType        string
-	observedURIs   []string
-	candidates     []netip.AddrPort
-	lastIssued     time.Time
+	natWorkers      sync.WaitGroup
+	natContext      context.Context
+	mapping         *natt.Mappings
+	mappingChanges  chan []string
+	mapped          []string
+	confirmedMapped []string // mapped endpoints whose IP a member observed (section 7.6)
+	observations    map[string][]natt.Observation
+	expected        map[string]observedRequest
+	nextObserved    time.Time
+	offersSent      map[string]nonceRequest
+	punchRetry      map[string]time.Time
+	punchDelay      map[string]time.Duration
+	punchActive     map[string]bool
+	natType         string
+	observedURIs    []string
+	candidates      []netip.AddrPort
+	lastIssued      time.Time
 }
 
 func nonce() uint64 { var b [8]byte; _, _ = rand.Read(b[:]); return binary.BigEndian.Uint64(b[:]) }
@@ -161,7 +162,9 @@ func (n *runtimeNode) summarize(local []netip.Addr) {
 			tcp = append(tcp, uint16(port))
 		}
 	}
-	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, time.Now())
+	now := time.Now()
+	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, now)
+	n.confirmedMapped = natt.Confirmed(n.mapped, obs, now)
 }
 
 func canonicalSocket(ap netip.AddrPort) netip.AddrPort {

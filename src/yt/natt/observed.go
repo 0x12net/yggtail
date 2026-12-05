@@ -4,6 +4,7 @@ package natt
 import (
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -114,4 +115,24 @@ func Summarize(observations []Observation, local []netip.Addr, udp []netip.AddrP
 	slices.Sort(advertised)
 	slices.SortFunc(candidates, netip.AddrPort.Compare)
 	return nat, advertised, candidates
+}
+
+// Confirmed keeps the mapped endpoints whose external IP a member has recently
+// observed on any link; the port may differ. A router cannot make the node
+// publish an address that its neighbors do not see it coming from.
+func Confirmed(mapped []string, observations []Observation, now time.Time) []string {
+	seen := map[netip.Addr]bool{}
+	for _, o := range observations {
+		if now.Sub(o.At) <= 11*time.Minute && o.Address.IsValid() {
+			seen[o.Address.Addr().Unmap()] = true
+		}
+	}
+	var out []string
+	for _, s := range mapped {
+		_, host, _ := strings.Cut(s, "://")
+		if ap, err := netip.ParseAddrPort(host); err == nil && seen[ap.Addr().Unmap()] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
