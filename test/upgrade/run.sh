@@ -142,7 +142,7 @@ admin sign >/dev/null
 publish() {
     serial=$(admin verify --json | jq -er .serial)
     docker exec -i "$a" sh -c 'cat > /tmp/update.signed' < "$work/admin/network.signed"
-    guest "$a" yggtail net publish /tmp/update.signed
+    guest "$a" yggtail net publish --local /tmp/update.signed
     active "$a"; active "$b"
 }
 publish

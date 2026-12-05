@@ -55,7 +55,7 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 	both := func(code int, extra ...string) {
 		t.Helper()
 		f.call(t, code, "net invite", append([]string{"--dir", d, "--name", "n1", "--passphrase-file", pass}, extra...)...)
-		f.call(t, code, "net publish", append([]string{"--dir", d, "--id", "a1b2c3"}, extra...)...)
+		f.call(t, code, "net publish", append([]string{"--local", "--dir", d, "--id", "a1b2c3"}, extra...)...)
 	}
 	both(0)
 
@@ -92,7 +92,7 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 	if err := os.WriteFile(other, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, 0, "net publish", other, "--dir", d, "--id", "a1b2c3")
+	f.call(t, 0, "net publish", "--local", other, "--dir", d, "--id", "a1b2c3")
 	f.call(t, 0, "net sign", "--dir", d)
 	both(0)
 
@@ -136,8 +136,10 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 		if got := f.command("net invite", []string{"--dir", d, "--name", "n1", "--passphrase-file", pass, "--force"}); got == 0 {
 			t.Fatal("net invite accepted", name)
 		}
-		if got := f.command("net publish", []string{"--dir", d, "--id", "a1b2c3", "--force"}); got == 0 {
-			t.Fatal("net publish accepted", name)
+		for _, args := range [][]string{{"--local", "--id", "a1b2c3"}, {"--to", "tls://127.0.0.1:1?key=" + strings.Repeat("ab", 32)}} {
+			if got := f.command("net publish", append([]string{"--dir", d, "--force"}, args...)); got == 0 {
+				t.Fatal("net publish accepted", name, args)
+			}
 		}
 	}
 }

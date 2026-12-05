@@ -70,7 +70,7 @@ for n in "${nodes[@]}"; do
 done
 socket_ready(){ node pub1 status --json >/dev/null 2>&1; }
 poll 10 socket_ready
-node pub1 net publish "$work/admin/network.signed"
+node pub1 net publish --local "$work/admin/network.signed"
 for n in "${nodes[@]}"; do poll 90 active "$n"; done
 for n in "${nodes[@]}"; do
     # Nodes join active with the manifest of their invite, so records can wait
@@ -97,7 +97,7 @@ all_updated(){ has_address pub1 && has_address a1 && has_address a2; }
 poll 10 all_updated
 # Confirm publication acknowledgement from the public neighbor using its signed endpoints.
 admin sign
-receipt=$(node a1 net publish "$work/admin/network.signed" --wait 2>&1)
+receipt=$(node a1 net publish --local "$work/admin/network.signed" --wait 2>&1)
 if [[ $receipt == *"has not been confirmed"* ]]; then echo "$receipt" >&2; exit 1; fi
 # Initially only pub1 is publicly reachable. Active application traffic should
 # create a direct a1-a2 connection using the private LAN addresses.

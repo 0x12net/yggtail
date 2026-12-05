@@ -227,7 +227,7 @@ jq -r '.payload | @base64d' "$work/admin/network.signed" |
 admin sign
 serial=$(admin verify --json | jq -er .serial)
 cp "$work/admin/network.signed" "$work/a2/update.signed"
-ctl a2 net publish "$work/a2/update.signed"
+ctl a2 net publish --local "$work/a2/update.signed"
 acl_state error 30 "$serial"
 ctl a2 acl show > "$work/a2-denyall.nft"
 if grep -q 'comment "acl\[' "$work/a2-denyall.nft"; then echo "manifest ACL kept after a failed apply" >&2; exit 1; fi

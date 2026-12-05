@@ -36,8 +36,8 @@ func negative(err error) error   { return cliError{1, err} }
 
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
-	roots, hints, addresses                               []string
-	json, wait, forget, generate, force                   bool
+	roots, hints, addresses, to                           []string
+	json, wait, forget, generate, force, local            bool
 	args                                                  []string
 }
 
@@ -89,7 +89,9 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		f.StringVar(&o.file, "manifest", "", "local signed manifest")
 		f.Func("root", "full trusted root public key", func(s string) error { o.roots = append(o.roots, s); return nil })
 	case "net publish":
-		f.BoolVar(&o.wait, "wait", false, "wait for propagation")
+		f.BoolVar(&o.local, "local", false, "publish through the node running on this machine")
+		f.BoolVar(&o.wait, "wait", false, "with --local, wait for propagation")
+		f.Func("to", "member URI with ?key= to push to, instead of admin.hjson", func(s string) error { o.to = append(o.to, s); return nil })
 	case "connect":
 		f.BoolVar(&o.forget, "forget", false, "remove the bootstrap hint")
 	}
@@ -125,6 +127,12 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	if o.id != "" && !validID(o.id) {
 		return o, usage("invalid network ID")
 	}
+	if command == "net publish" && o.local && len(o.to) > 0 {
+		return o, usage("--to pushes from this machine and cannot be combined with --local")
+	}
+	if command == "net publish" && !o.local && (o.wait || o.id != "") {
+		return o, usage("--wait and --id need --local")
+	}
 	min, max := 0, 0
 	switch command {
 	case "net publish", "net verify":
@@ -156,7 +164,13 @@ func (c cli) command(cmd string, args []string) int {
 			err = c.restoreDNS(o)
 		case "run":
 			err = c.runNode(o)
-		case "status", "peers", "nodes", "connect", "net publish", "acl show", "acl check":
+		case "net publish":
+			if o.local {
+				err = c.online(cmd, o)
+			} else {
+				err = c.publish(o)
+			}
+		case "status", "peers", "nodes", "connect", "acl show", "acl check":
 			err = c.online(cmd, o)
 		default:
 			err = c.offline(cmd, o)

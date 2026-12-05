@@ -289,7 +289,7 @@ func (c cli) netInvite(o options) error {
 		fmt.Fprintln(c.stderr, "Warning: the invite has no bootstrap addresses; the node will find other members only via multicast in the LAN")
 	}
 	if !strings.Contains(strings.Join(i.Bootstrap, " "), "?key=") {
-		fmt.Fprintln(c.stderr, "No bootstrap address pins a member key: after the node joins, run yggtail net publish so the network learns its key")
+		fmt.Fprintln(c.stderr, "No bootstrap address pins a member key: after the node joins, run yggtail net publish --to <member URI with ?key=>, or yggtail net publish --local on a member, so the network learns its key")
 	}
 	fmt.Fprintln(c.stderr, "Send the passphrase over a different channel than the invite file.")
 	if i.Key == "" {

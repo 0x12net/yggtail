@@ -62,7 +62,7 @@ printf '%s\n' 'test fixture passphrase' > "$pass"
 invite_for() { local a=$1 n=$2 file=$3; shift 3; "$a" invite --name "$n" --passphrase-file "$pass" --out "$file" "$@" >/dev/null; }
 publish() {
     cp "$work/admin/network.signed" "$work/$1/update.signed"
-    node "$1" net publish "$work/$1/update.signed"
+    node "$1" net publish --local "$work/$1/update.signed"
 }
 declare -A pub addr
 admin init --id a1b2c3 --base-domain test.lab
@@ -208,7 +208,7 @@ publish a1
 revoked=$(serial)
 await_state pending "$revoked" b1
 await_state active "$revoked" pub1 a1 a2
-if node pub1 net publish "$work/pub1/first.signed" >"$work/rollback.log" 2>&1; then
+if node pub1 net publish --local "$work/pub1/first.signed" >"$work/rollback.log" 2>&1; then
     echo "older manifest accepted" >&2
     exit 1
 fi
@@ -217,7 +217,7 @@ cp "$work/a1/update.signed" "$work/pub1/before-add.signed"
 admin add-node --name b1 --key "${pub[b1]}" --root-key "$work/admin/new.key"
 publish pub1
 await_state active "$(serial)" "${nodes[@]}"
-if node pub1 net publish "$work/pub1/before-add.signed" >"$work/rollback.log" 2>&1; then
+if node pub1 net publish --local "$work/pub1/before-add.signed" >"$work/rollback.log" 2>&1; then
     echo "older serial accepted under current root" >&2
     exit 1
 fi

@@ -295,7 +295,7 @@ yggtail net publish --local [file] [--id ID] [--wait] [--force]
 
 Both forms check `network.signed` first (see [checks](#checks-before-invite-and-publish)).
 
-**From the admin machine** (default): pushes the envelope (`./network.signed` by default) straight to members of the network: every bootstrap URI with `?key=` in `admin.hjson`, or the `--to` URIs. The admin machine does not have to be a node. Each member is checked against its pinned key before it gets the manifest; URIs without `?key=` are skipped. The command prints one line per member (`accepted`, `already newer or equal`, `rejected: …`, or the connection error) and succeeds if at least one member took it. Gossip delivers it to the rest within seconds.
+**From the admin machine** (default): pushes the envelope (`./network.signed` by default) straight to members of the network: every bootstrap URI with `?key=` in `admin.hjson`, or the `--to` URIs. The admin machine does not have to be a node. Each member is checked against its pinned key before it gets the manifest; URIs without `?key=` are skipped. The command prints one line per member (`accepted`, `already newer or equal`, `rejected: …`, or the connection error) and exits with 0 if at least one member accepted it or already had it, 3 otherwise. Gossip delivers it to the rest within seconds.
 
 **`--local`**: on a machine that runs a node of this network, as root or a member of the `yggtail` group, hands the envelope to that node through its admin socket. Use it when no member can be reached from the admin machine. With `--wait`, it waits up to 60 s until at least one reachable neighbor has the new serial.
 

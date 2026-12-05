@@ -55,7 +55,7 @@ jq -r '.payload | @base64d' "$work/admin/network.signed" |
     jq '.acl=[{from:["a1"],to:["b1"],ports:["tcp/22102","icmp"]}]' > "$work/admin/network.hjson"
 admin sign
 serial=$(admin verify --json | jq -er .serial)
-node inet net publish "$work/admin/network.signed"
+node inet net publish --local "$work/admin/network.signed"
 for n in inet a1 b1; do poll 45 has_revision "$n" "$serial"; done
 probe revoked
 echo "Updated ACL at serial $serial blocked the established flow and a new connection; control flow remained usable."
