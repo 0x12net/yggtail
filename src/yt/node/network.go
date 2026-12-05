@@ -79,6 +79,10 @@ func (n *runtimeNode) startTun() error {
 		return fmt.Errorf("create tun %s: %w", name, err)
 	}
 	f := dev.Fds[0]
+	if err := n.tunCreated(dev.Name); err != nil {
+		f.Close()
+		return fmt.Errorf("filter tun %s: %w", dev.Name, err)
+	}
 	mtu := min(n.cfg.Tun.MTU, int(n.rwc.MaxMTU()))
 	addr := &netlink.Addr{IPNet: &net.IPNet{IP: n.core.Address(), Mask: net.CIDRMask(address.PrefixLength(), 128)}}
 	for _, setup := range []func() error{func() error { return netlink.LinkSetMTU(dev, mtu) }, func() error { return netlink.AddrAdd(dev, addr) }, func() error { return netlink.LinkSetUp(dev) }} {

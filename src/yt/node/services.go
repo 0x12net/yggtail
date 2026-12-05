@@ -16,14 +16,29 @@ type services struct {
 	firewall           *acl.Firewall
 	resolver           *dns.Server
 	aclError, dnsError string
+	tun                string
 	retry              time.Time
 }
 
+// The name of the created tun, or the configured one before it exists.
 func (n *runtimeNode) tunName() string {
+	if n.tun != "" {
+		return n.tun
+	}
 	if n.cfg.Tun.Name != "" {
 		return n.cfg.Tun.Name
 	}
 	return "yggtail-" + n.id
+}
+
+// Filter the interface the kernel created, which may differ from the requested name.
+func (n *runtimeNode) tunCreated(name string) error {
+	n.tun = name
+	if n.firewall == nil || n.firewall.Interface == name {
+		return nil
+	}
+	n.firewall.Interface = name
+	return n.firewall.Apply(nil)
 }
 func (n *runtimeNode) prepareFirewall() error {
 	if n.cfg.Firewall == "none" {

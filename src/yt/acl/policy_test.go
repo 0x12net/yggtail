@@ -73,7 +73,7 @@ func TestNftGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fw := Firewall{m.Network.ID, "yggtail-a1b2c3", m.Nodes[0].Key, 5353}
+	fw := Firewall{ID: m.Network.ID, Interface: "yggtail-a1b2c3", Self: m.Nodes[0].Key, DNSPort: 5353}
 	for _, v := range []struct {
 		name string
 		p    *Policy

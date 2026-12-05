@@ -36,6 +36,16 @@ func TestConfigCommands(t *testing.T) {
 	if code := execute([]string{"config", "check", "--file", file}, &out, &stderr); code != 1 {
 		t.Fatalf("invalid check = %d", code)
 	}
+	// The kernel would expand or reject these names while nft matches the configured string.
+	for _, name := range []string{"ygg%d", "\x01", "yggtail-a1b2c3de"} {
+		data, _ := json.Marshal(map[string]any{"tun": map[string]string{"name": name}})
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if code := execute([]string{"config", "check", "--file", file}, &out, &stderr); code != 1 {
+			t.Errorf("tun.name %q: check = %d", name, code)
+		}
+	}
 	if code := execute([]string{"config", "check", "--id", "../3c"}, &out, &stderr); code != 2 {
 		t.Fatalf("invalid id = %d", code)
 	}

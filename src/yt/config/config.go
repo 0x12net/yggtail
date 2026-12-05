@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,7 +153,13 @@ func checkFields(fields, schema map[string]any, prefix string) error {
 	return nil
 }
 
+var tunName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
+
 func (c Config) validate() error {
+	// The kernel expands "%d" and rejects "." and ".."; nft must match the name it creates.
+	if c.Tun.Name != "" && (!tunName.MatchString(c.Tun.Name) || c.Tun.Name == "." || c.Tun.Name == "..") {
+		return fmt.Errorf("invalid tun.name %q: 1-15 letters, digits, '_', '.' or '-'", c.Tun.Name)
+	}
 	if c.Tun.MTU < 1280 || c.Tun.MTU > 65535 {
 		return errors.New("tun.mtu must be between 1280 and 65535")
 	}

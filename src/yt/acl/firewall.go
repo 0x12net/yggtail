@@ -18,6 +18,17 @@ import (
 type Firewall struct {
 	ID, Interface, Self string
 	DNSPort             uint16
+	// Test hooks: Exec runs nft and Revoke deletes matching conntrack entries.
+	// nil means nft(8) and netlink.
+	Exec   func(input string, args ...string) (string, error)
+	Revoke func(netlink.CustomConntrackFilter) error
+}
+
+func (f Firewall) nft(input string, args ...string) (string, error) {
+	if f.Exec != nil {
+		return f.Exec(input, args...)
+	}
+	return nft(input, args...)
 }
 
 func nft(input string, args ...string) (string, error) {
@@ -144,12 +155,17 @@ func (f Firewall) Apply(p *Policy) error {
 	if err != nil {
 		return err
 	}
-	if _, err = nft(script, "-f", "-"); err != nil {
+	if _, err = f.nft(script, "-f", "-"); err != nil {
 		return err
 	}
 	self, _ := derive(f.ID, f.Self)
 	mesh, _ := manifest.NetworkPrefix(f.ID)
-	_, err = netlink.ConntrackDeleteFilters(netlink.ConntrackTable, netlink.FAMILY_V6, revoke{mesh, self, p, f.DNSPort})
+	filter := revoke{mesh, self, p, f.DNSPort}
+	if f.Revoke != nil {
+		err = f.Revoke(filter)
+	} else {
+		_, err = netlink.ConntrackDeleteFilters(netlink.ConntrackTable, netlink.FAMILY_V6, filter)
+	}
 	if err != nil {
 		return fmt.Errorf("revoke conntrack: %w", err)
 	}
@@ -159,12 +175,12 @@ func (f Firewall) Remove() error {
 	if !manifest.ValidID(f.ID) {
 		return errors.New("invalid network id")
 	}
-	_, err := nft("", "delete", "table", "inet", "yggtail_"+f.ID)
+	_, err := f.nft("", "delete", "table", "inet", "yggtail_"+f.ID)
 	return err
 }
 func (f Firewall) Show() (string, error) {
 	if !manifest.ValidID(f.ID) {
 		return "", errors.New("invalid network id")
 	}
-	return nft("", "list", "table", "inet", "yggtail_"+f.ID)
+	return f.nft("", "list", "table", "inet", "yggtail_"+f.ID)
 }

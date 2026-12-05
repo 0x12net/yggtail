@@ -46,9 +46,14 @@ func TestPartial(t *testing.T) {
 }
 
 func TestInvalid(t *testing.T) {
-	for _, input := range []string{`{unknown:true}`, `{NAT:{}}`, `{nat:{unknown:false}}`, `{nat:null}`, `{listen:[null]}`, `{listen:1}`, `{tun:{mtu:1250}}`, `{dns:{systemd_resolved:"never"}}`, `{firewall:"off"}`, `{links:{direct_idle_timeout:"soon"}}`, `{nat:{upnp:true,upnp:false}}`, `{log_level:"verbose"}`} {
+	for _, input := range []string{`{unknown:true}`, `{NAT:{}}`, `{nat:{unknown:false}}`, `{nat:null}`, `{listen:[null]}`, `{listen:1}`, `{tun:{mtu:1250}}`, `{dns:{systemd_resolved:"never"}}`, `{firewall:"off"}`, `{links:{direct_idle_timeout:"soon"}}`, `{nat:{upnp:true,upnp:false}}`, `{log_level:"verbose"}`, `{tun:{name:"ygg%d"}}`, `{tun:{name:"\u0001"}}`, `{tun:{name:"yggtail-a1b2c3de"}}`, `{tun:{name:"."}}`, `{tun:{name:"a b"}}`} {
 		if _, err := Parse([]byte(input)); err == nil {
 			t.Errorf("accepted invalid %s", input)
+		}
+	}
+	for _, name := range []string{"yggtail-a1b2c3", "ygg_0.mesh-15ch", "t"} {
+		if _, err := Parse([]byte(`{tun:{name:"` + name + `"}}`)); err != nil {
+			t.Errorf("rejected %s: %v", name, err)
 		}
 	}
 }
