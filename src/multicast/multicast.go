@@ -465,7 +465,8 @@ func (m *Multicast) listen() {
 				continue
 			}
 		}
-		// yggtail: a blind beacon has no public key to check or pin.
+		// yggtail: a blind beacon carries the sender key inside its ciphertext;
+		// beaconURL pins the dial to it, so a replayed beacon fails the handshake.
 		if codec := m.config.codec; codec != nil {
 			from, ok := fromAddr.(*net.UDPAddr)
 			if !ok || !from.IP.IsLinkLocalUnicast() {
@@ -477,8 +478,8 @@ func (m *Multicast) listen() {
 			if !allowed {
 				continue
 			}
-			port, ok := codec.Decode(bs[:n])
-			if !ok {
+			port, pk, dial := codec.Decode(bs[:n])
+			if !dial || len(pk) != ed25519.PublicKeySize || pk.Equal(m.core.PublicKey()) {
 				continue
 			}
 			key := source + "%" + from.Zone
@@ -507,9 +508,7 @@ func (m *Multicast) listen() {
 				}
 			}
 			if !linked {
-				// dialerFor applies the zone via its source-interface argument.
-				u := &url.URL{Scheme: "tls", Host: net.JoinHostPort(source, fmt.Sprint(port))}
-				if err := m.core.CallPeer(u, from.Zone); err != nil {
+				if err := m.core.CallPeer(beaconURL(from, port, pk), from.Zone); err != nil {
 					m.log.Debugln("Call from multicast failed:", err)
 				}
 			}
@@ -563,4 +562,11 @@ func (m *Multicast) listen() {
 			}
 		}
 	}
+}
+
+// beaconURL pins a dial to the key carried inside a private beacon.
+// yggtail: the zone stays in the host as in upstream multicast URIs.
+func beaconURL(from *net.UDPAddr, port uint16, key ed25519.PublicKey) *url.URL {
+	host := net.JoinHostPort(from.IP.String()+"%"+from.Zone, fmt.Sprint(port))
+	return &url.URL{Scheme: "tls", Host: host, RawQuery: "key=" + hex.EncodeToString(key)}
 }

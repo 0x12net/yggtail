@@ -3,6 +3,7 @@ package beacon
 
 import (
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -19,11 +20,18 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-const label = "yggtail-beacon-v1"
+const (
+	label   = "yggtail-beacon-v1"
+	version = 2
+	// plainSize is version(2) || port(2) || sender key(32).
+	plainSize = 4 + ed25519.PublicKeySize
+)
 
 type Service struct {
 	id        [3]byte
 	ad        []byte
+	self      ed25519.PublicKey
+	member    func(ed25519.PublicKey) bool
 	boxes     atomic.Pointer[[]cipher.AEAD]
 	multicast *multicast.Multicast
 }
@@ -36,12 +44,14 @@ func matches(patterns []string, name string) bool {
 	}
 	return false
 }
-func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, roots []string) (*Service, error) {
+
+// Start advertises this node to members; a beacon is dialed only if member accepts its sender key.
+func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, roots []string, member func(ed25519.PublicKey) bool) (*Service, error) {
 	if !manifest.ValidID(id) {
 		return nil, errors.New("invalid network id")
 	}
 	raw, _ := manifest.RawID(id)
-	s := &Service{id: raw, ad: append([]byte(label), raw[:]...)}
+	s := &Service{id: raw, ad: append([]byte(label), raw[:]...), self: c.PublicKey(), member: member}
 	if err := s.Update(roots); err != nil {
 		return nil, err
 	}
@@ -83,9 +93,10 @@ func (s *Service) encode(port uint16) [][]byte {
 	if port == 0 {
 		return nil
 	}
-	var plain [4]byte
-	binary.BigEndian.PutUint16(plain[:], 1)
+	var plain [plainSize]byte
+	binary.BigEndian.PutUint16(plain[:], version)
 	binary.BigEndian.PutUint16(plain[2:], port)
+	copy(plain[4:], s.self)
 	var result [][]byte
 	for _, box := range *s.boxes.Load() {
 		nonce := make([]byte, chacha20poly1305.NonceSizeX)
@@ -96,18 +107,20 @@ func (s *Service) encode(port uint16) [][]byte {
 	}
 	return result
 }
-func (s *Service) decode(pkt []byte) (uint16, bool) {
+
+// decode opens a v2 beacon and decides to dial only a member key other than ours.
+func (s *Service) decode(pkt []byte) (uint16, ed25519.PublicKey, bool) {
 	const n = chacha20poly1305.NonceSizeX
-	if len(pkt) != n+4+chacha20poly1305.Overhead {
-		return 0, false
+	if len(pkt) != n+plainSize+chacha20poly1305.Overhead {
+		return 0, nil, false
 	}
 	for _, box := range *s.boxes.Load() {
 		plain, err := box.Open(nil, pkt[:n], pkt[n:], s.ad)
 		if err != nil {
 			continue
 		}
-		port := binary.BigEndian.Uint16(plain[2:])
-		return port, binary.BigEndian.Uint16(plain) == 1 && port != 0
+		port, key := binary.BigEndian.Uint16(plain[2:]), ed25519.PublicKey(plain[4:])
+		return port, key, binary.BigEndian.Uint16(plain) == version && port != 0 && !key.Equal(s.self) && s.member(key)
 	}
-	return 0, false
+	return 0, nil, false
 }

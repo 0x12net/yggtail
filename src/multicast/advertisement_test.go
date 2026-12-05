@@ -1,9 +1,12 @@
 package multicast
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
+	"net"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +55,16 @@ func TestMulticastAdvertisementRejectsTruncatedHash(t *testing.T) {
 	var adv multicastAdvertisement
 	if err := adv.UnmarshalBinary(b); err == nil {
 		t.Fatal("expected truncated beacon to be rejected")
+	}
+}
+
+func TestBeaconURLPinsKey(t *testing.T) {
+	key := ed25519.PublicKey(bytes.Repeat([]byte{0xab}, ed25519.PublicKeySize))
+	u := beaconURL(&net.UDPAddr{IP: net.ParseIP("fe80::1"), Zone: "lan"}, 23235, key)
+	if got := u.String(); got != "tls://[fe80::1%25lan]:23235?key="+strings.Repeat("ab", 32) {
+		t.Fatal(got)
+	}
+	if u.Hostname() != "fe80::1%lan" || u.Port() != "23235" || u.Query().Get("key") != strings.Repeat("ab", 32) {
+		t.Fatal(u.Hostname(), u.Port(), u.RawQuery)
 	}
 }

@@ -1,6 +1,9 @@
 package multicast
 
-import "regexp"
+import (
+	"crypto/ed25519"
+	"regexp"
+)
 
 func (m *Multicast) _applyOption(opt SetupOption) {
 	switch v := opt.(type) {
@@ -37,7 +40,8 @@ func (a GroupAddress) isSetupOption()       {}
 // yggtail: the default advertisement still applies when this option is absent.
 type BeaconCodec struct {
 	Encode func(uint16) [][]byte
-	Decode func([]byte) (uint16, bool)
+	// Decode returns the advertised port, the sender key and whether to dial it.
+	Decode func([]byte) (uint16, ed25519.PublicKey, bool)
 }
 
 func (BeaconCodec) isSetupOption() {}

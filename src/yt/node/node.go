@@ -270,7 +270,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	go func() { defer close(managerDone); n.manager.Run(managerCtx) }()
 	defer func() { cancelManager(); <-managerDone }()
 	if cfg.Multicast.Enabled {
-		n.beacons, err = beacon.Start(n.core, logger, cfg.Multicast, id, st.RootKeys)
+		n.beacons, err = beacon.Start(n.core, logger, cfg.Multicast, id, st.RootKeys, n.beaconPeer)
 		if err != nil {
 			return err
 		}
@@ -337,6 +337,13 @@ func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
 		_, v.active = v.members[n.self]
 	}
 	n.view.Store(v)
+}
+
+// beaconPeer accepts a beacon sender listed in the manifest, or any sender without a manifest.
+func (n *runtimeNode) beaconPeer(k ed25519.PublicKey) bool {
+	v := n.view.Load()
+	_, ok := v.members[hex.EncodeToString(k)]
+	return ok || v.hash == ""
 }
 func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 	v := n.view.Load()

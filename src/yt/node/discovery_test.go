@@ -58,3 +58,18 @@ func TestDigestRepairsMissingRecords(t *testing.T) {
 		t.Fatal("duplicate record caused another update")
 	}
 }
+
+func TestBeaconPeerRequiresMember(t *testing.T) {
+	a, _ := keys.Generate()
+	b, _ := keys.Generate()
+	n := &runtimeNode{id: "a1b2c3", self: keys.PublicHex(a), raw: [3]byte{0xa1, 0xb2, 0xc3}}
+	stranger := b.Public().(ed25519.PublicKey)
+	n.setView(nil, nil)
+	if !n.beaconPeer(stranger) {
+		t.Fatal("without a manifest any key is dialed")
+	}
+	n.setView(&manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Key: keys.PublicHex(a)}}}, []byte("m"))
+	if n.beaconPeer(stranger) || !n.beaconPeer(a.Public().(ed25519.PublicKey)) {
+		t.Fatal("membership ignored")
+	}
+}
