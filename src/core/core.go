@@ -50,6 +50,9 @@ type Core struct {
 	sharedQUIC bool                      // yggtail: reuse listener sockets for outgoing QUIC.
 	keyFilter  atomic.Pointer[KeyFilter] // yggtail: updatable membership policy.
 	pathNotify func(ed25519.PublicKey)
+	// yggtail: link authentication and inbound limits, immutable after startup.
+	authHandshake    bool
+	maxInboundPerKey int
 }
 
 func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, error) {

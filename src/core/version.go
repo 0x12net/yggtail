@@ -21,6 +21,7 @@ type version_metadata struct {
 	minorVer  uint16
 	publicKey ed25519.PublicKey
 	priority  uint8
+	nonce     []byte // yggtail: link proof challenge, sent only with AuthenticatedHandshake.
 }
 
 const (
@@ -36,6 +37,9 @@ const (
 	metaPublicKey                  // [32]byte
 	metaPriority                   // uint8
 )
+
+// yggtail: kept far from the upstream sequence so future upstream fields cannot collide.
+const metaNonce uint16 = 0x7974 // [32]byte
 
 type handshakeError string
 
@@ -76,6 +80,12 @@ func (m *version_metadata) encode(privateKey ed25519.PrivateKey, password []byte
 	bs = binary.BigEndian.AppendUint16(bs, metaPriority)
 	bs = binary.BigEndian.AppendUint16(bs, 1)
 	bs = append(bs, m.priority)
+
+	if len(m.nonce) > 0 { // yggtail: authenticated handshake challenge.
+		bs = binary.BigEndian.AppendUint16(bs, metaNonce)
+		bs = binary.BigEndian.AppendUint16(bs, uint16(len(m.nonce)))
+		bs = append(bs, m.nonce...)
+	}
 
 	hasher, err := blake2b.New512(password)
 	if err != nil {
@@ -147,6 +157,12 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 				return ErrHandshakeInvalidLength
 			}
 			m.priority = field[0]
+
+		case metaNonce: // yggtail: authenticated handshake challenge.
+			if len(field) != linkNonceSize {
+				return ErrHandshakeInvalidLength
+			}
+			m.nonce = append(m.nonce[:0], field...)
 		}
 		bs = bs[oplen:]
 	}
@@ -170,11 +186,12 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 }
 
 // Checks that the "meta" bytes and the version numbers are the expected values.
-func (m *version_metadata) check() bool {
+// yggtail: the expected versions come from base, which depends on AuthenticatedHandshake.
+func (m *version_metadata) check(base version_metadata) bool {
 	switch {
-	case m.majorVer != ProtocolVersionMajor:
+	case m.majorVer != base.majorVer:
 		return false
-	case m.minorVer != ProtocolVersionMinor:
+	case m.minorVer != base.minorVer:
 		return false
 	case len(m.publicKey) != ed25519.PublicKeySize:
 		return false

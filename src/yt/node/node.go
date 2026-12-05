@@ -36,6 +36,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// maxInboundPerKey bounds the inbound links one member can hold open to a node.
+const maxInboundPerKey = 4
+
 type membership struct {
 	active    bool
 	members   map[string]manifest.Node
@@ -157,7 +160,8 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	// deadline to at least three probe timeouts on high-latency paths.
 	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true),
 		core.QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second},
-		core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true))
+		core.KeyFilter(n.allowKey), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
+		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey))
 	if err != nil {
 		if n.firewall != nil {
 			_ = n.firewall.Remove()

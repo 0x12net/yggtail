@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -589,9 +590,16 @@ func (l *links) dialerFor(u *url.URL) (linkProtocol, error) {
 }
 
 func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, success func(), local bool) error {
-	meta := version_getBaseMetadata()
+	base := l.core.baseMetadata() // yggtail: the authenticated handshake has its own version.
+	meta := base
 	meta.publicKey = l.core.public
 	meta.priority = options.priority
+	if l.core.authHandshake { // yggtail: fresh challenge for the link proof.
+		meta.nonce = make([]byte, linkNonceSize)
+		if _, err := rand.Read(meta.nonce); err != nil {
+			return fmt.Errorf("failed to generate handshake nonce: %w", err)
+		}
+	}
 	metaBytes, err := meta.encode(l.core.secret, options.password)
 	if err != nil {
 		return fmt.Errorf("failed to generate handshake: %w", err)
@@ -606,17 +614,23 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	case n != len(metaBytes):
 		return fmt.Errorf("incomplete handshake send")
 	}
+	ours := meta
 	meta = version_metadata{}
-	base := version_getBaseMetadata()
 	if err := meta.decode(conn, options.password); err != nil {
 		_ = conn.Close()
 		return err
 	}
-	if !meta.check() {
+	if !meta.check(base) {
 		return fmt.Errorf("remote node incompatible version (local %s, remote %s)",
 			fmt.Sprintf("%d.%d", base.majorVer, base.minorVer),
 			fmt.Sprintf("%d.%d", meta.majorVer, meta.minorVer),
 		)
+	}
+	// yggtail: every check below uses the key only after the peer proved possession of it.
+	if l.core.authHandshake {
+		if err := l.authenticate(conn, linkType == linkTypeIncoming, &ours, &meta); err != nil {
+			return err
+		}
 	}
 	if err = conn.SetDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("failed to clear handshake deadline: %w", err)
@@ -636,7 +650,14 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	}
 	// yggtail: publish the authenticated identity before testing membership so
 	// revocation either rejects this handshake or can find the connection.
-	phony.Block(l, func() { conn.remoteKey = meta.publicKey })
+	var excess bool
+	phony.Block(l, func() {
+		conn.remoteKey = meta.publicKey
+		excess = linkType == linkTypeIncoming && l._inboundOverLimit(meta.publicKey)
+	})
+	if excess {
+		return ErrLinkTooManyInbound
+	}
 	if f := l.core.keyFilter.Load(); f != nil && !(*f)(meta.publicKey, linkType == linkTypeIncoming) {
 		return errors.New("key not allowed")
 	}

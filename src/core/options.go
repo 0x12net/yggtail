@@ -17,6 +17,13 @@ func (c *Core) _applyOption(opt SetupOption) (err error) {
 		c.config.quicLiveness = v
 	case SharedQUIC: // yggtail: this option applies before listeners are created.
 		c.sharedQUIC = bool(v)
+	case AuthenticatedHandshake: // yggtail: links prove key possession.
+		c.authHandshake = bool(v)
+	case MaxInboundPerKey: // yggtail: bound inbound links per authenticated key.
+		if v < 0 {
+			return fmt.Errorf("MaxInboundPerKey must not be negative")
+		}
+		c.maxInboundPerKey = int(v)
 	case Peer:
 		u, err := url.Parse(v.URI)
 		if err != nil {
@@ -92,6 +99,18 @@ func (c *Core) SetKeyFilter(f KeyFilter) {
 type SharedQUIC bool
 
 func (SharedQUIC) isSetupOption() {}
+
+// AuthenticatedHandshake makes each link prove possession of its key over fresh
+// nonces, bound to the TLS channel (yggtail; incompatible with peers without it).
+type AuthenticatedHandshake bool
+
+func (AuthenticatedHandshake) isSetupOption() {}
+
+// MaxInboundPerKey closes inbound links beyond this many per peer key after the
+// handshake; zero means no limit. yggtail: bound per-member resource use.
+type MaxInboundPerKey int
+
+func (MaxInboundPerKey) isSetupOption() {}
 
 // QUICLiveness controls how an established transport detects an unreachable peer.
 type QUICLiveness struct {
