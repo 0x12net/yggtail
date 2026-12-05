@@ -76,9 +76,9 @@ for n in srv cli; do
 done
 printf '%s\n' 'test fixture passphrase' > "$work/pass"
 admin invite --name srv --passphrase-file "$work/pass" --out "$work/srv/node.invite" >/dev/null 2>&1
-in_ns srv yggtail join "$work/srv/node.invite" --key "$work/srv/node.key" --passphrase-file "$work/pass" --no-start >/dev/null
+in_ns srv yggtail join "$work/srv/node.invite" --key "$work/srv/node.key" --passphrase-file "$work/pass" >/dev/null
 admin invite --name cli --bootstrap tls://vpn.test:443 --passphrase-file "$work/pass" --out "$work/cli/node.invite" >/dev/null 2>&1
-in_ns cli yggtail join "$work/cli/node.invite" --key "$work/cli/node.key" --passphrase-file "$work/pass" --no-start >/dev/null
+in_ns cli yggtail join "$work/cli/node.invite" --key "$work/cli/node.key" --passphrase-file "$work/pass" >/dev/null
 
 # Both nodes listen on loopback only: the proxy is the sole path between them.
 base='"firewall":"none","log_level":"debug","multicast":{"enabled":false},"nat":{"upnp":false,"hole_punching":false},"dns":{"enabled":false}'

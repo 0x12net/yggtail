@@ -73,11 +73,11 @@ done
 first=$(serial)
 cp "$work/admin/network.signed" "$work/pub1/first.signed"
 invite_for admin pub1 "$work/pub1/pub1.invite"
-node pub1 join "$work/pub1/pub1.invite" --key "$work/pub1/node.key" --passphrase-file "$pass" --no-start
+node pub1 join "$work/pub1/pub1.invite" --key "$work/pub1/node.key" --passphrase-file "$pass"
 start pub1
 for n in a1 a2 b1; do
     invite_for admin "$n" "$work/$n/$n.invite" --bootstrap tls://203.0.113.10:23235
-    node "$n" join "$work/$n/$n.invite" --key "$work/$n/node.key" --passphrase-file "$pass" --no-start
+    node "$n" join "$work/$n/$n.invite" --key "$work/$n/node.key" --passphrase-file "$pass"
     start "$n"
 done
 await_state active "$first" "${nodes[@]}"
@@ -112,10 +112,10 @@ for n in "${nodes[@]}"; do
     admin2 add-node --name "$n" --key "$key2"
 done
 invite_for admin2 pub1 "$work/pub1/second.invite"
-node pub1 join "$work/pub1/second.invite" --key "$work/pub1/node2.key" --passphrase-file "$pass" --no-start
+node pub1 join "$work/pub1/second.invite" --key "$work/pub1/node2.key" --passphrase-file "$pass"
 for n in a1 a2 b1; do
     invite_for admin2 "$n" "$work/$n/second.invite" --bootstrap tls://203.0.113.10:$((0x5af6))
-    node "$n" join "$work/$n/second.invite" --key "$work/$n/node2.key" --passphrase-file "$pass" --no-start
+    node "$n" join "$work/$n/second.invite" --key "$work/$n/node2.key" --passphrase-file "$pass"
 done
 for n in "${nodes[@]}"; do
     printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false}}' > "$work/$n/etc/yggtail/$second/config.hjson"
@@ -173,7 +173,7 @@ rogue() { "$bin" net "$@" --dir "$work/rogue"; }
 rogue init --id a1b2c3 --base-domain test.lab >/dev/null
 rogue add-node --name inet --generate-key >/dev/null
 invite_for rogue inet "$work/inet/inet.invite" --bootstrap tls://203.0.113.10:23235 --bootstrap tls://192.168.1.10:23235 --bootstrap tls://192.168.1.11:23235 --bootstrap tls://192.168.2.10:23235
-node inet join "$work/inet/inet.invite" --passphrase-file "$pass" --no-start
+node inet join "$work/inet/inet.invite" --passphrase-file "$pass"
 start inet
 deadline=$((SECONDS + 90))
 for n in "${nodes[@]}"; do

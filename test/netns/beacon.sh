@@ -38,7 +38,7 @@ for n in a b c; do
     ip -n "$prefix-$n" link set lan up
     ip -n "$prefix-$n" addr add "fe80::$n/64" dev lan nodad
     "$bin" net invite --dir "$work/admin" --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null 2>&1
-    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start >/dev/null
+    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" >/dev/null
 done
 for n in a b; do
     printf '%s\n' '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":true,"include":["lan"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"

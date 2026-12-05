@@ -37,7 +37,7 @@ func negative(err error) error   { return cliError{1, err} }
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
 	roots, hints                                          []string
-	json, wait, forget, nostart, generate                 bool
+	json, wait, forget, generate                          bool
 	args                                                  []string
 }
 
@@ -81,7 +81,6 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		}
 	case "join":
 		f.StringVar(&o.key, "key", "", "existing private key file")
-		f.BoolVar(&o.nostart, "no-start", false, "skip service startup")
 	case "trust reset":
 		f.StringVar(&o.file, "manifest", "", "local signed manifest")
 		f.Func("root", "full trusted root public key", func(s string) error { o.roots = append(o.roots, s); return nil })

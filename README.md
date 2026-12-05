@@ -20,6 +20,16 @@ A node whose private key must never leave it runs `yggtail keygen --out node.key
 
 `net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson` in the admin working directory, for example `{bootstrap:["quic://gateway.example.net:23235"]}`. `net remove-node` also deletes `keys/<name>.key`. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
 
+## Running the service
+
+yggtail never enables, starts, stops or removes services. `join` only prints the start commands for the init system it detects; run them yourself. For a network with the id `a1b2c3`:
+
+- **systemd** (deb package): start and enable with `systemctl enable --now yggtail@a1b2c3`, restart with `systemctl restart yggtail@a1b2c3`, stop and disable with `systemctl disable --now yggtail@a1b2c3`.
+- **OpenRC** (tarball): create the service link with `ln -s /etc/init.d/yggtail /etc/init.d/yggtail.a1b2c3`, then `rc-update add yggtail.a1b2c3 default` and `rc-service yggtail.a1b2c3 start`. Stop with `rc-service yggtail.a1b2c3 stop`; to remove, also run `rc-update del yggtail.a1b2c3` and `rm /etc/init.d/yggtail.a1b2c3`.
+- **BusyBox init** (tarball): `/etc/init.d/S42yggtail start`, `restart` and `stop` act on every joined network. Without the script, run `yggtail run --id a1b2c3` under your own supervisor.
+
+To leave a network or remove an instance, stop and disable its service as above, then delete `/var/lib/yggtail/a1b2c3/` and `/etc/yggtail/a1b2c3/`. Ask the admin to run `yggtail net remove-node`; until then the stopped node is only offline.
+
 ## Rotating a root key
 
 1. On the admin machine, run `yggtail keygen --out next-root.key`. Record its public key and fingerprint.

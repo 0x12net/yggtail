@@ -68,7 +68,7 @@ for n in "${nodes[@]}"; do
 done
 for n in "${nodes[@]}"; do
     admin invite --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null 2>&1
-    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start
+    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass"
     # Advertise public nodes explicitly: br0 is a test bridge and normal
     # interface discovery may exclude it.
     advertise='[]'; hints=(--bootstrap quic://203.0.113.10:23235 --bootstrap quic://203.0.113.11:23235)

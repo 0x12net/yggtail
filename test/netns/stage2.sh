@@ -118,7 +118,7 @@ EOF
     hints=()
     [[ $n == pub1 ]] || hints=(--bootstrap tls://203.0.113.10:23235)
     admin invite --name "${names[$n]}" "${hints[@]}" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null
-    ctl "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start
+    ctl "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass"
     if [[ $n == b1 ]]; then config "$n" resolv.conf; else config "$n" off; fi
     printf '%s' "$original" > "$work/$n/etc/resolv.conf"
     start "$n"

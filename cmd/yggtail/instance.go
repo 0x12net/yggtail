@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -137,13 +136,9 @@ func (c cli) join(o options) error {
 		return err
 	}
 	pub, fp := keys.PublicHex(key), keys.Fingerprint(key.Public().(ed25519.PublicKey))
-	if err = c.print(o, "Joined network "+i.ID+" as "+i.Name, map[string]string{"id": i.ID, "name": i.Name, "key": pub, "fp": fp}); err != nil {
-		return err
-	}
-	if !o.nostart {
-		return c.startService(i.ID)
-	}
-	return nil
+	start := c.startCommands(i.ID)
+	text := "Joined network " + i.ID + " as " + i.Name + ". Start the node with:\n  " + strings.Join(start, "\n  ")
+	return c.print(o, text, map[string]any{"id": i.ID, "name": i.Name, "key": pub, "fp": fp, "start": start})
 }
 
 // readLimited reads at most limit bytes of a file.
@@ -177,39 +172,19 @@ func (c cli) joinConfig(id string) error {
 	return err
 }
 
-func (c cli) startService(id string) error {
-	run := func(args ...string) error {
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Stdout = c.stderr
-		cmd.Stderr = c.stderr
-		return cmd.Run()
-	}
+// startCommands returns the commands that start the instance under the
+// detected init system. yggtail never runs them itself.
+func (c cli) startCommands(id string) []string {
+	service := "yggtail." + id
 	switch {
 	case exists(filepath.Join(c.run, "systemd/system")):
-		return run("systemctl", "enable", "--now", "yggtail@"+id)
+		return []string{"systemctl enable --now yggtail@" + id}
 	case exists(filepath.Join(c.run, "openrc")):
-		service := "yggtail." + id
-		target, link := filepath.Join(c.init, "yggtail"), filepath.Join(c.init, service)
-		if err := os.Symlink(target, link); err != nil {
-			if !errors.Is(err, os.ErrExist) {
-				return err
-			}
-			dest, err := filepath.EvalSymlinks(link)
-			if err != nil || dest != target {
-				return errors.New("OpenRC service path already exists with a different target")
-			}
-		}
-		if err := run("rc-update", "add", service, "default"); err != nil {
-			return err
-		}
-		return run("rc-service", service, "start")
+		return []string{"ln -s " + filepath.Join(c.init, "yggtail") + " " + filepath.Join(c.init, service), "rc-update add " + service + " default", "rc-service " + service + " start"}
+	case exists(filepath.Join(c.init, "S42yggtail")):
+		return []string{filepath.Join(c.init, "S42yggtail") + " start"}
 	default:
-		command := "yggtail run --id " + id
-		if exists(filepath.Join(c.init, "S42yggtail")) {
-			command = filepath.Join(c.init, "S42yggtail") + " start"
-		}
-		fmt.Fprintln(c.stderr, "Start the node with", command)
-		return nil
+		return []string{"yggtail run --id " + id}
 	}
 }
 

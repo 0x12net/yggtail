@@ -108,6 +108,8 @@ for n in "$a" "$b"; do
         '{"firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
     guest "$n" yggtail join /tmp/node.invite --key /tmp/join.key --passphrase-file /tmp/pass
     guest "$n" rm /tmp/join.key /tmp/node.invite /tmp/pass
+    # join prints the start command; yggtail never manages services.
+    guest "$n" systemctl enable --now "$unit"
     guest "$n" systemctl is-enabled --quiet "$unit"
     active "$n"
 done
