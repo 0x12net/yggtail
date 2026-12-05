@@ -144,6 +144,14 @@ func (c cli) online(cmd string, o options) error {
 		} else {
 			status["missed_rotation"] = "none"
 		}
+		if list, ok := status["endpoints"].([]any); ok {
+			text := "(none)"
+			for _, item := range list {
+				e, _ := item.(map[string]any)
+				text = strings.TrimPrefix(text, "(none)") + fmt.Sprintf("\n  %v  source=%v  scope=%v", e["uri"], e["source"], e["scope"])
+			}
+			status["endpoints"] = text
+		}
 	}
 	return display(c.stdout, data, "")
 }

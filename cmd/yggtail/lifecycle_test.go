@@ -239,6 +239,35 @@ func TestAdminClient(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestStatusEndpoints(t *testing.T) {
+	f := testCLI(t)
+	path := filepath.Join(t.TempDir(), "s")
+	if err := os.MkdirAll(filepath.Dir(f.configFile("a1b2c3")), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.configFile("a1b2c3"), []byte(`{admin:"unix://`+path+`"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var req admin.AdminSocketRequest
+		_ = json.NewDecoder(c).Decode(&req)
+		_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"state":"active","endpoints":[{"uri":"quic://203.0.113.5:23235?key=ab","source":"observed","scope":"public"}]}`)})
+	}()
+	out := f.call(t, 0, "status", "--id", "a1b2c3")
+	if !strings.Contains(out, "\n  quic://203.0.113.5:23235?key=ab  source=observed  scope=public") {
+		t.Fatalf("unexpected status output:\n%s", out)
+	}
+}
 func TestNetInitRandomID(t *testing.T) {
 	f := testCLI(t)
 	ids := map[string]bool{}

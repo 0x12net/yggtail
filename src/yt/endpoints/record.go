@@ -183,13 +183,36 @@ func LocalIPs(tun string) ([]netip.Addr, error) {
 	return append(public, private...), nil
 }
 
-func Collect(advertise, listeners, mappings, observed []string, local []netip.Addr, defaultPort int) []string {
-	result := []string{}
+// Endpoint is an own address with the composition step that produced it (section 6.5.1).
+type Endpoint struct {
+	URI    string `json:"uri"`
+	Source string `json:"source"`
+	Scope  string `json:"scope"`
+}
+
+// Scope is public for a global unicast IP or a DNS name and lan otherwise.
+func Scope(raw string) string {
+	if Public(raw) {
+		return "public"
+	}
+	return "lan"
+}
+func URIs(list []Endpoint) []string {
+	uris := make([]string, len(list))
+	for i, e := range list {
+		uris[i] = e.URI
+	}
+	return uris
+}
+
+func Collect(advertise, listeners, mappings, observed []string, local []netip.Addr, defaultPort int) []Endpoint {
+	result := []Endpoint{}
 	seen := map[string]bool{}
 	ports := map[string]string{}
+	source := "advertise"
 	add := func(s string) {
 		if len(result) < 16 && !seen[s] && Valid(s) {
-			result = append(result, s)
+			result = append(result, Endpoint{s, source, Scope(s)})
 			seen[s] = true
 		}
 	}
@@ -220,10 +243,13 @@ func Collect(advertise, listeners, mappings, observed []string, local []netip.Ad
 			add(scheme + "://" + net.JoinHostPort(host, p))
 		}
 	}
-	for _, group := range [][]string{mappings, observed} {
-		for _, s := range group {
-			add(s)
-		}
+	source = "upnp"
+	for _, s := range mappings {
+		add(s)
+	}
+	source = "observed"
+	for _, s := range observed {
+		add(s)
 	}
 	var global, priv []string
 	for _, s := range listeners {
@@ -251,10 +277,9 @@ func Collect(advertise, listeners, mappings, observed []string, local []netip.Ad
 			}
 		}
 	}
-	for _, group := range [][]string{global, priv} {
-		for _, s := range group {
-			add(s)
-		}
+	source = "local"
+	for _, s := range append(global, priv...) {
+		add(s)
 	}
 	return result
 }

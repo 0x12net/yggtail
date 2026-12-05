@@ -17,6 +17,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
@@ -157,7 +158,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 		}
 		subnet := n.core.Subnet()
-		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "dns": n.dnsStatus(), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "dns": n.dnsStatus(), "endpoints": append([]endpoints.Endpoint{}, n.shown...), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
 	case "getLinks":
 		return n.links(n.core.GetPeers()), nil
 	case "getNodes":

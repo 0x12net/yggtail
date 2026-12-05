@@ -4,9 +4,11 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
@@ -21,6 +23,7 @@ type discovery struct {
 	forward           map[string]string
 	flush             *time.Timer
 	nextScan          time.Time
+	shown             []endpoints.Endpoint
 }
 
 func (n *runtimeNode) initRecords(key ed25519.PrivateKey) {
@@ -62,22 +65,50 @@ func (n *runtimeNode) refreshRecords(now time.Time) {
 	n.updateManager()
 	n.summarize(local)
 	punch := n.cfg.NAT.HolePunching && len(n.core.QUICTransports()) > 0
-	uris := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), n.confirmedMapped, n.observedURIs, local, manifest.DefaultPort(n.id))
+	list := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), n.confirmedMapped, n.observedURIs, local, manifest.DefaultPort(n.id))
+	uris := endpoints.URIs(list)
 	prev, ok := n.records[n.self]
-	if ok && slices.Equal(uris, prev.Endpoints) && prev.NAT == n.natType && prev.Punch == punch {
+	if !ok || !slices.Equal(uris, prev.Endpoints) || prev.NAT != n.natType || prev.Punch != punch {
+		if next := n.lastIssued.Add(10 * time.Second); now.Before(next) {
+			n.nextScan = next
+			return
+		}
+		r, raw, err := endpoints.Issue(n.dir, n.id, n.key, uris, n.natType, punch)
+		if err != nil {
+			n.log.Errorln("Issuing endpoint record:", err)
+			return
+		}
+		n.lastIssued = now
+		n.saveRecord(r, raw, "")
+		prev = r
+	}
+	n.showEndpoints(list, prev.Seq)
+}
+
+// showEndpoints logs a changed own endpoint set as bootstrap URIs pinned to the own key (section 6.5.1).
+func (n *runtimeNode) showEndpoints(list []endpoints.Endpoint, seq uint64) {
+	pinned := make([]endpoints.Endpoint, len(list))
+	for i, e := range list {
+		e.URI += "?key=" + n.self
+		pinned[i] = e
+	}
+	if n.shown != nil && slices.Equal(pinned, n.shown) {
 		return
 	}
-	if next := n.lastIssued.Add(10 * time.Second); now.Before(next) {
-		n.nextScan = next
+	n.shown = pinned
+	if len(pinned) == 0 {
+		n.log.Warnln("no endpoints yet; other nodes cannot dial this node")
 		return
 	}
-	r, raw, err := endpoints.Issue(n.dir, n.id, n.key, uris, n.natType, punch)
-	if err != nil {
-		n.log.Errorln("Issuing endpoint record:", err)
-		return
+	var b strings.Builder
+	fmt.Fprintf(&b, "endpoints changed (seq %d), bootstrap URIs:", seq)
+	for _, e := range pinned {
+		fmt.Fprintf(&b, "\n  %s  source=%s  scope=%s", e.URI, e.Source, e.Scope)
+		if e.Source == "observed" {
+			fmt.Fprintf(&b, "  nat=%s", n.natType)
+		}
 	}
-	n.lastIssued = now
-	n.saveRecord(r, raw, "")
+	n.log.Infoln(b.String())
 }
 func (n *runtimeNode) saveRecord(r endpoints.Record, raw []byte, from string) {
 	n.records[r.Key] = r
