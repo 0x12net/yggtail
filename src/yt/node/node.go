@@ -92,6 +92,8 @@ type runtimeNode struct {
 	manager            *linkmgr.Manager
 	missedSerial       uint64
 	fatal              chan error
+	pushes             pushLimiter
+	pushed             sync.Map // hex key -> serial last pushed to it
 }
 
 func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger) error {
@@ -164,7 +166,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true),
 		core.QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second},
 		core.KeyFilter(n.allowKey), core.ExtFilter(n.allowExt), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
-		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey))
+		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey), core.ManifestPush(true))
 	if err != nil {
 		if n.firewall != nil {
 			_ = n.firewall.Remove()
@@ -179,6 +181,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		}
 		n.mu.Unlock()
 		n.core.SetExtHandler(nil)
+		n.core.SetManifestPushHandler(nil)
 		if n.beacons != nil {
 			_ = n.beacons.Close()
 		}
@@ -197,6 +200,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		}
 	}()
 	n.sendRecordMessage = n.core.SendExt
+	n.core.SetManifestPushHandler(n.receivePush)
 	n.rwc = ipv6rwc.NewReadWriteCloser(n.core)
 	traffic := &linkmgr.Traffic{}
 	n.rwc.SetKeyResolver(func(a address.Address) (ed25519.PublicKey, bool) {
@@ -261,6 +265,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	idle, _ := time.ParseDuration(cfg.Links.DirectIdleTimeout)
 	n.manager = linkmgr.New(n.core, n.self, cfg.Links.Persistent, idle, n.cache.Dial)
 	n.manager.UseTraffic(traffic)
+	n.manager.UsePush(n.pushDue, n.push)
 	managerCtx, cancelManager := context.WithCancel(ctx)
 	managerDone := make(chan struct{})
 	n.mu.Lock()

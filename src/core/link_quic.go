@@ -100,6 +100,9 @@ func (l *linkQUIC) dial(ctx context.Context, url *url.URL, info linkInfo, option
 		if sni := options.tlsSNI; sni != "" {
 			tlsconfig.ServerName = sni
 		}
+		if options.pushKey != nil { // yggtail: the server must prove the key before anything is sent.
+			setPushClient(tlsconfig, options.pushKey)
+		}
 		hostport := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
 		// yggtail: send from the same mapped port that accepts incoming connections.
 		var qc *quic.Conn
@@ -168,8 +171,12 @@ func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, local net.A
 		_ = qc.CloseWithError(1, fmt.Sprintf("stream error: %s", err))
 		return
 	}
+	stream := newLinkQUICStream(qc, qs, local)
+	if l.core.divertManifestPush(stream) { // yggtail: a manifest push never becomes a link.
+		return
+	}
 	select {
-	case ch <- newLinkQUICStream(qc, qs, local):
+	case ch <- stream:
 	case <-ctx.Done():
 		_ = qc.CloseWithError(1, "stream not created")
 	}

@@ -40,6 +40,9 @@ func (l *linkTLS) dial(ctx context.Context, url *url.URL, info linkInfo, options
 		if sni := options.tlsSNI; sni != "" {
 			tlsconfig.ServerName = sni
 		}
+		if options.pushKey != nil { // yggtail: the server must prove the key before anything is sent.
+			setPushClient(tlsconfig, options.pushKey)
+		}
 		addr := &net.TCPAddr{
 			IP:   ip,
 			Port: port,

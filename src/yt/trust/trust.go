@@ -35,8 +35,13 @@ type Missed struct {
 type rejection struct {
 	hash          string
 	at            time.Time
-	unknownSerial uint64
+	unknown       bool   // signed only by untrusted keys: retried after a rotation
+	unknownSerial uint64 // its serial, when the payload was parsed
 }
+
+// ErrNotNewer rejects a manifest whose serial is not above the accepted one.
+var ErrNotNewer = errors.New("serial must increase")
+
 type Store struct {
 	mu       sync.Mutex
 	dir      string
@@ -199,28 +204,54 @@ func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
 
 // Accept verifies and stores raw. from is the hex key of the member that
 // relayed it, or empty for a local publication.
-func (s *Store) Accept(raw []byte, from string) error {
+func (s *Store) Accept(raw []byte, from string) error { return s.accept(raw, from, false) }
+
+// AcceptPushed verifies and stores raw received over the push protocol
+// (section 6.7). The sender is not a member, so the signature is checked
+// before the payload is parsed, a rejection never records a missed rotation,
+// and an envelope that is merely not newer stays out of the rejected cache.
+func (s *Store) AcceptPushed(raw []byte) error { return s.accept(raw, "", true) }
+
+func (s *Store) accept(raw []byte, from string, pushed bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
 	hash := Hash(raw)
-	for _, r := range s.rejected {
+	for i, r := range s.rejected {
 		if r.hash == hash {
+			if r.unknown && r.unknownSerial == 0 && from != "" {
+				// Only pushed so far: a member's relay may record a missed rotation.
+				s.rejected = slices.Delete(s.rejected, i, i+1)
+				break
+			}
 			if r.unknownSerial > 0 {
 				s.record(raw, r.unknownSerial, from, now)
 			}
 			return errors.New("previously rejected envelope")
 		}
 	}
-	m, _, err := manifest.Decode(raw)
+	var m *manifest.Manifest
+	var err error
+	if pushed {
+		var e *manifest.Envelope
+		if e, err = manifest.ParseEnvelope(raw); err == nil {
+			_, err = e.Signers(manifest.ManifestContext, s.state.RootKeys)
+		}
+	}
+	if err == nil {
+		m, _, err = manifest.Decode(raw)
+	}
 	var unknown uint64
 	if err == nil {
 		switch {
 		case m.Network.ID != s.state.ID:
 			err = errors.New("foreign network id")
 		case m.Network.Serial <= s.serial():
-			err = errors.New("serial must increase")
+			if pushed {
+				return ErrNotNewer
+			}
+			err = ErrNotNewer
 		default:
 			_, _, err = manifest.Verify(raw, s.state.RootKeys)
 			if errors.Is(err, manifest.ErrUnknownSigner) {
@@ -232,7 +263,7 @@ func (s *Store) Accept(raw []byte, from string) error {
 		if len(s.rejected) == 64 {
 			s.rejected = s.rejected[1:]
 		}
-		s.rejected = append(s.rejected, rejection{hash, now, unknown})
+		s.rejected = append(s.rejected, rejection{hash, now, errors.Is(err, manifest.ErrUnknownSigner), unknown})
 		if unknown > 0 {
 			s.record(raw, unknown, from, now)
 		}
@@ -254,7 +285,7 @@ func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
 	rotated := !slices.Equal(s.state.RootKeys, next.RootKeys)
 	s.state = next
 	// Signatures rejected under an old trust set may now verify.
-	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknownSerial > 0 && (rotated || r.unknownSerial <= m.Network.Serial) })
+	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknown && (rotated || r.unknownSerial <= m.Network.Serial) })
 	if err := AtomicWrite(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
 		return err
 	}

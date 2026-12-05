@@ -143,8 +143,13 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 
 // accept stores and applies raw. from is the relaying member key, empty for a local publication.
 func (n *runtimeNode) accept(raw []byte, from string) error {
+	return n.apply(func() error { return n.store.Accept(raw, from) })
+}
+
+// apply runs store, which accepts a manifest into n.store, and applies the result.
+func (n *runtimeNode) apply(store func() error) error {
 	old := n.view.Load()
-	if err := n.store.Accept(raw, from); err != nil {
+	if err := store(); err != nil {
 		if m := n.store.Missed(); m != nil && m.Serial != n.missedSerial {
 			n.missedSerial = m.Serial
 			n.log.Warnf("A newer manifest (serial %d) signed by an unknown key was seen from %s; if a root rotation happened, run yggtail trust reset", m.Serial, m.From)

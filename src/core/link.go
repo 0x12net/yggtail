@@ -77,6 +77,7 @@ type linkOptions struct {
 	tlsSNI            string
 	password          []byte
 	maxBackoff        time.Duration
+	pushKey           []byte // yggtail: dial for a manifest push to this key (yggtail_push.go).
 }
 
 type Listener struct {
@@ -512,6 +513,9 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 			}
 			go func(conn net.Conn) {
 				defer conn.Close()
+				if l.core.divertManifestPush(conn) { // yggtail: a manifest push never becomes a link.
+					return
+				}
 
 				// In order to populate a somewhat sane looking connection
 				// URI in the admin socket, we need to replace the host in

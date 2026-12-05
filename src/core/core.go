@@ -53,6 +53,9 @@ type Core struct {
 	// yggtail: link authentication and inbound limits, immutable after startup.
 	authHandshake    bool
 	maxInboundPerKey int
+	// yggtail: manifest push connections (yggtail_push.go).
+	manifestPush bool
+	pushHandler  atomic.Pointer[func(net.Conn, net.Addr)]
 }
 
 func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, error) {

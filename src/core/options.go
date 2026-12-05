@@ -19,6 +19,8 @@ func (c *Core) _applyOption(opt SetupOption) (err error) {
 		c.sharedQUIC = bool(v)
 	case AuthenticatedHandshake: // yggtail: links prove key possession.
 		c.authHandshake = bool(v)
+	case ManifestPush: // yggtail: offer the manifest push protocol on link listeners.
+		c.manifestPush = bool(v)
 	case MaxInboundPerKey: // yggtail: bound inbound links per authenticated key.
 		if v < 0 {
 			return fmt.Errorf("MaxInboundPerKey must not be negative")

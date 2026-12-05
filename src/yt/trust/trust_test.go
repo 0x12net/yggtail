@@ -103,6 +103,31 @@ func TestMissedRotation(t *testing.T) {
 		t.Fatal("record survived an equal serial", err)
 	}
 }
+
+// A pushed envelope comes from a non-member: an unknown signer is cached but
+// never recorded, a later relay by a member still records it, and a serial
+// that is not newer is reported as such and not cached.
+func TestAcceptPushed(t *testing.T) {
+	s := store(t)
+	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
+	if err := s.AcceptPushed(signed(t, "a1b2c3", 2, []string{a}, key(0))); err != nil {
+		t.Fatal(err)
+	}
+	old := signed(t, "a1b2c3", 2, []string{a}, key(0))
+	for range 2 {
+		if err := s.AcceptPushed(old); !errors.Is(err, ErrNotNewer) || s.Rejected(Hash(old)) {
+			t.Fatal("not newer:", err)
+		}
+	}
+	rotated := signed(t, "a1b2c3", 3, []string{b}, key(1))
+	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) || !s.Rejected(Hash(rotated)) || s.Missed() != nil {
+		t.Fatal("unknown signer:", err, s.Missed())
+	}
+	if err := s.Accept(rotated, keys.PublicHex(key(10))); err == nil || s.Missed() == nil || s.Missed().Serial != 3 {
+		t.Fatal("member relay after a push not recorded:", err, s.Missed())
+	}
+}
+
 func TestCacheBounds(t *testing.T) {
 	s := store(t)
 	now := time.Unix(100, 0)

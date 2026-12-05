@@ -41,6 +41,7 @@ type task struct {
 	candidates []candidate
 	start      time.Time
 	seen       map[string]bool
+	pushed     map[string]bool // destination keys pushed to in this round
 }
 type Manager struct {
 	mu                     sync.Mutex
@@ -66,6 +67,10 @@ type Manager struct {
 	punchAfter             map[string]time.Time
 	punch                  chan string
 	wake                   chan struct{}
+	ctx                    context.Context
+	pushDue                func(key string) bool
+	push                   func(ctx context.Context, u *url.URL, key string)
+	pushing                map[string]bool
 }
 
 func New(c Core, self string, persistent int, idle time.Duration, cache map[string]DialState) *Manager {
@@ -77,6 +82,7 @@ func New(c Core, self string, persistent int, idle time.Duration, cache map[stri
 		latency: map[string]time.Duration{}, rank: map[string]uint64{},
 		counters: map[string][2]uint64{}, active: map[string]time.Time{},
 		punchAfter: map[string]time.Time{}, punch: make(chan string, 8), wake: make(chan struct{}, 1),
+		ctx: context.Background(), pushing: map[string]bool{},
 	}
 	for raw, s := range cache {
 		if s.Fails >= 0 && invite.ValidateURI(raw) == nil {
@@ -200,7 +206,20 @@ func (m *Manager) UseTraffic(traffic *Traffic) { m.mu.Lock(); defer m.mu.Unlock(
 
 func (m *Manager) PunchRequests() <-chan string { return m.punch }
 
+// UsePush delivers the node's manifest before dialing while the node has no
+// links (section 6.7). due reports whether key, from an endpoint record or a
+// pinned hint, should get a push; push runs it. Each round of dials pushes to
+// a key at most once, then dials. Unpinned hints never get a push.
+func (m *Manager) UsePush(due func(key string) bool, push func(ctx context.Context, u *url.URL, key string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pushDue, m.push = due, push
+}
+
 func (m *Manager) Run(ctx context.Context) {
+	m.mu.Lock()
+	m.ctx = ctx
+	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -447,11 +466,11 @@ func (m *Manager) step(now time.Time) {
 			continue
 		}
 		if _, ok := m.tasks[key]; !ok {
-			m.tasks[key] = &task{candidates: m.candidates(uris), start: now, seen: map[string]bool{}}
+			m.tasks[key] = &task{candidates: m.candidates(uris), start: now, seen: map[string]bool{}, pushed: map[string]bool{}}
 		}
 	}
 	for key, t := range m.tasks {
-		m.runTask(key, t, now)
+		m.runTask(key, t, len(up) == 0, now)
 	}
 }
 func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Time) map[string]bool {
@@ -539,7 +558,7 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 	}
 	return desired
 }
-func (m *Manager) runTask(key string, t *task, now time.Time) {
+func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 	waiting := false
 	eligible := false
 	for _, c := range t.candidates {
@@ -553,6 +572,10 @@ func (m *Manager) runTask(key string, t *task, now time.Time) {
 		}
 		uri := linkURI(c.raw)
 		if _, used := m.attempts[uri]; used {
+			waiting = true
+			continue
+		}
+		if lonely && m.pushFirst(t, key, c.raw) {
 			waiting = true
 			continue
 		}
@@ -577,6 +600,37 @@ func (m *Manager) runTask(key string, t *task, now time.Time) {
 	}
 	m.requestPunch(key, now)
 	delete(m.tasks, key)
+}
+
+// pushFirst starts or awaits the push to the destination of raw and reports
+// whether its dial must wait for it. A destination gets at most one push per
+// round of dials, so a failed push is retried only with the dial backoff.
+func (m *Manager) pushFirst(t *task, key, raw string) bool {
+	if key == "" {
+		key = dialURI(raw, "").Query().Get("key")
+	}
+	if b, err := hex.DecodeString(key); err != nil || len(b) != 32 || m.push == nil {
+		return false
+	}
+	if m.pushing[key] {
+		return true
+	}
+	if t.pushed[key] || !m.pushDue(key) {
+		return false
+	}
+	t.pushed[key] = true
+	m.pushing[key] = true
+	go func(ctx context.Context, push func(context.Context, *url.URL, string)) {
+		push(ctx, dialURI(raw, ""), key)
+		m.mu.Lock()
+		delete(m.pushing, key)
+		m.mu.Unlock()
+		select {
+		case m.wake <- struct{}{}:
+		default:
+		}
+	}(m.ctx, m.push)
+	return true
 }
 
 func (m *Manager) requestPunch(key string, now time.Time) {

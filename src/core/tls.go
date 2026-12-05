@@ -17,6 +17,9 @@ func (c *Core) generateTLSConfig(cert *tls.Certificate) (*tls.Config, error) {
 		InsecureSkipVerify:    true,
 		MinVersion:            tls.VersionTLS13,
 	}
+	if c.manifestPush { // yggtail: negotiate the push protocol only with clients that offer it.
+		config.GetConfigForClient = pushServerConfig(config)
+	}
 	return config, nil
 }
 
