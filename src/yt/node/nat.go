@@ -39,7 +39,7 @@ type natState struct {
 	mapping         *natt.Mappings
 	mappingChanges  chan []string
 	mapped          []string
-	confirmedMapped []string // mapped endpoints whose IP a member observed (section 7.6)
+	confirmedMapped []string // mapped endpoints whose IP a member observed (package natt)
 	observations    map[string][]natt.Observation
 	expected        map[string]observedRequest
 	nextObserved    time.Time

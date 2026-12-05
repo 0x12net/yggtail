@@ -1,0 +1,54 @@
+// Package trust keeps an instance's trusted root keys and its last accepted
+// manifest, and decides whether a new manifest envelope replaces it.
+//
+// # State on disk
+//
+// Two files live in the state directory: trust.json ([State]: network id and
+// the root keys trusted now) and manifest.signed (the accepted envelope as
+// received), formats in section 5.5. trust.json is never created from network input: [Initialize]
+// writes it once, from an invite at join or from trust reset, and publishes it
+// with link(2) so two concurrent initializers cannot overwrite each other.
+// There is no trust on first use (section 2, item 4).
+//
+// # Acceptance
+//
+// [Store.Accept] takes an envelope only if a currently trusted root key signed
+// it, its network id equals trust.json's and its serial is above the accepted
+// one (section 13, item 2). The accepted manifest's root_keys then replace the
+// trusted set entirely, so a rotation is two manifests: one signed by the old
+// key that lists old and new, then one signed by the new key alone. The admin
+// procedure is in docs/usage.md.
+//
+// [Store.AcceptPushed] applies the same rules to an envelope from the push
+// protocol (section 6.7). Its sender is not a member, so the signature is
+// checked before the payload is parsed, and an envelope that is merely not
+// newer stays out of the rejected cache. An unknown-signer envelope seen only
+// by push is judged again when a member relays it, so the push path cannot
+// suppress a missed rotation record.
+//
+// # Rejected cache
+//
+// Rejected envelopes are remembered by hash (bounded, 24 h, memory only) so
+// gossip does not fetch and verify the same bytes again (section 6.2). Entries
+// rejected for an unknown signer are dropped once the roots change or a manifest
+// with an equal or higher serial is accepted, because they may verify now.
+//
+// # Missed rotation
+//
+// A node that slept through the first manifest of a rotation rejects the second
+// one and stays on the old manifest. [Store.Missed] keeps the last such
+// envelope (serial, signer fingerprints, relaying member, time) so status can
+// tell the admin to run trust reset. Only a member of the current manifest can
+// raise the record, and never over the push protocol, so a stranger cannot
+// prompt an admin into resetting trust. The record lives in memory and is
+// cleared by accepting a manifest at least as new (section 15, items 56, 80).
+//
+// # Crash order
+//
+// Both files are written atomically, trust.json first. A crash between the two
+// writes leaves new roots with the previous manifest. [Open] therefore parses
+// manifest.signed without re-verifying its signatures (section 15, item 55):
+// the node verified it when it was accepted, and its signer may have rotated
+// out since. A stored manifest that fails parsing or carries a foreign id is
+// ignored and reported by [Store.Ignored]; the node then starts without one.
+package trust

@@ -1,6 +1,6 @@
 # yggtail: commands and configuration
 
-This guide covers yggtail as specified after stage 6 of [PLAN.md](../PLAN.md). Builds made before stage 6 differ: they use 2-character network ids, `dns.systemd_resolved` with an `all` mode, regular expressions (`re:`) in `domains`, WebSocket links, invite strings instead of invite files, `join --manifest`, `net publish` only through a local node, and `join` starts services itself.
+This guide covers yggtail as specified after stage 6 of the [specification](spec/README.md). Builds made before stage 6 differ: they use 2-character network ids, `dns.systemd_resolved` with an `all` mode, regular expressions (`re:`) in `domains`, WebSocket links, invite strings instead of invite files, `join --manifest`, `net publish` only through a local node, and `join` starts services itself.
 
 - [1. Quick start](#1-quick-start)
 - [2. How it fits together](#2-how-it-fits-together)
@@ -184,7 +184,7 @@ On a node:
 
 ## 3. Network administration (`yggtail net`)
 
-All `net` commands except `publish` run offline on the admin machine. Common option: `--dir D` sets the working directory (default `.`).
+All `net` commands except `publish` run offline on the admin machine. Common option: `--dir D` sets the working directory (default `.`). The commands that edit `network.hjson` or `admin.hjson` keep your comments and formatting.
 
 ### `admin.hjson`
 
@@ -541,7 +541,9 @@ Check a decision before publishing: `yggtail acl check laptop nas tcp/445`.
 
 ## 6. Node configuration (`config.hjson`)
 
-The file is `/etc/yggtail/<id>/config.hjson`. A missing file or a missing key takes the default value, and an unknown key is a startup error. `yggtail config default` prints the full commented template.
+The file is `/etc/yggtail/<id>/config.hjson`. A missing file or a missing key takes the default value, and an unknown key is a startup error. `yggtail config default` prints the full commented template. `yggtail join` creates the file from that template, and the deb and apk packages install it as `/usr/share/doc/yggtail/config.example.hjson`. `yggtail config check` validates a file and prints the effective values.
+
+The file holds only machine settings. The network id and the root keys are in `trust.json`; names, tags, domains, the ACL and `network.nameservers` are in the manifest. There are no peer lists, passwords or proxy settings: a node links only with the keys of the manifest, and its bootstrap addresses come from the invite, `connect` and `run --bootstrap`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

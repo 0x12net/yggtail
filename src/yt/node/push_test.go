@@ -93,8 +93,15 @@ func newPushFixture(t *testing.T) *pushFixture {
 // pipePush runs one push from ip against n over an in-memory connection.
 func pipePush(n *runtimeNode, ip string, send func(net.Conn) error) (byte, error) {
 	client, server := net.Pipe()
-	defer client.Close()
+	done := make(chan struct{})
+	defer func() {
+		// The handler releases its concurrency slot after the verdict is
+		// read; wait for it so that the next push sees a free slot.
+		client.Close()
+		<-done
+	}()
 	go func() {
+		defer close(done)
 		defer server.Close()
 		n.receivePush(server, &net.TCPAddr{IP: net.ParseIP(ip), Port: 23235})
 	}()

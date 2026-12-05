@@ -19,7 +19,7 @@ import (
 )
 
 // ManifestPushALPN is the application protocol of the manifest push (yggtail,
-// PLAN section 6.7). A connection that negotiates it never becomes a link.
+// section 6.7). A connection that negotiates it never becomes a link.
 const ManifestPushALPN = "yggtail-manifest-v1"
 
 // MaxPushedEnvelope bounds the envelope of one push.
@@ -98,7 +98,7 @@ func (c *Core) divertManifestPush(conn net.Conn) bool {
 		}
 		proto = tc.ConnectionState().NegotiatedProtocol
 	case *linkQUICStream:
-		proto = tc.Conn.ConnectionState().TLS.NegotiatedProtocol
+		proto = tc.ConnectionState().TLS.NegotiatedProtocol
 	}
 	if proto != ManifestPushALPN {
 		return false

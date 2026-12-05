@@ -1,4 +1,3 @@
-// Package natt tracks observations from authenticated transport neighbors.
 package natt
 
 import (

@@ -1,4 +1,3 @@
-// Package config loads local yggtail instance settings.
 package config
 
 import (

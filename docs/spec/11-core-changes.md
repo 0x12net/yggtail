@@ -1,0 +1,54 @@
+# 11. Changes to the yggdrasil-go core
+
+Complete list. All changes are marked `// yggtail:`, each has a unit test.
+
+1. **`KeyFilter`** (`src/core/options.go`, `src/core/link.go`).
+   - New option `KeyFilter func(key ed25519.PublicKey, inbound bool) bool`, stored in an `atomic.Pointer`. There is a method `Core.SetKeyFilter(f)` that can be called on the fly.
+   - The check is in `links.handler` after the handshake, **for all link types, including local** (next to the `AllowedPublicKeys` check in `links.handler`). Rejection closes the connection with the error "key not allowed".
+   - Stage 6: option `MaxInboundPerKey` (yggtail: 4); an inbound link beyond the limit is closed after the handshake.
+2. **QUIC on a shared UDP socket** (`src/core/link_quic.go`, `src/core/options.go`, `src/core/core.go`).
+   - Option `SharedQUIC` (yggtail: on); without it, upstream behavior is unchanged.
+   - `linkQUIC` holds a `quic.Transport` per listen address; listeners can appear and disappear independently, and a stopped listener releases its transport and UDP socket.
+   - `listen` uses `Transport.Listen`.
+   - `dial` uses `Transport.Dial` of the transport of the matching family (without a transport — as now, `quic.DialAddr`).
+   - New methods `Core.QUICTransports()` — for natt access to `WriteTo` and `ReadNonQUICPacket`.
+   - Option `QUICLiveness{KeepAlive, IdleTimeout}` (upstream default 20 s / 1 min; yggtail: 1 s / 4 s) so that dead standby links between relays are detected without application traffic (block 4, relay failover timing).
+   - **Link ownership** (`src/core/link.go`). With shared sockets an inbound and an outbound connection can have the same remote URI. Inbound links are tracked by receiving listener and remote URI, outbound links by the configured dial; removing a dial or rejecting a duplicate never closes another live link.
+   - The default logger is initialized before listeners and dials start (data race fix).
+3. **Ext messages** (`src/core/types.go`, `src/core/proto.go`, `src/core/api.go`).
+   - `typeProtoExt = 0x80`.
+   - `Core.SetExtHandler(func(from ed25519.PublicKey, subtype byte, body []byte))` and `Core.SendExt(to ed25519.PublicKey, subtype byte, body []byte) error`.
+   - The handler is called outside the core actor (in a separate goroutine or via a channel) so as not to block routing.
+   - Stage 6: `receiveExt` calls the option `ExtFilter func(key, subtype) bool` (falling back to `KeyFilter`) before the rate-limit map, because the `pending` and grace exceptions of package node depend on the subtype; handlers run in a fixed worker pool with a bounded queue instead of one goroutine per message (section 6.1).
+4. **ipv6rwc** (`src/ipv6rwc/ipv6rwc.go`).
+   - `SetKeyResolver(func(addr address.Address) (ed25519.PublicKey, bool))` and `SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool))`. If the resolver returned a key, the packet is sent directly to that key without `sendKeyLookup`. If the address is within the network prefix but the resolver did not find a key, the packet is dropped.
+   - `SetSourceFilter(func(key ed25519.PublicKey) bool)`: incoming packets from keys that do not pass the filter are dropped (`keyStore.readPC`, next to the source address check).
+5. **Closing links by key** (`src/core/api.go`, `src/core/link.go`): `Core.CloseLinksTo(key ed25519.PublicKey)` closes all links with this key (of any type).
+6. **Peer address** (`src/core/api.go`): `PeerInfo.RemoteAddr string` — `conn.RemoteAddr().String()` of the link; `PeerInfo.LocalAddr string` — the local socket of the link; `PeerInfo.LinkID string` — the QUIC exporter ID used by observed-address reports (section 6.5), empty for `tls`.
+7. **Address scheme** (`src/address/`; stage 6 replaces the stage 1 `SetPrefix` with scheme v2, section 5.8).
+   - `SetNetwork(id [3]byte)` with a panic on a repeated call. It switches `AddrForKey`, `SubnetForKey`, `Address.IsValid`, `Subnet.IsValid` and `GetPrefix` to scheme v2; `GetPrefix` returns the 4-byte `fd<id>` and the prefix length is 32.
+   - `Address.GetKey` / `Subnet.GetKey` (partial key lookup) are not supported in scheme v2: yggtail resolves addresses through the manifest (item 4), and a packet without a resolver match is dropped.
+   - Pure functions `NetworkPrefix(id)`, `NodeAddr(id, key)`, `NodeSubnet(id, key)` for `src/yt/*`.
+   - tun takes the prefix length from `address` instead of `8*len(prefix)-1` (`address.PrefixLength()`; the yggtail tun setup in `src/yt/node` uses it too).
+   - With scheme v2 the ironwood bloom transform in `core` is the identity: v2 addresses carry no key bits, so path lookups use full keys (`address.NetworkSet()`).
+   - `resetNetworkForTest()` in `export_test.go`. Without `SetNetwork`, upstream behavior and tests are unchanged.
+8. **Multicast** (`src/multicast/`).
+   - An option that replaces beacon construction and verification with external functions: `BeaconCodec{Encode(port uint16) [][]byte; Decode(pkt []byte) (port uint16, ok bool)}`.
+   - A group option (`GroupAddress`).
+   - Option `InterfaceFilter func(name string) bool`, evaluated on every interface rescan (include/exclude globs, section 6.4).
+   - The machine's own source addresses are collected on all interfaces, including excluded ones, to drop own beacons; per-interface listeners are released when discovery stops.
+   - Without the options, upstream behavior is unchanged.
+   - With a codec set, `CallPeer` is called without `key` and `password` in the URI.
+   - Stage 6: `Decode` also returns the sender key and a dial decision; `CallPeer` gets `?key=<hex>` (section 6.4, beacon v2).
+9. **`PeerFilter`** — an upstream mechanism; only its value in `cmd/yggtail` changes (package node). Stage 6: link-local and `169.254.0.0/16` are also forbidden after name resolution; core applies the filter to resolved addresses in `findSuitableIP`, which now receives the dial interface so that interface-bound link-local dials (multicast beacons) still pass (`src/core/yggtail_peerfilter.go`, task 6.9).
+10. **Authenticated link handshake** (stage 6, `src/core/version.go`, `src/core/link.go`, `src/core/link_*.go`). Option `AuthenticatedHandshake`; without it, upstream behavior is unchanged.
+   - Metadata gains a field `metaNonce` (32 random bytes, wire id `0x7974`, away from upstream ids). With the option, a peer without it is rejected, and the node announces minor version `ProtocolVersionMinor | 0x8000`, so builds without item 10 fail the version check before any proof is exchanged.
+   - After both metadata blocks are exchanged, each side sends `proof = Sign(priv, "yggtail-link-v1" || 0x00 || role || binding || nonce_dialer || nonce_listener || key_dialer || key_listener)`, `role` = 0 for the dialer and 1 for the listener, and verifies the peer's proof with the peer's key and opposite role.
+   - `binding` (32 bytes): `ExportKeyingMaterial("EXPORTER-yggtail-link-v1", nil, 32)` for `tls` and `quic`; 32 zero bytes for upstream transports without TLS (`unix`, `ws`, `tcp`), which yggtail does not use.
+   - Pinned keys (`?key=`) and `KeyFilter` are checked against the authenticated key. The handshake stays within the 10 s timeout.
+11. **Admin socket** (`src/admin/admin.go`, `src/admin/addpeer.go`).
+   - `NewOnListener(core, log, listener, validatePeer, register)` serves a caller-owned listener (the permission-checked unix socket of the admin API (package node)) and registers all handlers before the first request is accepted.
+   - `validatePeer` is applied to the URI of the upstream `addPeer` handler, so it obeys the same scheme and host rules as `connect` (package node). The `interface` argument is not checked yet (stage 6 finding I4); from stage 7 (task 7.2) a non-empty `interface` is rejected.
+12. **Manifest push protocol on link listeners** (option `ManifestPush`; `src/core/yggtail_push.go` with call sites in `link.go`, `link_tls.go`, `link_quic.go`, `tls.go`, `options.go`, `core.go`; stage 6, task 6.20).
+   - The `tls` and `quic` listeners also offer the ALPN protocol `yggtail-manifest-v1`. A connection that negotiates it never enters the link handshake or ironwood; it is handed to `Core.SetManifestPushHandler(func(c net.Conn, remote net.Addr))` (for QUIC, the first bidirectional stream). Without a handler, such connections are closed; without the option, upstream behavior is unchanged.
+   - `Core.PushManifest(ctx, u *url.URL, key ed25519.PublicKey, envelope []byte) (byte, error)` dials the URI with this ALPN (through the shared QUIC transport for `quic`), checks the server certificate key and performs the exchange of section 6.7.

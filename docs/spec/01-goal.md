@@ -1,0 +1,41 @@
+# 1. Goal, scope, glossary
+
+## 1.1. Goal
+
+A replacement for Tailscale without a coordination server, based on yggdrasil-go. The network is peer-to-peer and isolated. Nodes find each other automatically. Network membership, names and access policies are defined by the **manifest** — a document signed with a root key that all nodes trust.
+
+## 1.2. Target platform
+
+Linux only (x86_64, arm64). nftables is considered a standard environment; without it a node works only with an explicit `firewall: "none"`.
+
+- **Init systems** — as in upstream ([contrib](../../contrib)): systemd, OpenRC, BusyBox init. Scripts for all three are included in the repository (task 1.11).
+- **systemd-resolved** is not required. How the machine's DNS reaches the node is the explicit setting `dns.system` (package config): `"resolved"`, `"resolv.conf"` (the node overwrites `/etc/resolv.conf`) or `"off"` (the user routes queries to the resolver).
+
+## 1.3. Out of scope
+
+- Other OSes, mobile clients, GUI, web console.
+- SSO, MFA, device posture, key expiration, audit logs, SCIM, MDM, webhooks.
+- IPv4 inside the network (subnet router for IPv4, 4via6).
+- DHT and any external rendezvous points, including the public Yggdrasil network.
+- Invite tokens and "temporary members".
+- Signing delegation and threshold signatures (k of n).
+- Compatibility with regular Yggdrasil nodes.
+- Stage 5 (userspace mode, exit node) is not planned.
+
+## 1.4. Glossary
+
+| Term | Meaning |
+| --- | --- |
+| node | a `yggtail run` process for one network on one machine |
+| node key | the node's ed25519 key; the public part is the node's identity |
+| root key | an ed25519 key used to sign the manifest; there may be several |
+| manifest | a root-signed document: network id, root keys, nodes, ACL, DNS |
+| network id | 24 random bits, written as 6 lowercase hex characters (`"a1b2c3"`); defines the address prefix `fd<id>::/32` |
+| endpoint record | a record signed with the node key containing its external addresses |
+| ext message | a new message on top of ironwood sessions (section 6.1) |
+| bootstrap | a hint of a network node's address, optionally pinned to its key with `?key=` (from an invite, `run --bootstrap`, `connect`); used when the node has no links |
+| manifest push | delivery of a signed manifest to a member over a separate ALPN connection that never becomes a link: by a joining node or by `net publish` from the admin machine (section 6.7) |
+| admin machine | the machine with `root.key` and the admin working directory (docs/usage.md); it does not have to be a node |
+| invite | a passphrase-encrypted file (`<name>.invite`) with the network id, root keys, bootstrap hints, the signed manifest and optionally the node key; used to join a node (section 5.6) |
+| link | a transport connection between neighbors (quic, tls) |
+| `KeyFilter` | the "key is a manifest member" check for all links |

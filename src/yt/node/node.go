@@ -1,4 +1,3 @@
-// Package node owns the lifetime of a single yggtail instance.
 package node
 
 import (
@@ -357,7 +356,7 @@ func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 		return false
 	}
 	// Pending: outbound only, and only to members once a manifest is stored, so
-	// an excluded or not yet listed node does not link with strangers (section 7.2).
+	// an excluded or not yet listed node does not link with strangers (section 13, item 12).
 	if !v.active {
 		if inbound {
 			return false

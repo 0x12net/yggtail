@@ -74,7 +74,7 @@ func TestBeaconPeerRequiresMember(t *testing.T) {
 	}
 }
 
-// A message carries at most one record per key (PLAN.md task 7.3): a later
+// A message carries at most one record per key (task 7.3): a later
 // copy is refused before its signature is checked, so a forged first copy
 // hides a valid second one, and 200 replays cost one verification.
 func TestEndpointRecordsOnePerKey(t *testing.T) {

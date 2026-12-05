@@ -1,4 +1,3 @@
-// Package trust maintains an instance's pinned roots and last accepted manifest.
 package trust
 
 import (

@@ -1,4 +1,3 @@
-// Package acl compiles the receiver-side policy of a signed network manifest.
 package acl
 
 import (

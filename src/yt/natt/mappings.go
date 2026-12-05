@@ -1,4 +1,3 @@
-// Package natt manages NAT traversal for an instance's transport listeners.
 package natt
 
 import (

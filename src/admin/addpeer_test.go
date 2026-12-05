@@ -6,7 +6,7 @@ import (
 )
 
 // yggtail: with an instance policy, addPeer never binds a dial to an
-// interface (PLAN.md task 7.2). The socket has no core: reaching AddPeer would
+// interface (task 7.2). The socket has no core: reaching AddPeer would
 // panic, so an error here also proves nothing was dialed.
 func TestAddPeerRejectsInterface(t *testing.T) {
 	a := &AdminSocket{}

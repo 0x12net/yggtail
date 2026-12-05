@@ -1,4 +1,3 @@
-// Package linkmgr schedules authenticated persistent and on-demand transport links.
 package linkmgr
 
 import (

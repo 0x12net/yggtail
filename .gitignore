@@ -1,0 +1,17 @@
+# Build outputs of ./build and go build in the root
+/yggtail
+/yggdrasil
+/yggdrasilctl
+/genkeys
+*.test
+
+# Secrets and admin working files must never be committed
+*.key
+*.invite
+*.signed
+
+# Local, machine-specific files
+/CLAUDE.local.md
+/.local/
+/.claude/settings.local.json
+/.claude/worktrees/

@@ -1,6 +1,6 @@
 package core
 
-// yggtail: authenticated link handshake (PLAN.md section 11, item 10) and the
+// yggtail: authenticated link handshake (section 11, item 10) and the
 // per-key inbound link limit (item 1).
 
 import (

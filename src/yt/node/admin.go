@@ -21,6 +21,15 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
+// startAdmin opens the admin socket of the instance: cfg.Admin (a unix:// URI)
+// or /run/yggtail/<id>.sock.
+//
+// Only root and the yggtail group may use it: through it one can publish
+// manifests and inject addresses to connect to. /run/yggtail is 0750 and the
+// socket 0660, owner root, group yggtail (the packages create the group).
+// Without that group the group is the process's own and the socket is 0600.
+// There is no TCP admin address. A leftover socket file of a dead process is
+// replaced; a live one, or any other file at the path, is an error.
 func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 	path := filepath.Join("/run/yggtail", n.id+".sock")
 	if n.cfg.Admin != "" {
@@ -85,6 +94,31 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 	}
 	return a, err
 }
+
+// handlers registers the yggtail requests on the upstream admin socket. The
+// protocol is the upstream one: JSON requests
+// {"request":"<name>","arguments":{...}} on the unix socket, each answered
+// with the response below.
+// The upstream handlers (getPeers, getSessions, ...) stay registered next to
+// these. Every handler runs under n.mu and fails once the instance is
+// stopping.
+//
+//	getStatus              -> {id, state, serial, missed_rotation, root_fps[],
+//	                           self{key,fp,name,address,subnet}, endpoints[],
+//	                           nat, acl, acl_error, dns, links_count}
+//	getNodes               -> [{name, key, address, tags[], domains[],
+//	                           has_record, online}] for the manifest nodes
+//	getLinks               -> [{key, name, uri, up, inbound, remote_addr,
+//	                           rx_bytes, tx_bytes, uptime, latency}]
+//	getManifest            -> the signed envelope of the current manifest
+//	publishManifest {envelope}
+//	                       -> {accepted, reason}, as for a received manifest
+//	getManifestPropagation -> [{key, name, serial, public}]: the serial each
+//	                           neighbor announced and whether it has a public
+//	                           endpoint
+//	getEndpoints           -> the signed endpoint records the node knows
+//	connect {uri, forget}  -> {ok}: add or remove a bootstrap hint
+//	aclShow                -> the generated nft table as text
 func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
 	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect", "aclShow", "getEndpoints"} {
 		if err := a.AddHandler(name, name, nil, func(raw json.RawMessage) (any, error) {

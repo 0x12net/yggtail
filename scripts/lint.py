@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Fast repository hygiene lint for yggtail (no compilation, under a second).
+
+Usage:
+    scripts/lint.py                 lint every tracked file
+    scripts/lint.py FILE...         lint the given files
+    scripts/lint.py --message FILE  lint a commit message
+
+Checks:
+    * English only: no Cyrillic text (string literals in _test.go files
+      are allowed: tests feed non-ASCII input on purpose);
+    * no secrets in the tree: *.key, *.invite, *.signed files;
+    * upstream files changed by the fork carry a `// yggtail:` marker
+      (docs/spec/03-fork.md, section 3.2); new logic belongs in src/yt or
+      yggtail_*.go files;
+    * commit messages, English, subject by branch:
+        main branch `yggtail`: `block N: ...` (squashed block), `release
+        <tag>: ...` (changelog for a tag) or `Merge ...` (upstream sync);
+        `block/N`: `block N.M: ...` (one task) or `<kind>: ...`;
+        any other branch (worker worktrees): `block N.M: ...` or `<kind>: ...`.
+"""
+import os
+import re
+import subprocess
+import sys
+
+CYRILLIC = re.compile("[\u0400-\u052f\u1c80-\u1c8f\u2de0-\u2dff\ua640-\ua69f]")
+GO_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`]*`')
+SKIP = {"LICENSE", "CHANGELOG.md"}
+SECRET = re.compile(r"(^|/)(root\.key|[^/]+\.(key|invite|signed))$")
+UPSTREAM = (
+    "src/core/", "src/ipv6rwc/", "src/multicast/", "src/address/",
+    "src/tun/", "src/admin/", "src/config/", "src/version/",
+    "cmd/yggdrasil/", "cmd/yggdrasilctl/", "cmd/genkeys/", "contrib/mobile/",
+)
+MAIN = "yggtail"
+KINDS = "plan|docs|test|fix|build|ci|refactor|deps|agents"
+MAIN_SUBJECT = re.compile(r"^block \d+: \S|^release \S+: \S|^Merge ")
+TASK_SUBJECT = re.compile(r"^block (\d+)\.\d+[a-z]?: \S|^(" + KINDS + r"): \S|^Revert ")
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def upstream_base():
+    """Merge base with the upstream mirror branch, or None."""
+    for ref in ("develop", "upstream/develop", "origin/develop"):
+        base = git("merge-base", "HEAD", ref)
+        if base:
+            return base
+    return None
+
+
+def check_text(rel, text):
+    problems = []
+    is_test = rel.endswith("_test.go")
+    for n, line in enumerate(text.splitlines(), 1):
+        probe = GO_STRING.sub('""', line) if is_test else line
+        if CYRILLIC.search(probe):
+            problems.append(f"{rel}:{n}: non-English text (English only)")
+    return problems
+
+
+def check_upstream(rel, text, base):
+    if not rel.startswith(UPSTREAM) or not rel.endswith(".go"):
+        return []
+    name = os.path.basename(rel)
+    if name.endswith("_test.go") or name.startswith("yggtail_"):
+        return []
+    if base is None:
+        return []
+    old = git("show", f"{base}:{rel}")
+    if old is not None and old == text.rstrip("\n"):
+        return []
+    if "// yggtail:" in text:
+        return []
+    what = "new upstream-package file" if old is None else "changed upstream file"
+    return [
+        f"{rel}: {what} without a `// yggtail: <reason>` marker; put logic in "
+        "src/yt or a yggtail_*.go file and list the change in docs/spec/11-core-changes.md"
+    ]
+
+
+def lint_file(root, rel, base):
+    if rel in SKIP:
+        return []
+    if SECRET.search(rel):
+        return [f"{rel}: key, invite or signed manifest file must never be in the tree"]
+    path = os.path.join(root, rel)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return []
+    if b"\0" in data[:8192]:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    return check_text(rel, text) + check_upstream(rel, text, base)
+
+
+def lint_message(path):
+    with open(path, encoding="utf-8") as f:
+        lines = [l for l in f.read().splitlines() if not l.startswith("#")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    problems = []
+    if not lines:
+        return ["commit message: empty"]
+    branch = git("symbolic-ref", "--short", "-q", "HEAD") or ""
+    subject = lines[0]
+    if branch == MAIN:
+        if not MAIN_SUBJECT.search(subject):
+            problems.append(
+                f"commit message: `{MAIN}` takes only squashed blocks "
+                "(`block N: <title>`), `release <tag>: ...` and upstream "
+                "merges; work on `block/<N>`"
+            )
+    else:
+        m = TASK_SUBJECT.search(subject)
+        own = re.fullmatch(r"block/(\d+)", branch)
+        if not m:
+            problems.append(
+                "commit message: subject must be `block N.M: <summary>` or "
+                f"one of {KINDS} followed by `: `"
+            )
+        elif own and m.group(1) and m.group(1) != own.group(1):
+            problems.append(
+                f"commit message: task of block {m.group(1)} on branch {branch}"
+            )
+    for n, line in enumerate(lines, 1):
+        if CYRILLIC.search(line):
+            problems.append(f"commit message:{n}: non-English text")
+    return problems
+
+
+def main(argv):
+    root = git("rev-parse", "--show-toplevel") or os.getcwd()
+    if argv[:1] == ["--message"]:
+        problems = lint_message(argv[1])
+    else:
+        base = upstream_base()
+        if argv:
+            rels = [os.path.relpath(os.path.abspath(a), root) for a in argv]
+            # Files git ignores never reach the repository: not linted.
+            ignored = subprocess.run(
+                ["git", "-C", root, "check-ignore", "--no-index", *rels],
+                capture_output=True, text=True,
+            ).stdout.split()
+            rels = [r for r in rels if r not in ignored]
+        else:
+            rels = (git("-C", root, "ls-files") or "").splitlines()
+        problems = []
+        for rel in rels:
+            if rel.startswith(".."):
+                continue
+            problems += lint_file(root, rel, base)
+    for p in problems:
+        print(f"lint: {p}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

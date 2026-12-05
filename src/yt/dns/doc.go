@@ -1,0 +1,84 @@
+// Package dns is the node's resolver for the names in the current network
+// manifest and its connection to the machine's DNS (dns.system).
+//
+// # Zones
+//
+// The resolver is authoritative for three zones: base_domain and the two
+// reverse zones of the network prefix (see [ReverseZones]). It serves:
+//
+//   - <name>.<base_domain> for every node and the automatic wildcard
+//     *.<name>.<base_domain>;
+//   - the exact names and wildcards in each node's domains;
+//   - PTR for every node address and subnet, pointing to
+//     <name>.<base_domain>.
+//
+// A name is lowercased and its trailing dot dropped. An exact name matches
+// only itself; a wildcard *.<suffix> matches names with at least one label
+// below the suffix, never the suffix. Exact names are checked first, then
+// wildcards, longest suffix first; the manifest validation guarantees the
+// result is unambiguous (section 5.3). A matched name answers AAAA with the
+// node address and NODATA for other types: subnet addresses are not
+// published (section 15, item 7).
+//
+// Inside base_domain and anywhere inside fd<id>::/32 a miss is answered
+// locally (NXDOMAIN, or NODATA for an apex or an empty intermediate name) and
+// never forwarded, so lookups of the network's own names do not leak
+// upstream. Negative answers in the three own zones carry a synthetic SOA
+// whose serial is the manifest serial, so caches may keep them (RFC 2308).
+// For names from domains the node does not own the parent zone, so their
+// negative answers carry no SOA. Everything else, including unmatched names
+// below an exact domains entry, is forwarded.
+//
+// # Forwarding
+//
+// The upstream list is dns.nameservers from the local config when it is not
+// empty, otherwise network.nameservers from the manifest; the lists replace
+// each other and are never merged (section 2, item 16). Entries equal to the
+// resolver itself or inside any yggtail network on the machine are skipped
+// with a warning, because they would loop. A query goes over UDP, is retried
+// over TCP on truncation, with a 2 s timeout per server (section 13); servers
+// are tried in turn and SERVFAIL comes back when all fail or the list is
+// empty. There is no cache: systemd-resolved or the client caches.
+//
+// # Never an open resolver
+//
+// The resolver forwards, so it answers only queries whose source is an
+// address of this machine (loopback or any local interface address) and
+// silently drops the rest. The check is in the server itself, so it holds
+// with firewall "none"; package acl additionally closes the port to the
+// network (section 13).
+//
+// It listens on the node address on tun, port 53 or the port from
+// dns.listen "auto:<port>". Loopback does not work: systemd-resolved sends a
+// link's queries from a socket bound to that link, which cannot reach
+// 127.x behind tun (section 15, item 6). The node address never changes,
+// so it can be written into resolv.conf once. A bind error names dns.listen
+// because another local DNS server on [::]:53 is the usual cause.
+//
+// # dns.system
+//
+// The setting only decides which of the machine's queries reach the
+// resolver; [Server.Close] undoes whatever the mode changed. The node closes
+// the server on stop and on transition to pending.
+//
+//   - "resolved": resolvectl registers the resolver on tun with routing
+//     domains for base_domain, every exact name and wildcard suffix in
+//     domains, and both reverse zones, and sets default-route no, so the
+//     machine's other DNS never depends on the node (split DNS). The list is
+//     re-registered on every manifest; Close runs resolvectl revert. Without
+//     resolved the server still runs and a warning names the other modes.
+//   - "resolv.conf": the node owns /etc/resolv.conf (nameserver = the
+//     resolver, search = base_domain), all machine DNS goes through it with
+//     no fallback. The original is saved to resolv.conf.orig in the state
+//     directory, and the file is rewritten in place so a sandbox needs write
+//     access to that one file only. The first line is an ownership marker
+//     with the network id. The node refuses, keeping the file, when it is a
+//     symlink (another manager owns it), when the port is not 53 (glibc has
+//     no port), when the upstream list is empty, or when another network's
+//     marker is present. Every 30 s and on every manifest it re-checks: if a
+//     DHCP client rewrote the file, the new content becomes the original and
+//     the file is taken over again. Restore writes the original back only
+//     while the file still carries this network's marker; `yggtail dns
+//     restore` and the init scripts call it after a crash.
+//   - "off": nothing on the machine is touched; the admin routes queries.
+package dns

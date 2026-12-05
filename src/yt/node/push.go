@@ -67,7 +67,7 @@ func remoteIP(a net.Addr) netip.Addr {
 
 // receivePush serves one manifest push: excess connections are closed
 // without reading, otherwise the envelope is accepted by the rules of
-// section 7.1 and the verdict is the only answer.
+// package trust and the verdict is the only answer.
 func (n *runtimeNode) receivePush(c net.Conn, remote net.Addr) {
 	if !n.pushes.acquire(remoteIP(remote), time.Now()) {
 		return

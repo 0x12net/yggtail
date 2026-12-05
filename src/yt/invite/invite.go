@@ -60,7 +60,7 @@ type file struct {
 }
 
 // ValidateURI checks a bootstrap hint: a quic or tls URI with an optional
-// ?key=<64 lowercase hex> pin and no other query (sections 5.6, 7.4).
+// ?key=<64 lowercase hex> pin and no other query (section 5.6, package linkmgr).
 func ValidateURI(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 270 || !strings.Contains(raw, "://") || u.Fragment != "" || u.Path != "" || u.ForceQuery || !validPin(u.RawQuery) {

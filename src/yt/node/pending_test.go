@@ -16,7 +16,7 @@ import (
 )
 
 // A pending node with a stored manifest (excluded, or not yet listed) links
-// and serves the manifest only to its members (section 7.2, finding M1).
+// and serves the manifest only to its members (section 13, item 12, finding M1).
 func TestPendingWithManifest(t *testing.T) {
 	self, member, stranger := testKey(1), testKey(2), testKey(3)
 	n := &runtimeNode{self: hex.EncodeToString(self)}

@@ -1,4 +1,3 @@
-// Command yggtail manages a private mesh network.
 package main
 
 import (

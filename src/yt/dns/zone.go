@@ -1,4 +1,3 @@
-// Package dns serves names from the currently accepted network manifest.
 package dns
 
 import (
