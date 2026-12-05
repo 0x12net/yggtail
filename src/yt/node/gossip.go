@@ -55,8 +55,10 @@ func (n *runtimeNode) retryRequests(now time.Time) {
 
 // allowExt is the membership check for ext messages. It takes no locks, so
 // core runs it before any per-sender state and receive runs it before GetPeers
-// and n.mu. In pending, only manifest gossip is processed; an active node
-// accepts members, and ManifestGet from a just-removed key during its grace.
+// and n.mu. In pending, only manifest gossip is processed, and only from
+// members once a manifest is stored, so it does not leak the member list; an
+// active node accepts members, and ManifestGet from a just-removed key during
+// its grace.
 func (n *runtimeNode) allowExt(from ed25519.PublicKey, sub byte) bool {
 	v := n.view.Load()
 	key := hex.EncodeToString(from)
@@ -64,7 +66,12 @@ func (n *runtimeNode) allowExt(from ed25519.PublicKey, sub byte) bool {
 		return false
 	}
 	if !v.active {
-		return ext.IsManifest(sub)
+		if !ext.IsManifest(sub) {
+			return false
+		}
+		if v.serial == 0 {
+			return true
+		}
 	}
 	_, ok := v.members[key]
 	return ok || sub == ext.ManifestGet && n.inGrace(key, time.Now())

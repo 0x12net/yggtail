@@ -38,3 +38,26 @@ func TestKeylessInvite(t *testing.T) {
 		}
 	}
 }
+func TestPinnedBootstrapURI(t *testing.T) {
+	key := strings.Repeat("ab", 32)
+	for _, s := range []string{"quic://203.0.113.5:23235?key=" + key, "tls://[2001:db8::1]:443?key=" + key, "tls://" + strings.Repeat("a", 190) + ":443?key=" + key} {
+		if err := ValidateURI(s); err != nil {
+			t.Fatal(s, err)
+		}
+	}
+	for _, s := range []string{"tls://a:1?", "tls://a:1?key=", "tls://a:1?key=" + key[2:], "tls://a:1?key=" + key + "00", "tls://a:1?key=" + strings.ToUpper(key),
+		"tls://a:1?key=" + strings.Repeat("zz", 32), "tls://a:1?key=" + key + "&key=" + key, "tls://a:1?priority=1&key=" + key, "tls://a:1?key=" + key + "&sni=x",
+		"tls://a:1?Key=" + key, "tls://a:1?password=x", "tls://a:1/p?key=" + key, "tls://a:1?key=" + key + "#f", "tcp://a:1?key=" + key} {
+		if ValidateURI(s) == nil {
+			t.Fatal(s)
+		}
+	}
+	i := Invite{V: 1, ID: "a1b2c3", RootKeys: []string{key}, Bootstrap: []string{"quic://203.0.113.5:23235?key=" + key}}
+	encoded, err := i.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode(encoded); err != nil || got.Bootstrap[0] != i.Bootstrap[0] {
+		t.Fatal(got, err)
+	}
+}

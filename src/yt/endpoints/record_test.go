@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
@@ -29,7 +30,7 @@ func TestComposition(t *testing.T) {
 			t.Errorf("%s: source %s, want %s", e.URI, e.Source, sources[i])
 		}
 	}
-	for _, bad := range []string{"quic://[fe80::2]:12", "tls://169.254.1.1:12", "quic://[fda1:b2c3::1]:12", "tls://[fdd4:e5f6:1234::1]:12", "tls://[301::1]:12", "ws://127.0.0.1:12", "wss://vpn.example.net:443", "tls://[::ffff:127.0.0.1]:22", "quic://bad_host:12"} {
+	for _, bad := range []string{"quic://[fe80::2]:12", "tls://169.254.1.1:12", "quic://[fda1:b2c3::1]:12", "tls://[fdd4:e5f6:1234::1]:12", "tls://[301::1]:12", "ws://127.0.0.1:12", "wss://vpn.example.net:443", "tls://[::ffff:127.0.0.1]:22", "quic://bad_host:12", "quic://203.0.113.5:12?key=" + strings.Repeat("ab", 32)} {
 		if Valid(bad) {
 			t.Error(bad)
 		}

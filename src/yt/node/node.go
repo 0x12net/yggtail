@@ -344,8 +344,15 @@ func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 	if key == n.self {
 		return false
 	}
+	// Pending: outbound only, and only to members once a manifest is stored, so
+	// an excluded or not yet listed node does not link with strangers (section 7.2).
 	if !v.active {
-		return !inbound
+		if inbound {
+			return false
+		}
+		if v.serial == 0 {
+			return true
+		}
 	}
 	_, ok := v.members[key]
 	return ok
@@ -425,9 +432,7 @@ func (n *runtimeNode) tick(now time.Time) {
 			continue
 		}
 		key := hex.EncodeToString(p.Key)
-		view := n.view.Load()
-		_, listed := view.members[key]
-		if (view.active && !listed && !n.inGrace(key, now)) || (!view.active && p.Inbound) {
+		if !n.allowKey(p.Key, p.Inbound) && !n.inGrace(key, now) {
 			n.core.CloseLinksTo(p.Key)
 			continue
 		}

@@ -33,12 +33,23 @@ type Invite struct {
 	Bootstrap []string `json:"bootstrap"`
 }
 
+// ValidateURI checks a bootstrap hint: a quic or tls URI with an optional
+// ?key=<64 lowercase hex> pin and no other query (sections 5.6, 7.4).
 func ValidateURI(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 200 || !strings.Contains(raw, "://") || u.Fragment != "" || u.RawQuery != "" || u.Path != "" {
+	if err != nil || len(raw) > 270 || !strings.Contains(raw, "://") || u.Fragment != "" || u.Path != "" || u.ForceQuery || !validPin(u.RawQuery) {
 		return errors.New("invalid bootstrap URI")
 	}
 	return config.ValidateEndpoint(raw, false)
+}
+
+func validPin(query string) bool {
+	if query == "" {
+		return true
+	}
+	key, ok := strings.CutPrefix(query, "key=")
+	b, err := hex.DecodeString(key)
+	return ok && err == nil && len(b) == ed25519.PublicKeySize && key == strings.ToLower(key)
 }
 
 func (i Invite) validate() error {

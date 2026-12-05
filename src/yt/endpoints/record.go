@@ -57,7 +57,8 @@ func Valid(raw string) bool {
 		return false
 	}
 	u, _ := url.Parse(raw)
-	if u.Port() == "" {
+	// Records are dialed pinned to the record key; a key in the URI is not part of an endpoint.
+	if u.Port() == "" || u.RawQuery != "" {
 		return false
 	}
 	h := u.Hostname()

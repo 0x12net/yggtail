@@ -36,7 +36,7 @@ func TestShowEndpoints(t *testing.T) {
 	for i, line := range lines[1:] {
 		f := strings.Fields(line)
 		u, err := url.Parse(f[0])
-		if err != nil || u.Port() == "" || u.RawQuery != "key="+n.self || len(u.Query()) != 1 {
+		if err != nil || u.Port() == "" || u.RawQuery != "key="+n.self || invite.ValidateURI(f[0]) != nil {
 			t.Fatalf("not a pinned bootstrap URI: %s", f[0])
 		}
 		bare := *u

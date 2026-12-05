@@ -39,13 +39,14 @@ ready(){ node "$1" nodes --json 2>/dev/null | jq -e 'length==4 and all(.[];.has_
 direct(){ node a1 peers --json | jq -e --arg key "${key[a2]}" 'any(.[];.key==$key and .up)' >/dev/null; }
 mkdir "$work/admin"
 admin init --id a1b2c3 --base-domain mesh.test
-echo '{bootstrap:["tls://203.0.113.10:23235"]}' > "$work/admin/admin.hjson"
 for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
 done
 key[pub1]=$(node pub1 keygen --out "$work/pub1/key" --json | jq -er .key)
 admin add-node --name pub1 --key "${key[pub1]}"
+# Task 6.3: invites carry a bootstrap hint pinned to pub1, dialed pinned by joining nodes.
+echo "{bootstrap:[\"tls://203.0.113.10:23235?key=${key[pub1]}\"]}" > "$work/admin/admin.hjson"
 node pub1 join --manifest "$work/admin/network.signed" --key "$work/pub1/key" --no-start
 # First an invite with an administrator-generated seed, then a locally generated key.
 printf '%s\n' 'test fixture passphrase' > "$work/pass"
@@ -107,8 +108,10 @@ poll 50 idle
 stop
 for n in "${nodes[@]}"; do
     file="$work/$n/lib/yggtail/a1b2c3/peers.cache"
-    # Remove all unpinned hints to prove restart depends on signed records.
     jq -e '(.records|length)>=3' "$file" >/dev/null
+    # The pinned invite hint is kept verbatim in peers.cache (task 6.3).
+    [[ $n == pub1 ]] || jq -e --arg u "tls://203.0.113.10:23235?key=${key[pub1]}" '.bootstrap|index($u)!=null' "$file" >/dev/null
+    # Remove all bootstrap hints to prove restart depends on signed records.
     jq '.bootstrap=[]' "$file" > "$file.new"
     mv "$file.new" "$file"
 done

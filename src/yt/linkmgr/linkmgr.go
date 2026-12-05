@@ -236,6 +236,14 @@ func dialURI(raw, key string) *url.URL {
 	}
 	return u
 }
+
+// linkURI is the transport URI core reports for a dial of raw: a bootstrap
+// hint may carry its own ?key= pin, which GetPeers omits.
+func linkURI(raw string) string {
+	u := dialURI(raw, "")
+	u.RawQuery = ""
+	return u.String()
+}
 func (m *Manager) cancel(uri string) {
 	u, _ := url.Parse(uri)
 	_ = m.core.RemovePeer(u, "")
@@ -368,7 +376,7 @@ func (m *Manager) step(now time.Time) {
 		// Retain ownership of authenticated outgoing direct links by key and URI.
 		if _, demand := m.active[key]; demand && !m.persistent[key] && m.direct[key] == "" {
 			for _, raw := range m.records[key] {
-				if dialURI(raw, "").String() == p.URI {
+				if linkURI(raw) == p.URI {
 					m.direct[key] = p.URI
 					break
 				}
@@ -543,7 +551,7 @@ func (m *Manager) runTask(key string, t *task, now time.Time) {
 			waiting = true
 			continue
 		}
-		uri := dialURI(c.raw, "").String()
+		uri := linkURI(c.raw)
 		if _, used := m.attempts[uri]; used {
 			waiting = true
 			continue

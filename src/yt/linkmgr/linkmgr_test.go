@@ -108,6 +108,30 @@ func TestBootstrapBackoff(t *testing.T) {
 		t.Fatal("forgotten endpoint stayed cached")
 	}
 }
+
+// A pinned hint is dialed with its own key; core reports the link without the query.
+func TestPinnedBootstrap(t *testing.T) {
+	m := &model{}
+	key, k := pub(3)
+	mgr := New(m, "", 0, time.Minute, nil)
+	bare := "tls://192.0.2.1:80"
+	raw := bare + "?key=" + key
+	mgr.Update(nil, []string{raw}, nil)
+	now := time.Unix(100, 0)
+	mgr.step(now)
+	if len(m.calls) != 1 || m.calls[0] != raw || len(mgr.attempts) != 1 {
+		t.Fatal(m.calls, mgr.attempts)
+	}
+	mgr.step(now.Add(time.Second))
+	if len(mgr.attempts) != 1 || mgr.DialCache()[raw].Fails != 0 {
+		t.Fatal("pending pinned dial was not matched to its link", mgr.attempts)
+	}
+	m.peers[0].Up, m.peers[0].Key = true, k
+	mgr.step(now.Add(2 * time.Second))
+	if len(mgr.attempts) != 0 || mgr.DialCache()[raw].LastOK != 102 || len(m.removed) != 0 {
+		t.Fatal(mgr.attempts, mgr.dial, m.removed)
+	}
+}
 func TestSessionDemandAndIdle(t *testing.T) {
 	m := &model{}
 	key, k := pub(2)
