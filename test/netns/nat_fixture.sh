@@ -59,6 +59,7 @@ nat_is(){
 direct(){ node a1 peers --json | jq -e --arg k "${key[b1]}" 'any(.[];.up and .key==$k and (.uri|startswith("quic://")))' >/dev/null; }
 mkdir "$work/admin"
 admin init --id a1b2c3 --base-domain mesh.test
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
 for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
@@ -66,7 +67,8 @@ for n in "${nodes[@]}"; do
     admin add-node --name "$n" --key "${key[$n]}"
 done
 for n in "${nodes[@]}"; do
-    node "$n" join --manifest "$work/admin/network.signed" --key "$work/$n/key" --no-start
+    admin invite --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null 2>&1
+    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start
     # Advertise public nodes explicitly: br0 is a test bridge and normal
     # interface discovery may exclude it.
     advertise='[]'; hints=(--bootstrap quic://203.0.113.10:23235 --bootstrap quic://203.0.113.11:23235)

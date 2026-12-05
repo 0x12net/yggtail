@@ -1,38 +1,124 @@
 package invite
 
 import (
-	"encoding/base64"
+	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
-func TestKeylessInvite(t *testing.T) {
-	root := strings.Repeat("42", 32)
-	i := Invite{V: 1, ID: "a1b2c3", RootKeys: []string{root}, Bootstrap: []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443"}}
-	encoded, err := i.Encode()
+func signed(t *testing.T, id string, root, node ed25519.PrivateKey) []byte {
+	t.Helper()
+	all := []string{"*"}
+	m := &manifest.Manifest{Network: manifest.Network{ID: id, BaseDomain: "test.lab", Serial: 1}, RootKeys: []string{keys.PublicHex(root)},
+		Nodes: []manifest.Node{{Name: "laptop", Key: keys.PublicHex(node)}}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
+	raw, err := manifest.Sign(m, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := Decode(encoded)
-	if err != nil || got.ID != i.ID || got.Bootstrap[1] != i.Bootstrap[1] || got.RootKeys[0] != root {
-		t.Fatal(got, err)
+	return raw
+}
+
+func generate(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	k, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, bad := range []Invite{{V: 2, ID: "a1b2c3", RootKeys: i.RootKeys}, {V: 1, ID: "3d", RootKeys: i.RootKeys}, {V: 1, ID: "a1b2c3", RootKeys: []string{root, root}}, {V: 1, ID: "a1b2c3", RootKeys: i.RootKeys, Bootstrap: make([]string, 9)}} {
-		if _, err := bad.Encode(); err == nil {
-			t.Fatal("accepted", bad)
+	return k
+}
+
+func TestInviteFile(t *testing.T) {
+	root, node, other := generate(t), generate(t), generate(t)
+	pass := []byte("correct horse")
+	i := Invite{V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: []string{keys.PublicHex(root)}, Bootstrap: []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443"},
+		Manifest: signed(t, "a1b2c3", root, node), Key: hex.EncodeToString(node.Seed())}
+	raw, err := i.Seal(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head file
+	if err := json.Unmarshal(raw, &head); err != nil || head.KDF != (kdf{"scrypt", 16, 8, 1}) || len(head.Salt) != 16 || len(head.Nonce) != 24 {
+		t.Fatal("header", head.KDF, err)
+	}
+	if bytes.Contains(raw, []byte("laptop")) || bytes.Contains(raw, []byte(i.Key)) {
+		t.Fatal("plaintext leaked into the file")
+	}
+	got, m, err := Open(raw, pass)
+	if err != nil || got.Key != i.Key || got.Name != "laptop" || got.Bootstrap[1] != i.Bootstrap[1] || !bytes.Equal(got.Manifest, i.Manifest) || m.Nodes[0].Key != keys.PublicHex(node) {
+		t.Fatal("round trip", err)
+	}
+	if again, _ := i.Seal(pass); bytes.Equal(again, raw) {
+		t.Fatal("salt or nonce reused")
+	}
+	if _, _, err := Open(raw, []byte("wrong passphrase")); err == nil {
+		t.Fatal("accepted a wrong passphrase")
+	}
+	for _, short := range []string{"", "1234567", "пароль7"} {
+		if _, err := i.Seal([]byte(short)); err == nil {
+			t.Fatalf("accepted passphrase %q", short)
 		}
 	}
-	badJSON := `{"v":1,"id":"a1b2c3","root_keys":["` + root + `"],"key":"not-a-stage-1-invite"}`
-	if _, err := Decode(prefix + base64.RawURLEncoding.EncodeToString([]byte(badJSON))); err == nil {
-		t.Fatal("accepted an unsupported key-bearing invite")
+	if _, err := i.Seal([]byte("пароль78")); err != nil {
+		t.Fatal("8 characters refused:", err)
 	}
-	for _, uri := range []string{"wss://vpn.example.org:443", "wss://vpn.example.org/mesh", "ws://192.0.2.1:80"} {
-		wsJSON := `{"v":1,"id":"a1b2c3","root_keys":["` + root + `"],"bootstrap":["` + uri + `"]}`
-		if _, err := Decode(prefix + base64.RawURLEncoding.EncodeToString([]byte(wsJSON))); err == nil {
-			t.Fatal("accepted an invite with bootstrap", uri)
+	// KDF bounds are checked before the key derivation; changing accepted
+	// parameters breaks the authentication.
+	for _, k := range []kdf{{"scrypt", 14, 8, 1}, {"scrypt", 19, 8, 1}, {"scrypt", 16, 16, 1}, {"scrypt", 16, 8, 2}, {"argon2", 16, 8, 1}, {"scrypt", 15, 8, 1}} {
+		f := head
+		f.KDF = k
+		b, _ := json.Marshal(f)
+		if _, _, err := Open(b, pass); err == nil {
+			t.Fatal("accepted", k)
 		}
 	}
-	for _, s := range []string{"tcp://foo:6", "192.0.2.1", "tls://user:pass@a:1", "tls://a:1?key=x", "wss://a:", "wss://vpn.example.org/mesh", "wss://vpn.example.org:443", "ws://192.0.2.1:80", "tls://a:1/path", "quic://a:99999"} {
+	for _, edit := range []func(*file){func(f *file) { f.Salt[0] ^= 1 }, func(f *file) { f.Nonce[0] ^= 1 }, func(f *file) { f.CT[0] ^= 1 }, func(f *file) { f.Salt = f.Salt[1:] }, func(f *file) { f.V = 2 }} {
+		var f file
+		_ = json.Unmarshal(raw, &f)
+		edit(&f)
+		b, _ := json.Marshal(f)
+		if _, _, err := Open(b, pass); err == nil {
+			t.Fatal("accepted a tampered file")
+		}
+	}
+	if _, _, err := Open(append(bytes.Repeat([]byte(" "), MaxFile), raw...), pass); err == nil || !strings.Contains(err.Error(), "128 KiB") {
+		t.Fatal("accepted a file over 128 KiB", err)
+	}
+	if _, _, err := Open([]byte(`{"v":1,"extra":1}`), pass); err == nil {
+		t.Fatal("accepted unknown header fields")
+	}
+	bad := map[string]Invite{
+		"signed outside root_keys": {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: []string{keys.PublicHex(other)}, Manifest: i.Manifest},
+		"invite id differs":        {V: 1, ID: "d4e5f6", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"name missing":             {V: 1, ID: "a1b2c3", Name: "phone", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"key of another node":      {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Key: hex.EncodeToString(other.Seed())},
+		"too many bootstrap":       {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Bootstrap: make([]string, 9)},
+		"version":                  {V: 2, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
+	}
+	for name, b := range bad {
+		if _, err := b.Seal(pass); err == nil {
+			t.Fatal("sealed an invite with", name)
+		}
+	}
+	keyless := i
+	keyless.Key = ""
+	if _, err := keyless.Seal(pass); err != nil {
+		t.Fatal("keyless invite", err)
+	}
+}
+
+func TestValidateURI(t *testing.T) {
+	for _, s := range []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443", "tls://[2001:db8::1]:443"} {
+		if err := ValidateURI(s); err != nil {
+			t.Fatal(s, err)
+		}
+	}
+	for _, s := range []string{"tcp://foo:6", "192.0.2.1", "tls://user:pass@a:1", "tls://a:1?key=x", "wss://a:", "wss://vpn.example.org/mesh", "wss://vpn.example.org:443", "ws://192.0.2.1:80", "tls://a:1/path", "quic://a:99999", "tls://a:1#f"} {
 		if ValidateURI(s) == nil {
 			t.Fatal(s)
 		}
@@ -51,13 +137,5 @@ func TestPinnedBootstrapURI(t *testing.T) {
 		if ValidateURI(s) == nil {
 			t.Fatal(s)
 		}
-	}
-	i := Invite{V: 1, ID: "a1b2c3", RootKeys: []string{key}, Bootstrap: []string{"quic://203.0.113.5:23235?key=" + key}}
-	encoded, err := i.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := Decode(encoded); err != nil || got.Bootstrap[0] != i.Bootstrap[0] {
-		t.Fatal(got, err)
 	}
 }

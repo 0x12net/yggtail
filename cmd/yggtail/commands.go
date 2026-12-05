@@ -14,12 +14,14 @@ import (
 )
 
 type cli struct {
+	stdin                            io.Reader
 	stdout, stderr                   io.Writer
 	state, config, run, init, resolv string
+	prompt                           func(label string) ([]byte, error) // reads a passphrase from the terminal
 }
 
 func systemCLI(out, errout io.Writer) cli {
-	return cli{out, errout, "/var/lib/yggtail", "/etc/yggtail", "/run", "/etc/init.d", dns.ResolvConf}
+	return cli{os.Stdin, out, errout, "/var/lib/yggtail", "/etc/yggtail", "/run", "/etc/init.d", dns.ResolvConf, promptPassphrase}
 }
 
 type cliError struct {
@@ -51,13 +53,13 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "dns restore", "trust reset", "net init", "net publish":
 		f.StringVar(&o.id, "id", "", "network ID")
 	}
-	if command == "join" || command == "net add-node" || command == "net invite" {
+	if command == "join" || command == "net invite" {
 		f.StringVar(&o.passFile, "passphrase-file", "", "invite passphrase file")
 	}
 	if command == "net add-node" {
-		f.BoolVar(&o.generate, "generate-key", false, "generate a node key and print its invite")
+		f.BoolVar(&o.generate, "generate-key", false, "generate the node key into keys/<name>.key")
 	}
-	if command == "run" || command == "net invite" || command == "net add-node" {
+	if command == "run" || command == "net invite" {
 		f.Func("bootstrap", "bootstrap URI", func(s string) error { o.hints = append(o.hints, s); return nil })
 	}
 	switch command {
@@ -65,11 +67,13 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		f.StringVar(&o.domain, "base-domain", "", "network DNS domain")
 	case "keygen":
 		f.StringVar(&o.out, "out", "node.key", "private key file")
+	case "net invite":
+		f.StringVar(&o.out, "out", "", "invite file (default <name>.invite)")
 	case "net sign", "net add-node", "net remove-node":
 		f.Func("root-key", "root key file", func(s string) error { o.roots = append(o.roots, s); return nil })
 	}
 	switch command {
-	case "net add-node", "net remove-node":
+	case "net add-node", "net remove-node", "net invite":
 		f.StringVar(&o.name, "name", "", "node name")
 		if command == "net add-node" {
 			f.StringVar(&o.key, "key", "", "public key")
@@ -78,7 +82,6 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	case "join":
 		f.StringVar(&o.key, "key", "", "existing private key file")
 		f.BoolVar(&o.nostart, "no-start", false, "skip service startup")
-		f.StringVar(&o.file, "manifest", "", "local signed manifest")
 	case "trust reset":
 		f.StringVar(&o.file, "manifest", "", "local signed manifest")
 		f.Func("root", "full trusted root public key", func(s string) error { o.roots = append(o.roots, s); return nil })
@@ -116,19 +119,15 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	if err := f.Parse(flags); err != nil {
 		return o, cliError{2, err}
 	}
-	if o.generate && o.json {
-		return o, usage("key-bearing invites require text output")
-	}
-	if command == "net add-node" && !o.generate && (o.passFile != "" || len(o.hints) > 0) {
-		return o, usage("invite options require --generate-key")
-	}
 	if o.id != "" && !validID(o.id) {
 		return o, usage("invalid network ID")
 	}
 	min, max := 0, 0
 	switch command {
-	case "join", "net publish", "net verify":
+	case "net publish", "net verify":
 		max = 1
+	case "join":
+		min, max = 1, 1
 	case "acl check":
 		min, max = 3, 3
 	case "net root add", "net root remove", "connect":

@@ -22,6 +22,7 @@ created+=(sw)
 ip -n "$prefix-sw" link add br type bridge mcast_snooping 0
 ip -n "$prefix-sw" link set br up
 declare -A keys
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
 for n in a b c; do
     ip netns add "$prefix-$n"
     created+=("$n")
@@ -36,7 +37,8 @@ for n in a b c; do
     ip -n "$prefix-$n" link set lo up
     ip -n "$prefix-$n" link set lan up
     ip -n "$prefix-$n" addr add "fe80::$n/64" dev lan nodad
-    node "$n" join --manifest "$work/admin/network.signed" --key "$work/$n/key" --no-start >/dev/null
+    "$bin" net invite --dir "$work/admin" --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null 2>&1
+    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start >/dev/null
 done
 for n in a b; do
     printf '%s\n' '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":true,"include":["lan"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"

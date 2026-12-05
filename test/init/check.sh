@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside the fresh guest. Inputs are offline, locally trusted manifests.
+# Runs inside the fresh guest. Inputs are invite files made by run.sh.
 set -eu
 kind=$1
 
@@ -30,7 +30,7 @@ active() {
 for id in a1b2c3 d4e5f6; do
     mkdir -p "/etc/yggtail/$id"
     printf '%s\n' '{"firewall":"none","dns":{"enabled":false}}' > "/etc/yggtail/$id/config.hjson"
-    yggtail join --manifest "/fixtures/$id/network.signed" --key /fixtures/node.key
+    yggtail join "/fixtures/$id/testnode.invite" --key /fixtures/node.key --passphrase-file /fixtures/pass
 done
 
 case "$kind" in

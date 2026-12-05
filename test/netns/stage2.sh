@@ -83,7 +83,7 @@ jq '
     {from:["subnet:router"],to:["nas"],ports:["tcp/22"]}
  ]' > "$work/admin/network.hjson"
 admin sign
-invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --json | jq -er .invite)
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
 declare -A addr
 # The router (b1) uses dns.system "resolv.conf": the node owns /etc/resolv.conf.
 # The others use "off" with a hand-written file and a fallback server.
@@ -115,8 +115,10 @@ if [[ -e "$work/$n/nft-broken" && \$input == *'comment "acl['* ]]; then echo "nf
 printf '%s\n' "\$input" | exec "$nft" "\$@"
 EOF
     chmod +x "$work/$n/bin/nft"
-    if [[ $n == pub1 ]]; then join=(--manifest "$work/admin/network.signed"); else join=("$invite"); fi
-    ctl "$n" join "${join[@]}" --key "$work/$n/key" --no-start
+    hints=()
+    [[ $n == pub1 ]] || hints=(--bootstrap tls://203.0.113.10:23235)
+    admin invite --name "${names[$n]}" "${hints[@]}" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null
+    ctl "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start
     if [[ $n == b1 ]]; then config "$n" resolv.conf; else config "$n" off; fi
     printf '%s' "$original" > "$work/$n/etc/resolv.conf"
     start "$n"

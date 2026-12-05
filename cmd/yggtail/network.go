@@ -2,11 +2,8 @@ package main
 
 import (
 	"crypto/ed25519"
-	"encoding/hex"
-
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,7 +12,6 @@ import (
 	"time"
 
 	"github.com/hjson/hjson-go/v4"
-	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
@@ -113,18 +109,10 @@ func (c cli) offline(cmd string, o options) error {
 	if err = hjson.UnmarshalWithOptions(src, &doc, opts); err != nil {
 		return err
 	}
-	var keyedInvite string
+	var keyFile string
 	switch cmd {
 	case "net invite":
-		var head manifest.Manifest
-		if err = hjson.Unmarshal(src, &head); err != nil {
-			return err
-		}
-		text, err := c.makeInvite(o, head, nil)
-		if err != nil {
-			return err
-		}
-		return c.print(o, text, map[string]string{"invite": text})
+		return c.netInvite(o)
 	case "net root add", "net root remove":
 		if err = editRoots(cmd, doc.NK("root_keys"), o.args[0]); err != nil {
 			return err
@@ -135,26 +123,18 @@ func (c cli) offline(cmd string, o options) error {
 			return usage("supply --name and exactly one of --key or --generate-key")
 		}
 		if o.generate {
-			var head manifest.Manifest
-			if err := hjson.Unmarshal(src, &head); err != nil {
+			if keyFile, o.key, err = generateNodeKey(o.dir, strings.ToLower(o.name)); err != nil {
 				return err
 			}
-			priv, err := keys.Generate()
-			if err != nil {
-				return err
-			}
-			keyedInvite, err = c.makeInvite(o, head, priv)
-			if err != nil {
-				return err
-			}
-			o.key = keys.PublicHex(priv)
-			clear(priv)
 		}
 		var tags []string
 		if o.tags != "" {
 			tags = strings.Split(strings.ToLower(o.tags), ",")
 		}
 		if err = doc.NK("nodes").Append(manifest.Node{Name: strings.ToLower(o.name), Key: o.key, Tags: tags}); err != nil {
+			if keyFile != "" {
+				os.Remove(keyFile)
+			}
 			return err
 		}
 	case "net remove-node":
@@ -179,21 +159,21 @@ func (c cli) offline(cmd string, o options) error {
 		if !found {
 			return errors.New("node name not found")
 		}
+		if err = c.sign(o, &doc, sourcePath); err != nil {
+			return err
+		}
+		if err = os.Remove(nodeKeyPath(o.dir, o.name)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
 	case "net sign":
 	default:
 		return fmt.Errorf("unknown net command %q", cmd)
 	}
-	if keyedInvite != "" {
-		signer := c
-		signer.stdout = io.Discard
-		if err := signer.sign(o, &doc, sourcePath); err != nil {
-			return err
-		}
-		fmt.Fprintln(c.stderr, "Warning: the string contains a private key. Publish network.signed on a network node.")
-		_, err := fmt.Fprintln(c.stdout, keyedInvite)
-		return err
+	if err = c.sign(o, &doc, sourcePath); err != nil && keyFile != "" {
+		os.Remove(keyFile)
 	}
-	return c.sign(o, &doc, sourcePath)
+	return err
 }
 
 func signedPath(o options) string {
@@ -391,39 +371,4 @@ func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte) error {
 		fps = append(fps, keys.Fingerprint(pub))
 	}
 	return c.print(o, fmt.Sprintf("Serial %d, signed by %s", m.Network.Serial, strings.Join(fps, ", ")), map[string]any{"serial": m.Network.Serial, "signers": fps})
-}
-
-func (c cli) makeInvite(o options, m manifest.Manifest, priv ed25519.PrivateKey) (string, error) {
-	hints := o.hints
-	if len(hints) == 0 {
-		raw, err := readOptional(filepath.Join(o.dir, "admin.hjson"))
-		if err != nil {
-			return "", err
-		}
-		if raw != nil {
-			var admin struct {
-				Bootstrap []string `json:"bootstrap"`
-			}
-			if err := hjson.Unmarshal(raw, &admin); err != nil {
-				return "", err
-			}
-			hints = admin.Bootstrap
-		}
-	}
-	i := invite.Invite{V: 1, ID: m.Network.ID, RootKeys: m.RootKeys, Bootstrap: hints}
-	if priv != nil {
-		i.Key = hex.EncodeToString(priv.Seed())
-	}
-	if len(hints) == 0 {
-		fmt.Fprintln(c.stderr, "Warning: an invite without bootstrap needs LAN multicast discovery")
-	}
-	if o.passFile != "" {
-		pass, err := passphraseFile(o.passFile)
-		if err != nil {
-			return "", err
-		}
-		defer clear(pass)
-		return i.EncodeEncrypted(pass)
-	}
-	return i.Encode()
 }

@@ -56,6 +56,10 @@ await_state() {
     done
 }
 serial() { admin verify --json | jq -er .serial; }
+pass="$work/pass"
+printf '%s\n' 'test fixture passphrase' > "$pass"
+# invite_for <admin function> <node> <invite file> [net invite options]
+invite_for() { local a=$1 n=$2 file=$3; shift 3; "$a" invite --name "$n" --passphrase-file "$pass" --out "$file" "$@" >/dev/null; }
 publish() {
     cp "$work/admin/network.signed" "$work/$1/update.signed"
     node "$1" net publish "$work/$1/update.signed"
@@ -68,11 +72,12 @@ for n in "${nodes[@]}"; do
 done
 first=$(serial)
 cp "$work/admin/network.signed" "$work/pub1/first.signed"
-node pub1 join --manifest "$work/pub1/first.signed" --key "$work/pub1/node.key" --no-start
+invite_for admin pub1 "$work/pub1/pub1.invite"
+node pub1 join "$work/pub1/pub1.invite" --key "$work/pub1/node.key" --passphrase-file "$pass" --no-start
 start pub1
-invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --json | jq -er .invite)
 for n in a1 a2 b1; do
-    node "$n" join "$invite" --key "$work/$n/node.key" --no-start
+    invite_for admin "$n" "$work/$n/$n.invite" --bootstrap tls://203.0.113.10:23235
+    node "$n" join "$work/$n/$n.invite" --key "$work/$n/node.key" --passphrase-file "$pass" --no-start
     start "$n"
 done
 await_state active "$first" "${nodes[@]}"
@@ -106,10 +111,12 @@ for n in "${nodes[@]}"; do
     key2=$(node "$n" keygen --out "$work/$n/node2.key" --json | jq -er .key)
     admin2 add-node --name "$n" --key "$key2"
 done
-cp "$work/admin2/network.signed" "$work/pub1/second.signed"
-node pub1 join --manifest "$work/pub1/second.signed" --key "$work/pub1/node2.key" --no-start
-invite2=$(admin2 invite --bootstrap tls://203.0.113.10:$((0x5af6)) --json | jq -er .invite)
-for n in a1 a2 b1; do node "$n" join "$invite2" --key "$work/$n/node2.key" --no-start; done
+invite_for admin2 pub1 "$work/pub1/second.invite"
+node pub1 join "$work/pub1/second.invite" --key "$work/pub1/node2.key" --passphrase-file "$pass" --no-start
+for n in a1 a2 b1; do
+    invite_for admin2 "$n" "$work/$n/second.invite" --bootstrap tls://203.0.113.10:$((0x5af6))
+    node "$n" join "$work/$n/second.invite" --key "$work/$n/node2.key" --passphrase-file "$pass" --no-start
+done
 for n in "${nodes[@]}"; do
     printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false}}' > "$work/$n/etc/yggtail/$second/config.hjson"
     ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id "$second" >"$work/$n-$second.log" 2>&1 &
@@ -159,8 +166,14 @@ for n in "${nodes[@]}"; do rm -rf "$work/$n/etc/yggtail/$second" "$work/$n/lib/y
 ip -n "$prefix-inet" addr add 203.0.113.1/24 dev br0
 ip -n "$prefix-inet" route add 192.168.1.0/24 via 203.0.113.21
 ip -n "$prefix-inet" route add 192.168.2.0/24 via 203.0.113.22
-rogue_invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --bootstrap tls://192.168.1.10:23235 --bootstrap tls://192.168.1.11:23235 --bootstrap tls://192.168.2.10:23235 --json | jq -er .invite)
-node inet join "$rogue_invite" --no-start
+# Its own admin signs a manifest of the same network id with another root key,
+# so the members never list its key.
+mkdir "$work/rogue"
+rogue() { "$bin" net "$@" --dir "$work/rogue"; }
+rogue init --id a1b2c3 --base-domain test.lab >/dev/null
+rogue add-node --name inet --generate-key >/dev/null
+invite_for rogue inet "$work/inet/inet.invite" --bootstrap tls://203.0.113.10:23235 --bootstrap tls://192.168.1.10:23235 --bootstrap tls://192.168.1.11:23235 --bootstrap tls://192.168.2.10:23235
+node inet join "$work/inet/inet.invite" --passphrase-file "$pass" --no-start
 start inet
 deadline=$((SECONDS + 90))
 for n in "${nodes[@]}"; do
@@ -169,7 +182,7 @@ for n in "${nodes[@]}"; do
         sleep .3
     done
 done
-await_state pending 0 inet
+node inet status --json | jq -e '.links_count == 0' >/dev/null
 
 # Keep a live ICMP stream across both transitions of the root rotation.
 ip netns exec "$prefix-a1" ping -6 -n -i .3 "${addr[b1]}" > "$work/rotation.log" 2>&1 &

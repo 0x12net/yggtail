@@ -98,13 +98,16 @@ for n in "$a" "$b"; do
     admin add-node --name "${n##*-}" --key "$key" >/dev/null
 done
 serial=$(admin verify --json | jq -er .serial)
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
 for n in "$a" "$b"; do
-    docker exec -i "$n" sh -c 'cat > /tmp/initial.signed' < "$work/admin/network.signed"
+    admin invite --name "${n##*-}" --passphrase-file "$work/pass" --out "$work/${n##*-}.invite" >/dev/null 2>&1
+    docker exec -i "$n" sh -c 'cat > /tmp/node.invite' < "$work/${n##*-}.invite"
+    docker exec -i "$n" sh -c 'cat > /tmp/pass' < "$work/pass"
     guest "$n" mkdir -p "/$config"
     guest "$n" sh -c 'echo "$2" > "$1"' _ "/$config/config.hjson" \
         '{"firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
-    guest "$n" yggtail join --manifest /tmp/initial.signed --key /tmp/join.key
-    guest "$n" rm /tmp/join.key
+    guest "$n" yggtail join /tmp/node.invite --key /tmp/join.key --passphrase-file /tmp/pass
+    guest "$n" rm /tmp/join.key /tmp/node.invite /tmp/pass
     guest "$n" systemctl is-enabled --quiet "$unit"
     active "$n"
 done

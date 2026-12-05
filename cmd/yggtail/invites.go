@@ -1,0 +1,156 @@
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/hjson/hjson-go/v4"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
+)
+
+func nodeKeyPath(dir, name string) string { return filepath.Join(dir, "keys", name+".key") }
+
+// generateNodeKey stores a new node key in keys/<name>.key without replacing
+// an existing file and returns the path and the public key.
+func generateNodeKey(dir, name string) (string, string, error) {
+	if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		return "", "", fmt.Errorf("invalid node name %q", name)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "keys"), 0700); err != nil {
+		return "", "", err
+	}
+	priv, err := keys.Generate()
+	if err != nil {
+		return "", "", err
+	}
+	defer clear(priv)
+	pem, err := keys.Marshal(priv)
+	if err != nil {
+		return "", "", err
+	}
+	defer clear(pem)
+	path := nodeKeyPath(dir, name)
+	if err = createFile(path, pem, 0600); err != nil {
+		return "", "", err
+	}
+	return path, keys.PublicHex(priv), nil
+}
+
+type adminSettings struct {
+	Bootstrap []string `json:"bootstrap"`
+}
+
+// readAdmin reads admin.hjson; a missing file is an empty list.
+func readAdmin(dir string) (adminSettings, error) {
+	var a adminSettings
+	raw, err := readOptional(filepath.Join(dir, "admin.hjson"))
+	if err != nil || raw == nil {
+		return a, err
+	}
+	opts := hjson.DefaultDecoderOptions()
+	opts.DisallowUnknownFields = true
+	opts.DisallowDuplicateKeys = true
+	if err = hjson.UnmarshalWithOptions(raw, &a, opts); err != nil {
+		return a, fmt.Errorf("admin.hjson: %w", err)
+	}
+	return a, nil
+}
+
+// newPassphrase reads the passphrase for a new invite from --passphrase-file
+// or twice from the terminal.
+func (c cli) newPassphrase(o options) ([]byte, error) {
+	var pass []byte
+	var err error
+	if o.passFile != "" {
+		pass, err = passphraseFile(o.passFile)
+	} else {
+		pass, err = c.prompt("Invite passphrase: ")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if utf8.RuneCount(pass) < invite.MinPassphrase {
+		clear(pass)
+		return nil, fmt.Errorf("the passphrase must be at least %d characters", invite.MinPassphrase)
+	}
+	if o.passFile == "" {
+		again, err := c.prompt("Repeat the passphrase: ")
+		same := bytes.Equal(pass, again)
+		clear(again)
+		if err != nil || !same {
+			clear(pass)
+			return nil, errors.Join(err, errors.New("the passphrases do not match"))
+		}
+	}
+	return pass, nil
+}
+
+func (c cli) netInvite(o options) error {
+	if o.name == "" {
+		return usage("--name is required")
+	}
+	m, raw, err := localManifest(filepath.Join(o.dir, "network.signed"))
+	if err != nil {
+		return err
+	}
+	name := strings.ToLower(o.name)
+	pub, ok := invite.NodeKey(m, name)
+	if !ok {
+		return fmt.Errorf("node %q is not in network.signed; add it with yggtail net add-node or run yggtail net sign", name)
+	}
+	i := invite.Invite{V: 1, ID: m.Network.ID, Name: name, RootKeys: m.RootKeys, Bootstrap: o.hints, Manifest: raw}
+	if len(i.Bootstrap) == 0 {
+		a, err := readAdmin(o.dir)
+		if err != nil {
+			return err
+		}
+		i.Bootstrap = a.Bootstrap
+	}
+	priv, err := c.loadKey(nodeKeyPath(o.dir, name))
+	switch {
+	case err == nil:
+		same := keys.PublicHex(priv) == pub
+		i.Key = hex.EncodeToString(priv.Seed())
+		clear(priv)
+		if !same {
+			return fmt.Errorf("keys/%s.key differs from the key of %s in network.signed", name, name)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	pass, err := c.newPassphrase(o)
+	if err != nil {
+		return err
+	}
+	data, err := i.Seal(pass)
+	clear(pass)
+	if err != nil {
+		return err
+	}
+	out := o.out
+	if out == "" {
+		out = filepath.Join(o.dir, name+".invite")
+	}
+	if err = statefile.Write(out, data, 0600); err != nil {
+		return err
+	}
+	if len(i.Bootstrap) == 0 {
+		fmt.Fprintln(c.stderr, "Warning: the invite has no bootstrap addresses; the node will find other members only via multicast in the LAN")
+	}
+	if !strings.Contains(strings.Join(i.Bootstrap, " "), "?key=") {
+		fmt.Fprintln(c.stderr, "No bootstrap address pins a member key: after the node joins, run yggtail net publish so the network learns its key")
+	}
+	fmt.Fprintln(c.stderr, "Send the passphrase over a different channel than the invite file.")
+	if i.Key == "" {
+		fmt.Fprintf(c.stderr, "The invite has no node key: the node joins with yggtail join %s --key <its node.key>\n", filepath.Base(out))
+	}
+	return c.print(o, "Wrote "+out, map[string]any{"file": out, "name": name, "key": i.Key != ""})
+}

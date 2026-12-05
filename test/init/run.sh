@@ -12,10 +12,12 @@ trap cleanup EXIT
 cd "$repo"
 CGO_ENABLED=0 go build -o "$work/yggtail" ./cmd/yggtail
 key=$("$work/yggtail" keygen --out "$work/node.key" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
 for id in a1b2c3 d4e5f6; do
     mkdir "$work/$id"
     "$work/yggtail" net init --dir "$work/$id" --id "$id" --base-domain mesh.test
     "$work/yggtail" net add-node --dir "$work/$id" --name testnode --key "$key"
+    "$work/yggtail" net invite --dir "$work/$id" --name testnode --passphrase-file "$work/pass"
 done
 
 if [[ $# == 0 ]]; then set -- systemd openrc busybox; fi

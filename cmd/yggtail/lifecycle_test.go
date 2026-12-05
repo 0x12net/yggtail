@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,15 +21,32 @@ import (
 
 type fixture struct {
 	cli
-	out, err bytes.Buffer
+	in, out, err bytes.Buffer
+	tty          []string // answers of the fake terminal
 }
 
 func testCLI(t *testing.T) *fixture {
 	t.Helper()
 	f := new(fixture)
 	d := t.TempDir()
-	f.cli = cli{&f.out, &f.err, filepath.Join(d, "state"), filepath.Join(d, "etc"), filepath.Join(d, "run"), filepath.Join(d, "init"), filepath.Join(d, "resolv.conf")}
+	f.cli = cli{&f.in, &f.out, &f.err, filepath.Join(d, "state"), filepath.Join(d, "etc"), filepath.Join(d, "run"), filepath.Join(d, "init"), filepath.Join(d, "resolv.conf"), f.answer}
 	return f
+}
+func (f *fixture) answer(string) ([]byte, error) {
+	if len(f.tty) == 0 {
+		return nil, errors.New("no terminal")
+	}
+	pass := f.tty[0]
+	f.tty = f.tty[1:]
+	return []byte(pass), nil
+}
+func passFile(t *testing.T, pass string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "pass")
+	if err := os.WriteFile(path, []byte(pass+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 func (f *fixture) call(t *testing.T, code int, cmd string, args ...string) string {
 	t.Helper()
@@ -85,7 +103,10 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err != nil || !bytes.Contains(b, []byte("Network operators' notes")) {
 		t.Fatal("lost comments", err)
 	}
-	f.call(t, 0, "join", "--manifest", signed, "--key", nodeFile, "--no-start")
+	pass := passFile(t, "invite passphrase")
+	f.call(t, 0, "net invite", "--dir", d, "--name", "a1", "--passphrase-file", pass)
+	inviteFile := filepath.Join(d, "a1.invite")
+	f.call(t, 0, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass)
 	dir := filepath.Join(f.state, "a1b2c3")
 	s, err := trust.Open(dir)
 	if err != nil {
@@ -99,7 +120,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err != nil || !bytes.Contains(conf, []byte(`system: "off"`)) {
 		t.Fatal("resolved mode", err)
 	}
-	f.call(t, 3, "join", "--manifest", signed, "--key", nodeFile, "--no-start")
+	f.call(t, 3, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass)
 	l, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +175,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(d, "admin.hjson"), []byte(`{bootstrap:["`+hint+`"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	invite := f.call(t, 0, "net invite", "--dir", d)
+	f.call(t, 0, "net invite", "--dir", d, "--name", "a1", "--passphrase-file", pass)
 	g := testCLI(t)
 	if err = os.MkdirAll(filepath.Dir(g.configFile("a1b2c3")), 0755); err != nil {
 		t.Fatal(err)
@@ -162,7 +183,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err = os.WriteFile(g.configFile("a1b2c3"), []byte("existing"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if out := g.call(t, 0, "join", invite, "--key", nodeFile, "--no-start"); !strings.Contains(out, key.Key) {
+	if out := g.call(t, 0, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass, "--json"); !strings.Contains(out, key.Key) {
 		t.Fatal(out)
 	}
 	b, err = os.ReadFile(g.configFile("a1b2c3"))
@@ -178,8 +199,8 @@ func TestOfflineLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, m, _ = s.Snapshot()
-	if m != nil {
-		t.Fatal("keyless invite did not create pending state")
+	if m == nil || m.Nodes[0].Name != "a1" {
+		t.Fatal("the invite manifest was not stored")
 	}
 	// Verify detects tampering and does not write the source.
 	var envelope manifest.Envelope

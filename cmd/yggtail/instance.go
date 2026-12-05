@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -48,45 +49,29 @@ func (c cli) runNode(o options) error {
 }
 
 func (c cli) join(o options) error {
-	if (o.file == "") == (len(o.args) == 0) {
-		return usage("supply one invite or --manifest")
-	}
-	var i invite.Invite
-	var m *manifest.Manifest
-	var raw []byte
+	var data []byte
 	var err error
-	if o.file != "" {
-		if o.passFile != "" {
-			return usage("--passphrase-file requires an encrypted invite")
-		}
-		m, raw, err = localManifest(o.file)
-		if err != nil {
-			return err
-		}
-		i.ID = m.Network.ID
-		i.RootKeys = m.RootKeys
+	if o.args[0] == "-" {
+		data, err = io.ReadAll(io.LimitReader(c.stdin, invite.MaxFile+1))
 	} else {
-		if invite.IsEncrypted(o.args[0]) {
-			var pass []byte
-			if o.passFile == "" {
-				pass, err = promptPassphrase()
-			} else {
-				pass, err = passphraseFile(o.passFile)
-			}
-			if err != nil {
-				return err
-			}
-			i, err = invite.DecodeEncrypted(o.args[0], pass)
-			clear(pass)
-		} else {
-			if o.passFile != "" {
-				return usage("--passphrase-file requires an encrypted invite")
-			}
-			i, err = invite.Decode(o.args[0])
-		}
-		if err != nil {
-			return err
-		}
+		data, err = readLimited(o.args[0], invite.MaxFile+1)
+	}
+	if err != nil {
+		return err
+	}
+	var pass []byte
+	if o.passFile != "" {
+		pass, err = passphraseFile(o.passFile)
+	} else {
+		pass, err = c.prompt("Invite passphrase: ")
+	}
+	if err != nil {
+		return err
+	}
+	i, m, err := invite.Open(data, pass)
+	clear(pass)
+	if err != nil {
+		return err
 	}
 	target := filepath.Join(c.state, i.ID)
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
@@ -96,33 +81,25 @@ func (c cli) join(o options) error {
 		return err
 	}
 	var key ed25519.PrivateKey
-	if i.Key != "" {
-		if o.key != "" {
-			return usage("--key cannot be combined with an invite containing a key")
-		}
+	switch {
+	case i.Key != "" && o.key != "":
+		return usage("--key cannot be combined with an invite containing a key")
+	case i.Key != "":
 		seed, _ := hex.DecodeString(i.Key)
 		key = ed25519.NewKeyFromSeed(seed)
 		clear(seed)
-	} else if o.key != "" {
-		key, err = c.loadKey(o.key)
-	} else {
-		key, err = keys.Generate()
-	}
-	if err != nil {
-		return err
-	}
-	pub := keys.PublicHex(key)
-	if m != nil {
-		found := false
-		for _, n := range m.Nodes {
-			if n.Key == pub {
-				found = true
-				break
-			}
+	case o.key == "":
+		return usage("the invite has no node key: supply the node's key with --key")
+	default:
+		if key, err = c.loadKey(o.key); err != nil {
+			return err
 		}
-		if !found {
-			return fmt.Errorf("node public key %s is missing from manifest; generate a reusable key with yggtail keygen --out node.key, add its public key and join with --key node.key", pub)
-		}
+	}
+	defer clear(key)
+	want, _ := invite.NodeKey(m, i.Name)
+	if pub := keys.PublicHex(key); pub != want {
+		wantKey, _ := keys.ParsePublic(want)
+		return fmt.Errorf("the node key %s does not belong to %s: the manifest expects %s", keys.Fingerprint(key.Public().(ed25519.PublicKey)), i.Name, keys.Fingerprint(wantKey))
 	}
 	if err = os.MkdirAll(c.state, 0700); err != nil {
 		return err
@@ -132,16 +109,14 @@ func (c cli) join(o options) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err = trust.Initialize(stage, i.ID, i.RootKeys); err != nil {
+	if err = trust.Initialize(stage, i.ID, m.RootKeys); err != nil {
 		return err
 	}
 	if err = keys.Save(filepath.Join(stage, "node.key"), key); err != nil {
 		return err
 	}
-	if raw != nil {
-		if err = statefile.Write(filepath.Join(stage, "manifest.signed"), raw, 0600); err != nil {
-			return err
-		}
+	if err = statefile.Write(filepath.Join(stage, "manifest.signed"), i.Manifest, 0600); err != nil {
+		return err
 	}
 	if len(i.Bootstrap) > 0 {
 		cache, err := json.Marshal(map[string]any{"v": 1, "bootstrap": i.Bootstrap, "records": map[string]any{}, "dial": map[string]any{}})
@@ -161,18 +136,24 @@ func (c cli) join(o options) error {
 	if err = syncDir(c.state); err != nil {
 		return err
 	}
-	fp := keys.Fingerprint(key.Public().(ed25519.PublicKey))
-	msg := "Joined network " + i.ID
-	if m == nil && i.Key == "" {
-		msg += ". Send this to the admin: " + pub + " " + fp
-	}
-	if err = c.print(o, msg, map[string]string{"id": i.ID, "key": pub, "fp": fp}); err != nil {
+	pub, fp := keys.PublicHex(key), keys.Fingerprint(key.Public().(ed25519.PublicKey))
+	if err = c.print(o, "Joined network "+i.ID+" as "+i.Name, map[string]string{"id": i.ID, "name": i.Name, "key": pub, "fp": fp}); err != nil {
 		return err
 	}
 	if !o.nostart {
 		return c.startService(i.ID)
 	}
 	return nil
+}
+
+// readLimited reads at most limit bytes of a file.
+func readLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }

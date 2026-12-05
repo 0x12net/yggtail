@@ -1,4 +1,4 @@
-// Package invite encodes offline invitations to join a network.
+// Package invite encodes the passphrase-encrypted invite files that let a node join a network.
 package invite
 
 import (
@@ -6,31 +6,57 @@ import (
 	"crypto/cipher"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/scrypt"
-	"io"
-	"net/url"
-
-	"strings"
 )
 
-const prefix = "yggtail://join/"
-const encryptedPrefix = "yggtail://join-enc/"
-const saltLen = 16
+const (
+	// MaxFile is the largest invite file accepted.
+	MaxFile = 128 * 1024
+	// MinPassphrase is the minimum passphrase length in characters.
+	MinPassphrase = 8
+	saltLen       = 16
+	log2N         = 16
+)
 
+const additional = "yggtail-invite-v1"
+
+// Invite is the decrypted content of an invite file.
 type Invite struct {
-	Key       string   `json:"key,omitempty"`
 	V         int      `json:"v"`
 	ID        string   `json:"id"`
+	Name      string   `json:"name"`
 	RootKeys  []string `json:"root_keys"`
 	Bootstrap []string `json:"bootstrap"`
+	Manifest  []byte   `json:"manifest"`
+	Key       string   `json:"key,omitempty"`
+}
+
+type kdf struct {
+	Alg   string `json:"alg"`
+	Log2N int    `json:"log2n"`
+	R     int    `json:"r"`
+	P     int    `json:"p"`
+}
+
+type file struct {
+	V     int    `json:"v"`
+	KDF   kdf    `json:"kdf"`
+	Salt  []byte `json:"salt"`
+	Nonce []byte `json:"nonce"`
+	CT    []byte `json:"ct"`
 }
 
 // ValidateURI checks a bootstrap hint: a quic or tls URI with an optional
@@ -52,116 +78,156 @@ func validPin(query string) bool {
 	return ok && err == nil && len(b) == ed25519.PublicKeySize && key == strings.ToLower(key)
 }
 
-func (i Invite) validate() error {
-	if i.Key != "" {
-		seed, err := hex.DecodeString(i.Key)
-		if err != nil || len(seed) != ed25519.SeedSize || i.Key != strings.ToLower(i.Key) {
-			return errors.New("invalid invite node key")
+// NodeKey returns the key of the named node in m.
+func NodeKey(m *manifest.Manifest, name string) (string, bool) {
+	for _, n := range m.Nodes {
+		if n.Name == name {
+			return n.Key, true
 		}
 	}
+	return "", false
+}
+
+// Check validates the invite and verifies its manifest against its root keys.
+func (i Invite) Check() (*manifest.Manifest, error) {
 	if i.V != 1 || !manifest.ValidID(i.ID) {
-		return errors.New("invalid invite version or network id")
+		return nil, errors.New("invalid invite version or network id")
 	}
 	if err := manifest.ValidateRoots(i.RootKeys); err != nil {
-		return err
+		return nil, err
 	}
 	if len(i.Bootstrap) > 8 {
-		return errors.New("too many bootstrap URIs")
+		return nil, errors.New("too many bootstrap URIs")
 	}
 	for _, u := range i.Bootstrap {
 		if err := ValidateURI(u); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	m, _, err := manifest.Verify(i.Manifest, i.RootKeys)
+	if err != nil {
+		return nil, fmt.Errorf("invite manifest: %w", err)
+	}
+	if m.Network.ID != i.ID {
+		return nil, errors.New("invite manifest belongs to another network")
+	}
+	pub, ok := NodeKey(m, i.Name)
+	if !ok {
+		return nil, fmt.Errorf("node %q is not in the invite manifest", i.Name)
+	}
+	if i.Key != "" {
+		seed, err := hex.DecodeString(i.Key)
+		if err != nil || len(seed) != ed25519.SeedSize || i.Key != strings.ToLower(i.Key) {
+			return nil, errors.New("invalid invite node key")
+		}
+		priv := ed25519.NewKeyFromSeed(seed)
+		clear(seed)
+		defer clear(priv)
+		if keys.PublicHex(priv) != pub {
+			return nil, fmt.Errorf("invite key differs from the key of %s in the manifest", i.Name)
+		}
+	}
+	return m, nil
 }
 
-func (i Invite) Encode() (string, error) { return i.encode(nil) }
-func (i Invite) EncodeEncrypted(passphrase []byte) (string, error) {
-	if len(passphrase) == 0 {
-		return "", errors.New("empty invite passphrase")
+// Seal validates the invite and encrypts it with the passphrase.
+func (i Invite) Seal(pass []byte) ([]byte, error) {
+	if utf8.RuneCount(pass) < MinPassphrase {
+		return nil, fmt.Errorf("the passphrase must be at least %d characters", MinPassphrase)
 	}
-	return i.encode(passphrase)
-}
-func (i Invite) encode(passphrase []byte) (string, error) {
-	if err := i.validate(); err != nil {
-		return "", err
+	if _, err := i.Check(); err != nil {
+		return nil, err
 	}
 	if i.Bootstrap == nil {
 		i.Bootstrap = []string{}
 	}
-	payload, err := json.Marshal(i)
+	plain, err := json.Marshal(i)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if passphrase == nil {
-		return prefix + base64.RawURLEncoding.EncodeToString(payload), nil
+	defer clear(plain)
+	f := file{V: 1, KDF: kdf{"scrypt", log2N, 8, 1}, Salt: make([]byte, saltLen), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
+	if _, err := rand.Read(f.Salt); err != nil {
+		return nil, err
 	}
-	header := make([]byte, saltLen+chacha20poly1305.NonceSizeX)
-	if _, err := rand.Read(header); err != nil {
-		return "", err
+	if _, err := rand.Read(f.Nonce); err != nil {
+		return nil, err
 	}
-	aead, err := cipherFor(passphrase, header[:saltLen])
+	aead, err := f.cipher(pass)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	data := aead.Seal(header, header[saltLen:], payload, []byte("yggtail-invite-v1"))
-	return encryptedPrefix + base64.RawURLEncoding.EncodeToString(data), nil
+	f.CT = aead.Seal(nil, f.Nonce, plain, f.ad())
+	out, err := json.Marshal(f)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > MaxFile {
+		return nil, errors.New("invite file exceeds 128 KiB")
+	}
+	return append(out, '\n'), nil
 }
-func cipherFor(pass, salt []byte) (cipher.AEAD, error) {
-	k, err := scrypt.Key(pass, salt, 32768, 8, 1, chacha20poly1305.KeySize)
+
+func (f file) ad() []byte {
+	return append([]byte(additional), byte(f.KDF.Log2N), byte(f.KDF.R), byte(f.KDF.P))
+}
+
+func (f file) cipher(pass []byte) (cipher.AEAD, error) {
+	k, err := scrypt.Key(pass, f.Salt, 1<<f.KDF.Log2N, f.KDF.R, f.KDF.P, chacha20poly1305.KeySize)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(k)
 	return chacha20poly1305.NewX(k)
 }
-func IsEncrypted(s string) bool       { return strings.HasPrefix(s, encryptedPrefix) }
-func Decode(s string) (Invite, error) { return decode(s, nil) }
-func DecodeEncrypted(s string, pass []byte) (Invite, error) {
-	if !IsEncrypted(s) || len(pass) == 0 {
-		return Invite{}, errors.New("expected an encrypted invite and passphrase")
-	}
-	return decode(s, pass)
-}
-func decode(s string, pass []byte) (Invite, error) {
-	var i Invite
-	kind := prefix
-	if IsEncrypted(s) {
-		kind = encryptedPrefix
-		if len(pass) == 0 {
-			return i, errors.New("passphrase required for this invite")
-		}
-	}
-	b64, ok := strings.CutPrefix(s, kind)
-	if !ok || len(b64) > 8192 {
-		return i, errors.New("invalid invite format")
-	}
-	data, err := base64.RawURLEncoding.Strict().DecodeString(b64)
-	if err != nil {
-		return i, errors.New("invalid invite encoding")
-	}
-	if kind == encryptedPrefix {
-		const head = saltLen + chacha20poly1305.NonceSizeX
-		if len(data) < head+chacha20poly1305.Overhead {
-			return i, errors.New("truncated encrypted invite")
-		}
-		aead, err := cipherFor(pass, data[:saltLen])
-		if err != nil {
-			return i, err
-		}
-		data, err = aead.Open(nil, data[saltLen:head], data[head:], []byte("yggtail-invite-v1"))
-		if err != nil {
-			return i, errors.New("invite authentication failed")
-		}
-	}
+
+func strict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&i); err != nil {
-		return Invite{}, errors.New("invalid invite payload")
+	if err := dec.Decode(v); err != nil {
+		return err
 	}
 	if dec.Decode(new(any)) != io.EOF {
-		return i, errors.New("unexpected data after invite")
+		return errors.New("unexpected data after JSON")
 	}
-	return i, i.validate()
+	return nil
+}
+
+// Open decrypts an invite file and verifies its content.
+func Open(data, pass []byte) (Invite, *manifest.Manifest, error) {
+	var i Invite
+	if len(data) > MaxFile {
+		return i, nil, errors.New("invite file exceeds 128 KiB")
+	}
+	var f file
+	if err := strict(data, &f); err != nil {
+		return i, nil, fmt.Errorf("invalid invite file: %w", err)
+	}
+	k := f.KDF
+	if f.V != 1 || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 18 || k.R != 8 || k.P != 1 {
+		return i, nil, errors.New("unsupported invite file version or KDF parameters")
+	}
+	if len(f.Salt) != saltLen || len(f.Nonce) != chacha20poly1305.NonceSizeX || len(f.CT) < chacha20poly1305.Overhead {
+		return i, nil, errors.New("invalid invite salt, nonce or ciphertext")
+	}
+	if len(pass) == 0 {
+		return i, nil, errors.New("empty invite passphrase")
+	}
+	aead, err := f.cipher(pass)
+	if err != nil {
+		return i, nil, err
+	}
+	plain, err := aead.Open(nil, f.Nonce, f.CT, f.ad())
+	if err != nil {
+		return i, nil, errors.New("wrong passphrase or damaged invite file")
+	}
+	defer clear(plain)
+	if err := strict(plain, &i); err != nil {
+		return Invite{}, nil, errors.New("invalid invite payload")
+	}
+	m, err := i.Check()
+	if err != nil {
+		return Invite{}, nil, err
+	}
+	return i, m, nil
 }

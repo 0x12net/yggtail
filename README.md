@@ -4,14 +4,21 @@ yggtail runs a private IPv6 mesh on Linux. Each instance pins the root keys of o
 
 ## Joining a Linux node
 
-On the admin machine, create a network with `yggtail net init --base-domain mesh.home`. For its first member, generate a key on the node with `yggtail keygen --out node.key`, register the printed public key with `yggtail net add-node --name gateway --key <public-key>`, then transfer `network.signed` to the node and run `yggtail join --manifest network.signed --key node.key`.
+Every node joins with an invite file, including the first node of a network. See [docs/usage.md](docs/usage.md) for the full command reference.
 
-For another member, use either invitation mode.
+On the admin machine:
 
-- To keep the private key on the new machine, issue `yggtail net invite --bootstrap <gateway-uri>`. Run `yggtail join <invite>` on the machine, add its printed public key on the admin machine, and publish the updated manifest.
-- To pre-register an identity, run `yggtail net add-node --name laptop --generate-key --bootstrap <gateway-uri> --passphrase-file secret.txt`. Transfer the resulting invite privately and enter `yggtail join <invite>` on the laptop. It prompts for the passphrase. Supply `--passphrase-file` for unattended joins. A generated, unencrypted invitation carries the node's private key in reversible form.
+```sh
+yggtail net init --base-domain mesh.home          # root.key, network.hjson
+yggtail net add-node --name gateway --generate-key # signs; the key goes to keys/gateway.key
+yggtail net invite --name gateway                  # asks for a passphrase twice, writes gateway.invite
+```
 
-An optional `admin.hjson` in the admin working directory supplies default bootstrap addresses, for example `{bootstrap:["quic://gateway.example.net:23235"]}`. After a membership change, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait`. An invited member becomes active once it receives a signed manifest containing its public key.
+Copy `gateway.invite` to the node and send the passphrase (at least 8 characters) over a different channel. On the node, run `yggtail join gateway.invite`; it asks for the passphrase on the terminal, or reads it from `--passphrase-file`. `yggtail join - < gateway.invite` reads the file from stdin. The invite carries the signed manifest, so the node starts `active`.
+
+A node whose private key must never leave it runs `yggtail keygen --out node.key` and sends the printed public key to the admin, who runs `yggtail net add-node --name nas --key <public-key>` and `yggtail net invite --name nas`. The node joins with `yggtail join nas.invite --key node.key`.
+
+`net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson` in the admin working directory, for example `{bootstrap:["quic://gateway.example.net:23235"]}`. `net remove-node` also deletes `keys/<name>.key`. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
 
 ## Rotating a root key
 

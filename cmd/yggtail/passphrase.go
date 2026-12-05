@@ -26,7 +26,9 @@ func passphraseFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func promptPassphrase() (pass []byte, err error) {
+// promptPassphrase reads a passphrase from /dev/tty with echo off, so stdin
+// can carry the invite file.
+func promptPassphrase(label string) (pass []byte, err error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return nil, errors.New("cannot open terminal to read passphrase: use --passphrase-file")
@@ -52,7 +54,7 @@ func promptPassphrase() (pass []byte, err error) {
 		}
 		_, _ = fmt.Fprintln(tty)
 	}()
-	if _, err := fmt.Fprint(tty, "Invite passphrase: "); err != nil {
+	if _, err := fmt.Fprint(tty, label); err != nil {
 		return nil, err
 	}
 	type readResult struct {

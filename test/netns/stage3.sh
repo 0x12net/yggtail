@@ -43,19 +43,25 @@ for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
 done
+printf '%s\n' 'test fixture passphrase' > "$work/pass"
+invite(){ admin invite --name "$1" --passphrase-file "$work/pass" --out "$work/$1/node.invite" >/dev/null; }
 key[pub1]=$(node pub1 keygen --out "$work/pub1/key" --json | jq -er .key)
 admin add-node --name pub1 --key "${key[pub1]}"
+invite pub1
+node pub1 join "$work/pub1/node.invite" --key "$work/pub1/key" --passphrase-file "$work/pass" --no-start
 # Task 6.3: invites carry a bootstrap hint pinned to pub1, dialed pinned by joining nodes.
 echo "{bootstrap:[\"tls://203.0.113.10:23235?key=${key[pub1]}\"]}" > "$work/admin/admin.hjson"
-node pub1 join --manifest "$work/admin/network.signed" --key "$work/pub1/key" --no-start
-# First an invite with an administrator-generated seed, then a locally generated key.
-printf '%s\n' 'test fixture passphrase' > "$work/pass"
-invite=$(admin add-node --name a1 --generate-key --passphrase-file "$work/pass")
-key[a1]=$(node a1 join "$invite" --passphrase-file "$work/pass" --no-start --json | jq -er .key)
-invite=$(admin invite)
+# First a node with an administrator-generated key, then locally generated keys.
+admin add-node --name a1 --generate-key
+invite a1
+key[a1]=$(node a1 join "$work/a1/node.invite" --passphrase-file "$work/pass" --no-start --json | jq -er .key)
 for n in a2 b1; do
-    key[$n]=$(node "$n" join "$invite" --no-start --json | jq -er .key)
+    key[$n]=$(node "$n" keygen --out "$work/$n/key" --json | jq -er .key)
     admin add-node --name "$n" --key "${key[$n]}"
+done
+for n in a2 b1; do
+    invite "$n"
+    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass" --no-start
 done
 for n in "${nodes[@]}"; do
     # Disable multicast here to exercise endpoint-driven dialing in isolation.
