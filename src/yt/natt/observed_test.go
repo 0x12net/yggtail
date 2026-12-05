@@ -75,6 +75,29 @@ func TestClassifyMultipleSockets(t *testing.T) {
 	}
 }
 
+func TestTLSObservationNeedsTwoObservers(t *testing.T) {
+	now := time.Now()
+	seen := netip.MustParseAddrPort("198.51.100.9:23235")
+	tls := func(source string) Observation {
+		return Observation{Source: netip.MustParseAddr(source), Address: seen, Transport: "tls", At: now}
+	}
+	for _, c := range []struct {
+		name string
+		rows []Observation
+		want []string
+	}{
+		{"one observer", []Observation{tls("203.0.113.1")}, nil},
+		{"same observer twice", []Observation{tls("203.0.113.1"), tls("::ffff:203.0.113.1")}, nil},
+		{"two observers", []Observation{tls("203.0.113.1"), tls("203.0.113.2")}, []string{"tls://" + seen.String()}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, ad, _ := Summarize(c.rows, nil, nil, []uint16{23235}, now); !slices.Equal(ad, c.want) {
+				t.Fatalf("got %v, want %v", ad, c.want)
+			}
+		})
+	}
+}
+
 func TestClassifySamePortOnSeparateInterfaces(t *testing.T) {
 	now := time.Now()
 	socketA := netip.MustParseAddrPort("192.168.1.2:23235")

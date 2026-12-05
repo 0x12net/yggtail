@@ -61,6 +61,7 @@ func Summarize(observations []Observation, local []netip.Addr, udp []netip.AddrP
 	}
 	candidateSet := map[netip.AddrPort]bool{}
 	advertisedSet := map[string]bool{}
+	tlsViews := map[netip.AddrPort]map[netip.Addr]bool{}
 	for _, o := range observations {
 		if now.Sub(o.At) > 11*time.Minute || !o.Address.IsValid() || !o.Source.IsValid() {
 			continue
@@ -81,8 +82,17 @@ func Summarize(observations []Observation, local []netip.Addr, udp []netip.AddrP
 			}
 		case "tls":
 			if slices.Contains(tcp, ap.Port()) {
-				advertisedSet["tls://"+ap.String()] = true
+				if tlsViews[ap] == nil {
+					tlsViews[ap] = map[netip.Addr]bool{}
+				}
+				tlsViews[ap][o.Source.Unmap()] = true
 			}
+		}
+	}
+	// A single observer must not place an arbitrary TLS address in the record.
+	for ap, sources := range tlsViews {
+		if len(sources) >= 2 {
+			advertisedSet["tls://"+ap.String()] = true
 		}
 	}
 	kinds := map[string]bool{}

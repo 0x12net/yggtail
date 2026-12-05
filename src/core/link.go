@@ -705,7 +705,8 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	return err
 }
 
-func (l *links) findSuitableIP(url *url.URL, fn func(hostname string, ip net.IP, port int) (net.Conn, error)) (net.Conn, error) {
+// yggtail: sintf is the dial interface (see peerAllowed).
+func (l *links) findSuitableIP(url *url.URL, sintf string, fn func(hostname string, ip net.IP, port int) (net.Conn, error)) (net.Conn, error) {
 	host, p, err := net.SplitHostPort(url.Host)
 	if err != nil {
 		return nil, err
@@ -714,7 +715,7 @@ func (l *links) findSuitableIP(url *url.URL, fn func(hostname string, ip net.IP,
 	if err != nil {
 		return nil, err
 	}
-	resp, err := net.LookupIP(host)
+	resp, err := lookupIP(host) // yggtail: replaceable in tests
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +731,7 @@ func (l *links) findSuitableIP(url *url.URL, fn func(hostname string, ip net.IP,
 			continue
 		case ip.IsInterfaceLocalMulticast():
 			continue
-		case l.core.config.peerFilter != nil && !l.core.config.peerFilter(ip):
+		case !l.peerAllowed(ip, sintf): // yggtail: also for resolved names; see peerAllowed
 			continue
 		}
 		ips = append(ips, ip)

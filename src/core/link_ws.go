@@ -106,7 +106,7 @@ func wsAcceptOptions(url *url.URL) *websocket.AcceptOptions {
 }
 
 func (l *linkWS) dial(ctx context.Context, url *url.URL, info linkInfo, options linkOptions) (net.Conn, error) {
-	return l.findSuitableIP(url, func(hostname string, ip net.IP, port int) (net.Conn, error) {
+	return l.findSuitableIP(url, info.sintf, func(hostname string, ip net.IP, port int) (net.Conn, error) { // yggtail: pass the dial interface
 		u := *url
 		u.Host = net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
 		addr := &net.TCPAddr{

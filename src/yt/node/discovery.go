@@ -263,6 +263,11 @@ func (n *runtimeNode) updateManager() {
 			}
 		}
 	}
+	n.manager.Update(records, n.cache.Bootstrap, localPrefixes())
+}
+
+// localPrefixes returns the dialable prefixes of this machine's interfaces.
+func localPrefixes() []netip.Prefix {
 	var local []netip.Prefix
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
@@ -271,5 +276,5 @@ func (n *runtimeNode) updateManager() {
 			local = append(local, p.Masked())
 		}
 	}
-	n.manager.Update(records, n.cache.Bootstrap, local)
+	return local
 }

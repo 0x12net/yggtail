@@ -21,7 +21,9 @@ func peerAllowed(ip net.IP) bool {
 		return false
 	}
 	a = a.Unmap()
-	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !overlay.Contains(a)
+	// Link-local is forbidden: core lets only interface-bound dials (multicast
+	// beacons) reach it.
+	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLinkLocalUnicast() && !overlay.Contains(a)
 }
 
 func listenerURIs(entries []string, defaultPort int) []string {

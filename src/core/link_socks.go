@@ -31,7 +31,7 @@ func (l *linkSOCKS) dial(ctx context.Context, url *url.URL, info linkInfo, optio
 		proxyAuth.Password, _ = url.User.Password()
 	}
 	tlsconfig := l.tls.config.Clone()
-	return l.findSuitableIP(url, func(hostname string, ip net.IP, port int) (net.Conn, error) {
+	return l.findSuitableIP(url, info.sintf, func(hostname string, ip net.IP, port int) (net.Conn, error) { // yggtail: pass the dial interface
 		hostport := net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
 		dialer, err := l.tcp.dialerFor(&net.TCPAddr{
 			IP:   ip,

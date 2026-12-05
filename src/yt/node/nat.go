@@ -342,12 +342,7 @@ func (n *runtimeNode) punch(from ed25519.PublicKey, sub byte, b []byte) {
 	if json.Unmarshal(b, &msg) != nil || len(msg.Candidates) > 16 {
 		return
 	}
-	candidates := []netip.AddrPort{}
-	for _, ap := range msg.Candidates {
-		if endpoints.Valid("quic://"+ap.String()) && !slices.Contains(candidates, ap) {
-			candidates = append(candidates, ap)
-		}
-	}
+	candidates := punchTargets(msg.Candidates, localPrefixes())
 	if len(candidates) == 0 {
 		return
 	}
@@ -376,6 +371,25 @@ func (n *runtimeNode) punch(from ed25519.PublicKey, sub byte, b []byte) {
 	n.punchActive[key] = true
 	n.natWorkers.Add(1)
 	go func() { defer n.natWorkers.Done(); n.probePeer(key, msg.N, candidates) }()
+}
+
+// punchTargets filters a peer's punch candidates with the endpoint host filter
+// and PeerFilter. Private and CGNAT candidates are kept only inside a prefix of
+// our own interfaces, so a member cannot aim probes and dials at arbitrary LAN
+// hosts.
+func punchTargets(offered []netip.AddrPort, local []netip.Prefix) []netip.AddrPort {
+	out := []netip.AddrPort{}
+	for _, ap := range offered {
+		ap = netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+		uri := "quic://" + ap.String()
+		if !endpoints.Valid(uri) || !peerAllowed(net.IP(ap.Addr().AsSlice())) || slices.Contains(out, ap) {
+			continue
+		}
+		if endpoints.Public(uri) || slices.ContainsFunc(local, func(p netip.Prefix) bool { return p.Contains(ap.Addr()) }) {
+			out = append(out, ap)
+		}
+	}
+	return out
 }
 func (n *runtimeNode) probePeer(key string, v uint64, candidates []netip.AddrPort) {
 	defer func() { n.mu.Lock(); delete(n.punchActive, key); n.mu.Unlock() }()
