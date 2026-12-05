@@ -20,6 +20,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/natt"
 )
 
@@ -63,7 +64,7 @@ func (n *runtimeNode) initNAT(ctx context.Context) {
 	n.punchActive = map[string]bool{}
 	n.mappingChanges = make(chan []string, 1)
 	if n.cfg.NAT.UPnP {
-		n.mapping = natt.StartMappings(ctx, n.id, listenerURIs(n.cfg.Listen, n.prefix[2]), func(a []string) {
+		n.mapping = natt.StartMappings(ctx, n.id, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), func(a []string) {
 			select {
 			case <-ctx.Done():
 			case n.mappingChanges <- a:
@@ -153,7 +154,7 @@ func (n *runtimeNode) summarize(local []netip.Addr) {
 		}
 	}
 	var tcp []uint16
-	for _, s := range listenerURIs(n.cfg.Listen, n.prefix[2]) {
+	for _, s := range listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)) {
 		u, _ := url.Parse(s)
 		port, _ := strconv.ParseUint(u.Port(), 10, 16)
 		if u.Scheme == "tls" {

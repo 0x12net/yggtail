@@ -170,7 +170,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 			for _, node := range m.Nodes {
 				k, _ := keys.ParsePublic(node.Key)
-				list = append(list, map[string]any{"address": net.IP(address.AddrForKeyWithPrefix(n.prefix, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": n.records[node.Key].Seq > 0, "online": online[node.Key]})
+				list = append(list, map[string]any{"address": net.IP(address.NodeAddr(n.raw, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": n.records[node.Key].Seq > 0, "online": online[node.Key]})
 			}
 		}
 		return list, nil

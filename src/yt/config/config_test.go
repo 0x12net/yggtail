@@ -54,7 +54,7 @@ func TestInvalid(t *testing.T) {
 }
 
 func TestEndpointConfig(t *testing.T) {
-	for _, input := range []string{`{listen:["::","[::]:443","quic://[::]:23100","tls://127.0.0.1:8443"]}`, `{advertise:["vpn.example.com","tls://203.0.113.5:443","tls://vpn.example.com:443"]}`, `{dns:{listen:"auto:5353", nameservers:["[2001:db8::1]:53","system"]}}`} {
+	for _, input := range []string{`{listen:["::","[::]:443","quic://[::]:23235","tls://127.0.0.1:8443"]}`, `{advertise:["vpn.example.com","tls://203.0.113.5:443","tls://vpn.example.com:443"]}`, `{dns:{listen:"auto:5353", nameservers:["[2001:db8::1]:53","system"]}}`} {
 		if _, err := Parse([]byte(input)); err != nil {
 			t.Errorf("%s: %v", input, err)
 		}

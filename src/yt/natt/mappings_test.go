@@ -37,10 +37,10 @@ func (r *busyRouter) AddAnyPortMappingCtx(context.Context, string, uint16, strin
 	return r.any, nil
 }
 func TestIGDPortConflicts(t *testing.T) {
-	b := binding{protocol: "UDP", port: 23100}
+	b := binding{protocol: "UDP", port: 23235}
 	local := netip.MustParseAddr("192.168.1.12")
-	for _, r := range []*busyRouter{{before: 23100}, {before: 23102}, {before: 23110, any: 49000}} {
-		got, err := addIGD(context.Background(), r, "3c", b, local)
+	for _, r := range []*busyRouter{{before: 23235}, {before: 23237}, {before: 23245, any: 49000}} {
+		got, err := addIGD(context.Background(), r, "a1b2c3", b, local)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -48,19 +48,19 @@ func TestIGDPortConflicts(t *testing.T) {
 		if r.any != 0 {
 			want = r.any
 		}
-		if got != want || r.lease != 3600 || r.desc != "yggtail-3c" {
+		if got != want || r.lease != 3600 || r.desc != "yggtail-a1b2c3" {
 			t.Fatal(got, r)
 		}
 		for i, port := range r.attempts {
-			if port != 23100+uint16(i) || i >= 10 {
+			if port != 23235+uint16(i) || i >= 10 {
 				t.Fatal(r.attempts)
 			}
 		}
 	}
 }
 func TestPublicMappingsUseOnlyIPv4CapableTransportListeners(t *testing.T) {
-	entries := []string{"tls://[::]:23100", "tls://[::]:23100", "quic://192.168.1.10:29000", "tls://127.0.0.1:1234", "quic://[2001:db8::1]:5000", "ws://192.168.1.10:80"}
-	want := []binding{{"TCP", netip.IPv6Unspecified(), 23100}, {"UDP", netip.MustParseAddr("192.168.1.10"), 29000}}
+	entries := []string{"tls://[::]:23235", "tls://[::]:23235", "quic://192.168.1.10:29000", "tls://127.0.0.1:1234", "quic://[2001:db8::1]:5000", "ws://192.168.1.10:80"}
+	want := []binding{{"TCP", netip.IPv6Unspecified(), 23235}, {"UDP", netip.MustParseAddr("192.168.1.10"), 29000}}
 	if got := parseBindings(entries); !slices.Equal(got, want) {
 		t.Fatal(got)
 	}

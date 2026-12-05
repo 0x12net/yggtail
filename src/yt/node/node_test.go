@@ -6,23 +6,29 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 )
 
 func TestPeerPolicy(t *testing.T) {
-	for _, s := range []string{"fd5a:3c00::1", "2fe::1", "300::1", "::1", "::", "ff02::1", "127.0.0.1", "0.0.0.0", "::ffff:127.2.3.4"} {
+	// This instance and another instance on the same machine.
+	overlay.Set(overlay.Scan(t.TempDir(), "a1b2c3", "d4e5f6"))
+	t.Cleanup(func() { overlay.Set(nil) })
+	for _, s := range []string{"fda1:b2c3::1", "fda1:b2c3:1234::1", "fdd4:e5f6::1", "2fe::1", "300::1", "::1", "::", "ff02::1", "127.0.0.1", "0.0.0.0", "::ffff:127.2.3.4"} {
 		if peerAllowed(net.ParseIP(s)) {
 			t.Errorf("allowed %s", s)
 		}
 	}
-	for _, s := range []string{"192.168.1.12", "203.0.113.2", "fe80::1"} {
+	for _, s := range []string{"192.168.1.12", "203.0.113.2", "fe80::1", "fda1:b2c4::1", "fd00::1"} {
 		if !peerAllowed(net.ParseIP(s)) {
 			t.Errorf("rejected %s", s)
 		}
 	}
 }
 func TestListenExpansion(t *testing.T) {
-	want := []string{"quic://[::]:23100", "tls://[::]:23100"}
-	if got := listenerURIs(nil, 0x3c); !reflect.DeepEqual(got, want) {
+	want := []string{"quic://[::]:23235", "tls://[::]:23235"}
+	if got := listenerURIs(nil, manifest.DefaultPort("a1b2c3")); !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
 	got := listenerURIs([]string{"[::1]:80", "tls://192.168.0.1:89"}, 0)

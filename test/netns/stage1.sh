@@ -34,8 +34,8 @@ node() {
 admin() { "$bin" net "$@" --dir "$work/admin"; }
 start() {
     local n=$1
-    printf '%s\n' '{"firewall":"none","log_level":"debug","dns":{"enabled":false,"systemd_resolved":"off"}}' > "$work/$n/etc/yggtail/3c/config.hjson"
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id 3c >"$work/$n.log" 2>&1 &
+    printf '%s\n' '{"firewall":"none","log_level":"debug","dns":{"enabled":false,"systemd_resolved":"off"}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 >"$work/$n.log" 2>&1 &
     pids+=("$!")
 }
 # All selected nodes must reach this revision within one shared deadline.
@@ -61,7 +61,7 @@ publish() {
     node "$1" net publish "$work/$1/update.signed"
 }
 declare -A pub addr
-admin init --id 3c --base-domain test.lab
+admin init --id a1b2c3 --base-domain test.lab
 for n in "${nodes[@]}"; do
     pub[$n]=$(node "$n" keygen --out "$work/$n/node.key" --json | jq -er .key)
     admin add-node --name "$n" --key "${pub[$n]}"
@@ -70,14 +70,14 @@ first=$(serial)
 cp "$work/admin/network.signed" "$work/pub1/first.signed"
 node pub1 join --manifest "$work/pub1/first.signed" --key "$work/pub1/node.key" --no-start
 start pub1
-invite=$(admin invite --bootstrap tls://203.0.113.10:23100 --json | jq -er .invite)
+invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --json | jq -er .invite)
 for n in a1 a2 b1; do
     node "$n" join "$invite" --key "$work/$n/node.key" --no-start
     start "$n"
 done
 await_state active "$first" "${nodes[@]}"
 for n in "${nodes[@]}"; do
-    addr[$n]=$(node "$n" status --json | jq -er '.self.address | select(startswith("fd5a:"))')
+    addr[$n]=$(node "$n" status --json | jq -er '.self.address | select(startswith("fda1:b2c3:"))')
 done
 ping_node() {
     local src=$1 dst=$2
@@ -95,11 +95,71 @@ for src in "${nodes[@]}"; do
     done
 done
 
+# Task 6.15: a second network on the same four machines. Each instance has its
+# own id, port (0x5a00 + last id byte), tun, address prefix and key.
+second=d4e5f6
+second_pids=()
+mkdir "$work/admin2"
+admin2() { "$bin" net "$@" --dir "$work/admin2"; }
+admin2 init --id "$second" --base-domain second.lab
+for n in "${nodes[@]}"; do
+    key2=$(node "$n" keygen --out "$work/$n/node2.key" --json | jq -er .key)
+    admin2 add-node --name "$n" --key "$key2"
+done
+cp "$work/admin2/network.signed" "$work/pub1/second.signed"
+node pub1 join --manifest "$work/pub1/second.signed" --key "$work/pub1/node2.key" --no-start
+invite2=$(admin2 invite --bootstrap tls://203.0.113.10:$((0x5af6)) --json | jq -er .invite)
+for n in a1 a2 b1; do node "$n" join "$invite2" --key "$work/$n/node2.key" --no-start; done
+for n in "${nodes[@]}"; do
+    printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false,"systemd_resolved":"off"}}' > "$work/$n/etc/yggtail/$second/config.hjson"
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id "$second" >"$work/$n-$second.log" 2>&1 &
+    second_pids+=("$!")
+done
+declare -A addr2
+deadline=$((SECONDS + 90))
+for n in "${nodes[@]}"; do
+    until result=$(node "$n" status --id "$second" --json 2>/dev/null) && jq -e '.state == "active" and .links_count > 0' <<< "$result" >/dev/null; do
+        if (( SECONDS >= deadline )); then echo "$n did not join the second network: $result" >&2; exit 1; fi
+        sleep .3
+    done
+    addr2[$n]=$(jq -er '.self.address | select(startswith("fdd4:e5f6:"))' <<< "$result")
+    for route in "yggtail-$second fdd4:e5f6::/32" "yggtail-a1b2c3 fda1:b2c3::/32"; do
+        set -- $route
+        until ip -n "$prefix-$n" -6 route show dev "$1" 2>/dev/null | grep -q "^$2 "; do
+            if (( SECONDS >= deadline )); then echo "$n: no route $2 on $1" >&2; ip -n "$prefix-$n" -6 route >&2; exit 1; fi
+            sleep .3
+        done
+    done
+    ip netns exec "$prefix-$n" nft list table inet "yggtail_$second" >/dev/null
+done
+for src in "${nodes[@]}"; do
+    for dst in "${nodes[@]}"; do
+        [[ $src == "$dst" ]] && continue
+        ok=
+        for attempt in {1..5}; do
+            if ip netns exec "$prefix-$src" ping -6 -n -W 2 -c 1 "${addr2[$dst]}" >/dev/null; then ok=1; break; fi
+        done
+        [[ -n $ok ]] || { echo "$src cannot reach $dst in the second network" >&2; exit 1; }
+    done
+done
+# The first network keeps working, and no link of either network runs over
+# the other network's overlay addresses.
+ping_node a1 b1
+ping_node b1 pub1
+for n in "${nodes[@]}"; do
+    node "$n" peers --id "$second" --json | jq -e 'all(.[]; (.remote_addr // "") | test("fda1:b2c3:|fdd4:e5f6:") | not)' >/dev/null
+    node "$n" peers --id a1b2c3 --json | jq -e 'all(.[]; (.remote_addr // "") | test("fda1:b2c3:|fdd4:e5f6:") | not)' >/dev/null
+done
+for pid in "${second_pids[@]}"; do kill "$pid"; done
+for pid in "${second_pids[@]}"; do wait "$pid" || true; done
+# Later steps address the first network without --id.
+for n in "${nodes[@]}"; do rm -rf "$work/$n/etc/yggtail/$second" "$work/$n/lib/yggtail/$second"; done
+
 # Give an unaffiliated fifth node underlay reachability to all four listeners.
 ip -n "$prefix-inet" addr add 203.0.113.1/24 dev br0
 ip -n "$prefix-inet" route add 192.168.1.0/24 via 203.0.113.21
 ip -n "$prefix-inet" route add 192.168.2.0/24 via 203.0.113.22
-rogue_invite=$(admin invite --bootstrap tls://203.0.113.10:23100 --bootstrap tls://192.168.1.10:23100 --bootstrap tls://192.168.1.11:23100 --bootstrap tls://192.168.2.10:23100 --json | jq -er .invite)
+rogue_invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --bootstrap tls://192.168.1.10:23235 --bootstrap tls://192.168.1.11:23235 --bootstrap tls://192.168.2.10:23235 --json | jq -er .invite)
 node inet join "$rogue_invite" --no-start
 start inet
 deadline=$((SECONDS + 90))

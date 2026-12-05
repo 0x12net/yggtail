@@ -18,6 +18,7 @@ import (
 	wire "github.com/miekg/dns"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 )
 
 type settings struct {
@@ -227,7 +228,6 @@ func systemServers() []string {
 
 func expand(inputs, network, system []string, own netip.AddrPort) []string {
 	var result []string
-	mesh := netip.MustParsePrefix("fd5a::/16")
 	for _, token := range inputs {
 		entries := []string{token}
 		switch token {
@@ -250,7 +250,7 @@ func expand(inputs, network, system []string, own netip.AddrPort) []string {
 			if ap == own {
 				continue
 			}
-			if token == "system" && (mesh.Contains(ip) || ip.String() == "127.0.0.53" || ip.String() == "127.0.0.54") {
+			if token == "system" && (overlay.Contains(ip) || ip.String() == "127.0.0.53" || ip.String() == "127.0.0.54") {
 				continue
 			}
 			v := ap.String()

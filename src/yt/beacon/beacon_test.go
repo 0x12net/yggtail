@@ -7,17 +7,17 @@ import (
 )
 
 func TestCodecAndRotation(t *testing.T) {
-	const port = 23100
+	const port = 23235
 	a, b := strings.Repeat("12", 32), strings.Repeat("34", 32)
-	codec := func(id byte, roots ...string) *Service {
+	codec := func(id [3]byte, roots ...string) *Service {
 		t.Helper()
-		s := &Service{id: id, ad: append([]byte(label), id)}
+		s := &Service{id: id, ad: append([]byte(label), id[:]...)}
 		if err := s.Update(roots); err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	old, rotation, newer, other := codec(0x3c, a), codec(0x3c, a, b), codec(0x3c, b), codec(0x3e, a)
+	old, rotation, newer, other := codec([3]byte{0xa1, 0xb2, 0xc3}, a), codec([3]byte{0xa1, 0xb2, 0xc3}, a, b), codec([3]byte{0xa1, 0xb2, 0xc3}, b), codec([3]byte{0xa1, 0xb2, 0xc5}, a)
 	pkts := rotation.encode(port)
 	if len(pkts) != 2 || len(pkts[0]) != 44 || bytes.Equal(pkts[0], rotation.encode(port)[0]) {
 		t.Fatal("invalid nonce or packet shape")

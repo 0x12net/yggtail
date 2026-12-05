@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hjson/hjson-go/v4"
 	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
@@ -48,8 +49,8 @@ func TestOfflineLifecycle(t *testing.T) {
 		t.Fatal(key, err)
 	}
 	f.call(t, 3, "keygen", "--out", nodeFile)
-	f.call(t, 0, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "3c")
-	f.call(t, 3, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "3c")
+	f.call(t, 0, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "a1b2c3")
+	f.call(t, 3, "net init", "--dir", d, "--base-domain", "Test.Lab", "--id", "a1b2c3")
 	source := filepath.Join(d, "network.hjson")
 	b, err := os.ReadFile(source)
 	if err != nil {
@@ -85,7 +86,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		t.Fatal("lost comments", err)
 	}
 	f.call(t, 0, "join", "--manifest", signed, "--key", nodeFile, "--no-start")
-	dir := filepath.Join(f.state, "3c")
+	dir := filepath.Join(f.state, "a1b2c3")
 	s, err := trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +95,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if m == nil || len(m.Nodes) != 1 || m.Nodes[0].Name != "a1" {
 		t.Fatal(m)
 	}
-	conf, err := os.ReadFile(f.configFile("3c"))
+	conf, err := os.ReadFile(f.configFile("a1b2c3"))
 	if err != nil || !bytes.Contains(conf, []byte(`systemd_resolved: "off"`)) {
 		t.Fatal("resolved mode", err)
 	}
@@ -107,7 +108,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err := unix.Flock(int(l.Fd()), unix.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, 3, "trust reset", "--id", "3c", "--root", pub)
+	f.call(t, 3, "trust reset", "--id", "a1b2c3", "--root", pub)
 	if err := unix.Flock(int(l.Fd()), unix.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
@@ -129,30 +130,30 @@ func TestOfflineLifecycle(t *testing.T) {
 	if m == nil {
 		t.Fatal("manifest missing after reset")
 	}
-	hint := "tls://192.0.2.8:23100"
+	hint := "tls://192.0.2.8:23235"
 	if err = os.WriteFile(filepath.Join(d, "admin.hjson"), []byte(`{bootstrap:["`+hint+`"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	invite := f.call(t, 0, "net invite", "--dir", d)
 	g := testCLI(t)
-	if err = os.MkdirAll(filepath.Dir(g.configFile("3c")), 0755); err != nil {
+	if err = os.MkdirAll(filepath.Dir(g.configFile("a1b2c3")), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(g.configFile("3c"), []byte("existing"), 0644); err != nil {
+	if err = os.WriteFile(g.configFile("a1b2c3"), []byte("existing"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if out := g.call(t, 0, "join", invite, "--key", nodeFile, "--no-start"); !strings.Contains(out, key.Key) {
 		t.Fatal(out)
 	}
-	b, err = os.ReadFile(g.configFile("3c"))
+	b, err = os.ReadFile(g.configFile("a1b2c3"))
 	if err != nil || string(b) != "existing" {
 		t.Fatal("overwrote config")
 	}
-	b, err = os.ReadFile(filepath.Join(g.state, "3c", "peers.cache"))
+	b, err = os.ReadFile(filepath.Join(g.state, "a1b2c3", "peers.cache"))
 	if err != nil || !bytes.Contains(b, []byte(hint)) {
 		t.Fatal(string(b), err)
 	}
-	s, err = trust.Open(filepath.Join(g.state, "3c"))
+	s, err = trust.Open(filepath.Join(g.state, "a1b2c3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,10 +184,10 @@ func TestOfflineLifecycle(t *testing.T) {
 func TestAdminClient(t *testing.T) {
 	f := testCLI(t)
 	path := filepath.Join(t.TempDir(), "s")
-	if err := os.MkdirAll(filepath.Dir(f.configFile("3c")), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(f.configFile("a1b2c3")), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(f.configFile("3c"), []byte(`{admin:"unix://`+path+`"}`), 0644); err != nil {
+	if err := os.WriteFile(f.configFile("a1b2c3"), []byte(`{admin:"unix://`+path+`"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	l, err := net.Listen("unix", path)
@@ -213,8 +214,29 @@ func TestAdminClient(t *testing.T) {
 		}
 		done <- json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"ok":true}`)})
 	}()
-	f.call(t, 0, "connect", "tls://example.org:23100", "--id", "3c", "--forget", "--json")
+	f.call(t, 0, "connect", "tls://example.org:23235", "--id", "a1b2c3", "--forget", "--json")
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+func TestNetInitRandomID(t *testing.T) {
+	f := testCLI(t)
+	ids := map[string]bool{}
+	for range 4 {
+		d := t.TempDir()
+		f.call(t, 0, "net init", "--dir", d, "--base-domain", "test.lab")
+		raw, err := os.ReadFile(filepath.Join(d, "network.hjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var head manifest.Manifest
+		if err := hjson.Unmarshal(raw, &head); err != nil || !manifest.ValidID(head.Network.ID) {
+			t.Fatalf("invalid id %q: %v", head.Network.ID, err)
+		}
+		ids[head.Network.ID] = true
+	}
+	if len(ids) < 2 {
+		t.Fatal("net init repeats ids", ids)
+	}
+	f.call(t, 2, "net init", "--dir", t.TempDir(), "--base-domain", "test.lab", "--id", "3c")
 }

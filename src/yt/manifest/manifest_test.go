@@ -8,16 +8,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
 func priv(b byte) ed25519.PrivateKey { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{b}, 32)) }
 func sample() *Manifest {
-	return &Manifest{Network: Network{ID: "3c", BaseDomain: "home.test", Serial: 1, Nameservers: []string{"1.1.1.1", "[::1]:53"}}, RootKeys: []string{keys.PublicHex(priv(0))}, Nodes: []Node{{Name: "nas", Key: keys.PublicHex(priv(1)), Tags: []string{"storage"}}, {Name: "pc", Key: keys.PublicHex(priv(2))}}, ACL: []Rule{{From: []string{"tag:storage"}, To: []string{"subnet:pc", "subnet:tag:storage", "subnet:*", "*"}, Ports: []string{"tcp/22", "udp/1-65535", "udp/*", "icmp", "*"}}}}
+	return &Manifest{Network: Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1, Nameservers: []string{"1.1.1.1", "[::1]:53"}}, RootKeys: []string{keys.PublicHex(priv(0))}, Nodes: []Node{{Name: "nas", Key: keys.PublicHex(priv(1)), Tags: []string{"storage"}}, {Name: "pc", Key: keys.PublicHex(priv(2))}}, ACL: []Rule{{From: []string{"tag:storage"}, To: []string{"subnet:pc", "subnet:tag:storage", "subnet:*", "*"}, Ports: []string{"tcp/22", "udp/1-65535", "udp/*", "icmp", "*"}}}}
 }
 func TestValidation(t *testing.T) {
 	tests := map[string]func(*Manifest){
-		"odd ID": func(m *Manifest) { m.Network.ID = "3d" }, "uppercase ID": func(m *Manifest) { m.Network.ID = "3C" }, "invalid id range": func(m *Manifest) { m.Network.ID = "100" },
+		"short ID": func(m *Manifest) { m.Network.ID = "3c" }, "uppercase ID": func(m *Manifest) { m.Network.ID = "A1B2C3" }, "long ID": func(m *Manifest) { m.Network.ID = "a1b2c3d4" }, "five-character ID": func(m *Manifest) { m.Network.ID = "a1b2c" }, "non-hex ID": func(m *Manifest) { m.Network.ID = "a1b2cg" },
+		"mesh nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"fda1:b2c3::53"} }, "mesh nameserver with port": func(m *Manifest) { m.Network.Nameservers = []string{"[fda1:b2c3:1abc::1]:5353"} },
 		"too many labels": func(m *Manifest) { m.Network.BaseDomain = strings.Repeat("a.", 10) + "a" }, "empty dns label": func(m *Manifest) { m.Network.BaseDomain = "x..y" }, "trailing dot": func(m *Manifest) { m.Network.BaseDomain = "x." },
 		"bad nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"example.test"} }, "many nameservers": func(m *Manifest) { m.Network.Nameservers = make([]string, 5) },
 		"zero serial": func(m *Manifest) { m.Network.Serial = 0 }, "no roots": func(m *Manifest) { m.RootKeys = nil }, "many roots": func(m *Manifest) { m.RootKeys = make([]string, 9) },
@@ -113,5 +115,64 @@ func TestSourceAndUnknownFields(t *testing.T) {
 	_, w, err = VerifyLocal(env)
 	if err != nil || !strings.Contains(strings.Join(w, " "), "network.future") {
 		t.Fatal(w, err)
+	}
+}
+
+func TestNetworkID(t *testing.T) {
+	seen := map[string]bool{}
+	for range 64 {
+		id, err := NewID()
+		if err != nil || !ValidID(id) {
+			t.Fatal(id, err)
+		}
+		seen[id] = true
+	}
+	if len(seen) < 60 {
+		t.Fatal("random ids repeat", len(seen))
+	}
+	for _, id := range []string{"000000", "ffffff", "a1b2c3", "0a0b0d"} {
+		if !ValidID(id) {
+			t.Error("rejected", id)
+		}
+	}
+	if raw, ok := RawID("a1b2c3"); !ok || raw != [3]byte{0xa1, 0xb2, 0xc3} {
+		t.Fatal(raw)
+	}
+	if p, _ := NetworkPrefix("a1b2c3"); p.String() != "fda1:b2c3::/32" {
+		t.Fatal(p)
+	}
+	if DefaultPort("a1b2c3") != 23235 || DefaultPort("0000ff") != 0x5aff {
+		t.Fatal("default port")
+	}
+	// A key in another network has the same hash bits under another prefix.
+	pub := priv(1).Public().(ed25519.PublicKey)
+	a, _ := NodeAddr("a1b2c3", pub)
+	b, _ := NodeAddr("d4e5f6", pub)
+	s, _ := NodeSubnet("a1b2c3", pub)
+	if a.String()[:9] != "fda1:b2c3" || b.String()[:9] != "fdd4:e5f6" || a.As16()[4] != b.As16()[4] || s.Bits() != 64 || s.Addr().As16()[4]>>4 != 1 {
+		t.Fatal(a, b, s)
+	}
+}
+
+func TestAddressCollisions(t *testing.T) {
+	realAddr, realSubnet := nodeAddr, nodeSubnet
+	t.Cleanup(func() { nodeAddr, nodeSubnet = realAddr, realSubnet })
+	// Every key maps to one address: the second node collides.
+	nodeAddr = func(id [3]byte, _ ed25519.PublicKey) *address.Address {
+		return realAddr(id, priv(9).Public().(ed25519.PublicKey))
+	}
+	if _, err := sample().Validate(); err == nil || !strings.Contains(err.Error(), "same address") {
+		t.Fatal(err)
+	}
+	nodeAddr = realAddr
+	nodeSubnet = func(id [3]byte, _ ed25519.PublicKey) *address.Subnet {
+		return realSubnet(id, priv(9).Public().(ed25519.PublicKey))
+	}
+	if _, err := sample().Validate(); err == nil || !strings.Contains(err.Error(), "same subnet") {
+		t.Fatal(err)
+	}
+	nodeSubnet = realSubnet
+	if _, err := sample().Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

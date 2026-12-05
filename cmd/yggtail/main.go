@@ -2,7 +2,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/hjson/hjson-go/v4"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
 var commands = []string{
@@ -48,10 +48,7 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-func validID(id string) bool {
-	b, err := hex.DecodeString(id)
-	return err == nil && len(b) == 1 && b[0]%2 == 0 && strings.ToLower(id) == id
-}
+func validID(id string) bool { return manifest.ValidID(id) }
 
 func instanceID(dir string) (string, error) {
 	entries, err := os.ReadDir(dir)

@@ -148,7 +148,7 @@ func (f Firewall) Apply(p *Policy) error {
 		return err
 	}
 	self, _ := derive(f.ID, f.Self)
-	mesh := netip.PrefixFrom(self.addr.Addr(), 23).Masked()
+	mesh, _ := manifest.NetworkPrefix(f.ID)
 	_, err = netlink.ConntrackDeleteFilters(netlink.ConntrackTable, netlink.FAMILY_V6, revoke{mesh, self, p, f.DNSPort})
 	if err != nil {
 		return fmt.Errorf("revoke conntrack: %w", err)

@@ -4,14 +4,14 @@
   # Each element is a full URI (quic | tls) or a shorthand:
   #   "<address>"         → quic and tls on this address, default port
   #   "<address>:<port>"  → quic and tls on this address and port
-  # The default port is 0x5a00 + network id (23100 for "3c").
+  # The default port is 0x5a00 + last byte of the network id (23235 for "a1b2c3").
   # Empty = ["::"] = all IPv4 and IPv6 addresses, default port.
   # Behind a reverse proxy (nginx, HAProxy): the proxy passes TLS through by SNI
   # to the tls listener; announce it via advertise as tls://<name>:443.
   # Examples:
   #   ["192.168.1.10"]                    LAN only
   #   ["[::]:443"]                        quic and tls on 443
-  #   ["quic://[::]:23100"]               QUIC only, no tls
+  #   ["quic://[::]:23235"]               QUIC only, no tls
   listen: []
 
   # ─── Advertised addresses ─────────────────────────────────────────────
@@ -22,7 +22,7 @@
   # (expands to quic and tls; without a port, the listener's port is used).
   # Examples:
   #   ["vpn.example.com"]                 DDNS name, ports same as the listeners
-  #   ["tls://203.0.113.5:443"]           router forwards 443 → 23100
+  #   ["tls://203.0.113.5:443"]           router forwards 443 → 23235
   #   ["tls://vpn.example.com:443"]       node behind nginx/HAProxy (SNI passthrough)
   advertise: []
 
@@ -59,7 +59,7 @@
 
   # ─── Network interface ────────────────────────────────────────────────
   tun: {
-    # Interface name. Empty = yggtail-<id>, e.g. yggtail-3c.
+    # Interface name. Empty = yggtail-<id>, e.g. yggtail-a1b2c3.
     name: ""
     # MTU. 65535 is the upstream value for Linux; minimum 1280.
     mtu: 65535

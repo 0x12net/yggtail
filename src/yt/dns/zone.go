@@ -3,15 +3,14 @@ package dns
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	wire "github.com/miekg/dns"
-	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
@@ -30,27 +29,22 @@ type zone struct {
 }
 
 func newZone(m *manifest.Manifest) (*zone, error) {
-	id, err := strconv.ParseUint(m.Network.ID, 16, 8)
-	if err != nil {
-		return nil, err
+	network, ok := manifest.NetworkPrefix(m.Network.ID)
+	if !ok {
+		return nil, errors.New("invalid network id")
 	}
-	prefix := []byte{0xfd, 0x5a, byte(id)}
-	var network [16]byte
-	copy(network[:], prefix)
-	z := &zone{base: m.Network.BaseDomain, prefix: netip.PrefixFrom(netip.AddrFrom16(network), 23), exact: map[string]netip.Addr{}, reverse: map[netip.Addr]string{}, domains: []string{m.Network.BaseDomain}}
+	z := &zone{base: m.Network.BaseDomain, prefix: network, exact: map[string]netip.Addr{}, reverse: map[netip.Addr]string{}, domains: []string{m.Network.BaseDomain}}
 	for _, n := range m.Nodes {
 		key, err := hex.DecodeString(n.Key)
 		if err != nil || len(key) != 32 {
 			return nil, fmt.Errorf("invalid key for %s", n.Name)
 		}
-		a := netip.AddrFrom16(*address.AddrForKeyWithPrefix(prefix, key))
-		sub := address.SubnetForKeyWithPrefix(prefix, key)
-		var subnet [16]byte
-		copy(subnet[:], sub[:])
+		a, _ := manifest.NodeAddr(m.Network.ID, key)
+		sub, _ := manifest.NodeSubnet(m.Network.ID, key)
 		canonical := n.Name + "." + z.base
 		z.exact[canonical] = a
 		z.reverse[a] = canonical
-		z.reverse[netip.AddrFrom16(subnet)] = canonical
+		z.reverse[sub.Addr()] = canonical
 		z.wild = append(z.wild, match{name: canonical, addr: a})
 		for _, entry := range n.Domains {
 			route := entry
@@ -151,4 +145,19 @@ func (z *zone) answer(q *wire.Msg) *wire.Msg {
 		return r
 	}
 	return nil
+}
+
+// ReverseZones returns the reverse DNS zones of the network: node addresses
+// (type 0) and subnets (type 1), e.g. 0.3.c.2.b.1.a.d.f.ip6.arpa for a1b2c3.
+func ReverseZones(id string) []string {
+	if !manifest.ValidID(id) {
+		return nil
+	}
+	var b strings.Builder
+	for i := len(id) - 1; i >= 0; i-- {
+		b.WriteByte(id[i])
+		b.WriteByte('.')
+	}
+	suffix := b.String() + "d.f.ip6.arpa"
+	return []string{"0." + suffix, "1." + suffix}
 }

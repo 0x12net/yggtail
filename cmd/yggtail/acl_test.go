@@ -21,7 +21,7 @@ func TestACLCheckOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := manifest.Manifest{
-		Network:  manifest.Network{ID: "3c", BaseDomain: "unit.test", Serial: 1},
+		Network:  manifest.Network{ID: "a1b2c3", BaseDomain: "unit.test", Serial: 1},
 		RootKeys: []string{keys.PublicHex(root)},
 		Nodes:    []manifest.Node{{Name: "nas", Key: keys.PublicHex(node)}},
 		ACL:      []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}},

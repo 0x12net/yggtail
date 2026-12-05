@@ -24,7 +24,7 @@ node(){
 ctl(){ local n=$1; shift; node "$n" "$bin" "$@"; }
 admin(){ "$bin" net "$@" --dir "$work/admin"; }
 mkdir "$work/admin"
-admin init --id 3c --base-domain host.server
+admin init --id a1b2c3 --base-domain host.server
 for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
@@ -77,14 +77,14 @@ jq '
     {from:["subnet:router"],to:["nas"],ports:["tcp/22"]}
  ]' > "$work/admin/network.hjson"
 admin sign
-invite=$(admin invite --bootstrap tls://203.0.113.10:23100 --json | jq -er .invite)
+invite=$(admin invite --bootstrap tls://203.0.113.10:23235 --json | jq -er .invite)
 declare -A addr
 for n in "${nodes[@]}"; do
     if [[ $n == pub1 ]]; then join=(--manifest "$work/admin/network.signed"); else join=("$invite"); fi
     ctl "$n" join "${join[@]}" --key "$work/$n/key" --no-start
-    printf '%s\n' '{"firewall":"nftables","dns":{"enabled":true,"systemd_resolved":"off","nameservers":["network"]}}' > "$work/$n/etc/yggtail/3c/config.hjson"
+    printf '%s\n' '{"firewall":"nftables","dns":{"enabled":true,"systemd_resolved":"off","nameservers":["network"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
     # Start the binary as the background PID so TERM reaches the daemon.
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id 3c > "$work/$n.log" 2>&1 &
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 > "$work/$n.log" 2>&1 &
     pids+=("$!")
 done
 end=$((SECONDS+90))
@@ -107,7 +107,7 @@ done
 check(){
     local expected=$1 rule=$2; shift 2
     local output code=0
-    output=$(ctl a1 acl check "$@" --id 3c) || code=$?
+    output=$(ctl a1 acl check "$@" --id a1b2c3) || code=$?
     if [[ $expected == allow ]]; then
         [[ $code == 0 && $output == "allow (acl[$rule])" ]] || { echo "$*: unexpected $output ($code)" >&2; return 1; }
     else
@@ -127,7 +127,7 @@ check allow 9 subnet:router nas tcp/22
 check deny - workstation nas tcp/445
 check deny - guest subnet:router tcp/22
 check deny - laptop monitor tcp/4000
-ctl pub1 acl show | grep 'yggtail_3c' >/dev/null
+ctl pub1 acl show | grep 'yggtail_a1b2c3' >/dev/null
 
 # Test the actual input chain using identical destination ports from two identities.
 ip netns exec "$prefix-a2" python3 -u - "${addr[a2]}" <<'PY' >"$work/service.log" 2>&1 &
@@ -165,7 +165,7 @@ for pid in "${pids[@]:1:4}"; do kill "$pid"; done
 for pid in "${pids[@]:1:4}"; do wait "$pid"; done
 pids=("${pids[0]}" "${pids[5]}")
 for n in "${nodes[@]}"; do
-    if ip netns exec "$prefix-$n" nft list table inet yggtail_3c >/dev/null 2>&1; then
+    if ip netns exec "$prefix-$n" nft list table inet yggtail_a1b2c3 >/dev/null 2>&1; then
         echo "$n retained its nft table after shutdown" >&2; exit 1
     fi
 done

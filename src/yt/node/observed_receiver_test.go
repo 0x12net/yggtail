@@ -20,7 +20,7 @@ func TestStoreObservedChunksAndRefresh(t *testing.T) {
 	for i := range 280 {
 		id := fmt.Sprintf("%032x", i)
 		link := observedLink{
-			kind: "quic", id: id, remote: netip.MustParseAddrPort("203.0.113.2:23100"),
+			kind: "quic", id: id, remote: netip.MustParseAddrPort("203.0.113.2:23235"),
 			socket: netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(30000+i)),
 		}
 		links = append(links, link)
@@ -59,9 +59,9 @@ func TestStoreObservedChunksAndRefresh(t *testing.T) {
 func TestStoreObservedRequiresUnambiguousLink(t *testing.T) {
 	const peer = "observer"
 	now := time.Now()
-	remote := netip.MustParseAddrPort("203.0.113.3:23100")
+	remote := netip.MustParseAddrPort("203.0.113.3:23235")
 	links := []observedLink{
-		{kind: "quic", id: "a", remote: remote, socket: netip.MustParseAddrPort("[::]:23100")},
+		{kind: "quic", id: "a", remote: remote, socket: netip.MustParseAddrPort("[::]:23235")},
 		{kind: "quic", id: "b", remote: remote, socket: netip.MustParseAddrPort("[::]:23101")},
 	}
 	for _, tc := range []struct {

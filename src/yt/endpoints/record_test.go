@@ -10,19 +10,30 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 )
 
 func TestComposition(t *testing.T) {
+	// This instance and another instance on the same machine.
+	overlay.Set(overlay.Scan(t.TempDir(), "a1b2c3", "d4e5f6"))
+	t.Cleanup(func() { overlay.Set(nil) })
 	local := []netip.Addr{netip.MustParseAddr("192.168.1.5"), netip.MustParseAddr("203.0.113.4")}
-	got := Collect([]string{"vpn.example.net", "wss://proxy.test/path", "tls://proxy.test:443"}, []string{"quic://[::]:22", "tls://[::]:23"}, []string{"quic://198.51.100.1:1234"}, []string{"tls://198.51.100.1:23"}, local, 23100)
+	got := Collect([]string{"vpn.example.net", "wss://proxy.test/path", "tls://proxy.test:443"}, []string{"quic://[::]:22", "tls://[::]:23"}, []string{"quic://198.51.100.1:1234"}, []string{"tls://198.51.100.1:23"}, local, 23235)
 	want := []string{"quic://vpn.example.net:22", "tls://vpn.example.net:23", "tls://proxy.test:443", "quic://198.51.100.1:1234", "tls://198.51.100.1:23", "quic://203.0.113.4:22", "tls://203.0.113.4:23", "quic://192.168.1.5:22", "tls://192.168.1.5:23"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q", got)
 	}
-	for _, bad := range []string{"quic://[fe80::2]:12", "tls://169.254.1.1:12", "quic://[fd5a::1]:12", "tls://[301::1]:12", "ws://127.0.0.1:12", "wss://vpn.example.net:443", "tls://[::ffff:127.0.0.1]:22", "quic://bad_host:12"} {
+	for _, bad := range []string{"quic://[fe80::2]:12", "tls://169.254.1.1:12", "quic://[fda1:b2c3::1]:12", "tls://[fdd4:e5f6:1234::1]:12", "tls://[301::1]:12", "ws://127.0.0.1:12", "wss://vpn.example.net:443", "tls://[::ffff:127.0.0.1]:22", "quic://bad_host:12"} {
 		if Valid(bad) {
 			t.Error(bad)
 		}
+	}
+}
+func TestForeignULAIsNotOverlay(t *testing.T) {
+	overlay.Set(overlay.Scan(t.TempDir(), "a1b2c3"))
+	t.Cleanup(func() { overlay.Set(nil) })
+	if !Valid("quic://[fda1:b2c4::1]:12") || !Valid("quic://[fd00::1]:12") || Valid("quic://[fda1:b2c3::1]:12") {
+		t.Fatal("overlay filter does not follow the local networks")
 	}
 }
 func TestSignedRecord(t *testing.T) {
@@ -34,35 +45,35 @@ func TestSignedRecord(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "seq"), []byte("6000000000000"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r, raw, err := Issue(dir, "3c", priv, []string{"quic://192.168.0.2:10"}, "cone", true)
+	r, raw, err := Issue(dir, "a1b2c3", priv, []string{"quic://192.168.0.2:10"}, "cone", true)
 	if err != nil || r.Seq != 6000000000001 {
 		t.Fatal(r.Seq, err)
 	}
 	isMember := func(k string) bool { return k == r.Key }
-	valid, err := Verify(raw, "3c", isMember)
+	valid, err := Verify(raw, "a1b2c3", isMember)
 	if err != nil || !reflect.DeepEqual(valid, r) {
 		t.Fatal(valid, err)
 	}
-	if _, err = Verify(raw, "3e", isMember); err == nil {
+	if _, err = Verify(raw, "d4e5f6", isMember); err == nil {
 		t.Fatal("foreign id accepted")
 	}
-	if _, err = Verify(raw, "3c", func(string) bool { return false }); err == nil {
+	if _, err = Verify(raw, "a1b2c3", func(string) bool { return false }); err == nil {
 		t.Fatal("foreign key accepted")
 	}
 	r.Endpoints = append(r.Endpoints, "quic://127.0.0.1:12", "wss://vpn.example.net:443", "wss://vpn.example.net/mesh")
 	b, _ := json.Marshal(r)
 	raw, _ = manifest.SignEnvelope(Context, b, priv)
-	valid, err = Verify(raw, "3c", isMember)
+	valid, err = Verify(raw, "a1b2c3", isMember)
 	if err != nil || !reflect.DeepEqual(valid.Endpoints, []string{"quic://192.168.0.2:10"}) {
 		t.Fatal(valid, err)
 	}
 	wrong, _ := keys.Generate()
 	raw, _ = manifest.SignEnvelope(Context, b, wrong)
-	if _, err = Verify(raw, "3c", isMember); err == nil {
+	if _, err = Verify(raw, "a1b2c3", isMember); err == nil {
 		t.Fatal("forged signature accepted")
 	}
 	raw, _ = manifest.SignEnvelope(manifest.ManifestContext, b, priv)
-	if _, err = Verify(raw, "3c", isMember); err == nil {
+	if _, err = Verify(raw, "a1b2c3", isMember); err == nil {
 		t.Fatal("wrong context accepted")
 	}
 }

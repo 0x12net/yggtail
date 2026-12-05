@@ -58,7 +58,7 @@ nat_is(){
 }
 direct(){ node a1 peers --json | jq -e --arg k "${key[b1]}" 'any(.[];.up and .key==$k and (.uri|startswith("quic://")))' >/dev/null; }
 mkdir "$work/admin"
-admin init --id 3c --base-domain mesh.test
+admin init --id a1b2c3 --base-domain mesh.test
 for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
@@ -69,23 +69,23 @@ for n in "${nodes[@]}"; do
     node "$n" join --manifest "$work/admin/network.signed" --key "$work/$n/key" --no-start
     # Advertise public nodes explicitly: br0 is a test bridge and normal
     # interface discovery may exclude it.
-    advertise='[]'; hints=(--bootstrap quic://203.0.113.10:23100 --bootstrap quic://203.0.113.11:23100)
+    advertise='[]'; hints=(--bootstrap quic://203.0.113.10:23235 --bootstrap quic://203.0.113.11:23235)
     case $n in
-        pub1) advertise='["quic://203.0.113.10:23100"]'; hints=(--bootstrap quic://203.0.113.11:23100);;
-        inet) advertise='["quic://203.0.113.11:23100"]'; hints=(--bootstrap quic://203.0.113.10:23100);;
+        pub1) advertise='["quic://203.0.113.10:23235"]'; hints=(--bootstrap quic://203.0.113.11:23235);;
+        inet) advertise='["quic://203.0.113.11:23235"]'; hints=(--bootstrap quic://203.0.113.10:23235);;
     esac
-    jq -n --argjson ad "$advertise" '{firewall:"none",listen:["quic://[::]:23100"],advertise:$ad,dns:{enabled:false},multicast:{enabled:false},links:{persistent:2},nat:{upnp:false,hole_punching:true},log_level:"debug"}' > "$work/$n/etc/yggtail/3c/config.hjson"
+    jq -n --argjson ad "$advertise" '{firewall:"none",listen:["quic://[::]:23235"],advertise:$ad,dns:{enabled:false},multicast:{enabled:false},links:{persistent:2},nat:{upnp:false,hole_punching:true},log_level:"debug"}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
     if declare -F configure_nat_node >/dev/null; then
-        configure_nat_node "$n" "$work/$n/etc/yggtail/3c/config.hjson"
+        configure_nat_node "$n" "$work/$n/etc/yggtail/a1b2c3/config.hjson"
     fi
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id 3c "${hints[@]}" >"$work/$n.log" 2>&1 &
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 "${hints[@]}" >"$work/$n.log" 2>&1 &
     pids+=("$!")
 done
 # NAT classification requires two independent observer destinations. Pin those
 # fixture links using the upstream admin operation so bootstrap's first winner
 # cannot collapse this two-observer experiment into a one-observer mesh.
 observer_links(){
-    python3 - "$work/$1/run/yggtail/3c.sock" <<'PYTHON'
+    python3 - "$work/$1/run/yggtail/a1b2c3.sock" <<'PYTHON'
 import json, socket, sys
 def call(method,args):
     with socket.socket(socket.AF_UNIX) as c:
@@ -96,8 +96,8 @@ def call(method,args):
 try:
     peers=call('getLinks',{})['response']
     for host in ('203.0.113.10','203.0.113.11'):
-        if not any(p['up'] and p['remote_addr']==host+':23100' for p in peers):
-            call('addPeer',{'uri':'quic://'+host+':23100'})
+        if not any(p['up'] and p['remote_addr']==host+':23235' for p in peers):
+            call('addPeer',{'uri':'quic://'+host+':23235'})
             sys.exit(1)
 except (OSError,KeyError):
     sys.exit(1)

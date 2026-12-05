@@ -20,6 +20,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 	"golang.org/x/sys/unix"
 )
@@ -37,13 +38,11 @@ type Record struct {
 	Punch     bool     `json:"punch,omitempty"`
 }
 
-var overlay = netip.MustParsePrefix("fd5a::/16")
-var upstream = netip.MustParsePrefix("200::/7")
 var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
 
 func allowed(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !overlay.Contains(a) && !upstream.Contains(a) && a.Zone() == ""
+	return a.IsGlobalUnicast() && !overlay.Contains(a) && a.Zone() == ""
 }
 func Public(raw string) bool {
 	u, err := url.Parse(raw)

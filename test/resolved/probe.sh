@@ -14,17 +14,17 @@ signal.pause()
 PY
 for i in {1..50}; do [[ -e /sys/class/net/yt-b ]] && break; sleep .1; done
 for n in a b; do ip link set "yt-$n" up; done
-ip addr add fd5a:3c00::1/23 dev yt-a nodad
-ip addr add fd5a:3e00::1/23 dev yt-b nodad
+ip addr add fda1:b2c3::1/32 dev yt-a nodad
+ip addr add fdd4:e5f6::1/32 dev yt-b nodad
 server() {
   local name=$1 addr=$2 port=$3 answer=$4
   dnsmasq --no-daemon --keep-in-foreground --user=root --no-resolv --no-hosts --conf-file=/dev/null --bind-interfaces --listen-address="$addr" --port="$port" --address="/probe.test/$answer" --log-queries --log-facility=- >"/tmp/$name.log" 2>&1 &
 }
-server a fd5a:3c00::1 53 2001:db8::a
-server b fd5a:3e00::1 5353 2001:db8::b
+server a fda1:b2c3::1 53 2001:db8::a
+server b fdd4:e5f6::1 5353 2001:db8::b
 sleep .2
-resolvectl dns yt-a fd5a:3c00::1
-resolvectl dns yt-b '[fd5a:3e00::1]:5353'
+resolvectl dns yt-a fda1:b2c3::1
+resolvectl dns yt-b '[fdd4:e5f6::1]:5353'
 resolvectl default-route yt-b yes
 resolvectl domain yt-a '~.'
 query(){ resolvectl query --cache=no --legend=no --type=AAAA "$1.probe.test"; }

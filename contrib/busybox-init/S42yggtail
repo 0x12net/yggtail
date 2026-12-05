@@ -13,7 +13,7 @@ case "${1:-}" in
 esac
 
 rc=0
-for trust in /var/lib/yggtail/[0-9a-f][02468ace]/trust.json; do
+for trust in /var/lib/yggtail/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/trust.json; do
     test -f "$trust" || continue
     instance=${trust%/trust.json}
     id=${instance##*/}

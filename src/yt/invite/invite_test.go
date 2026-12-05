@@ -8,7 +8,7 @@ import (
 
 func TestKeylessInvite(t *testing.T) {
 	root := strings.Repeat("42", 32)
-	i := Invite{V: 1, ID: "3c", RootKeys: []string{root}, Bootstrap: []string{"quic://203.0.113.7:23100", "tls://vpn.example.org:443"}}
+	i := Invite{V: 1, ID: "a1b2c3", RootKeys: []string{root}, Bootstrap: []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443"}}
 	encoded, err := i.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -17,17 +17,17 @@ func TestKeylessInvite(t *testing.T) {
 	if err != nil || got.ID != i.ID || got.Bootstrap[1] != i.Bootstrap[1] || got.RootKeys[0] != root {
 		t.Fatal(got, err)
 	}
-	for _, bad := range []Invite{{V: 2, ID: "3c", RootKeys: i.RootKeys}, {V: 1, ID: "3d", RootKeys: i.RootKeys}, {V: 1, ID: "3c", RootKeys: []string{root, root}}, {V: 1, ID: "3c", RootKeys: i.RootKeys, Bootstrap: make([]string, 9)}} {
+	for _, bad := range []Invite{{V: 2, ID: "a1b2c3", RootKeys: i.RootKeys}, {V: 1, ID: "3d", RootKeys: i.RootKeys}, {V: 1, ID: "a1b2c3", RootKeys: []string{root, root}}, {V: 1, ID: "a1b2c3", RootKeys: i.RootKeys, Bootstrap: make([]string, 9)}} {
 		if _, err := bad.Encode(); err == nil {
 			t.Fatal("accepted", bad)
 		}
 	}
-	badJSON := `{"v":1,"id":"3c","root_keys":["` + root + `"],"key":"not-a-stage-1-invite"}`
+	badJSON := `{"v":1,"id":"a1b2c3","root_keys":["` + root + `"],"key":"not-a-stage-1-invite"}`
 	if _, err := Decode(prefix + base64.RawURLEncoding.EncodeToString([]byte(badJSON))); err == nil {
 		t.Fatal("accepted an unsupported key-bearing invite")
 	}
 	for _, uri := range []string{"wss://vpn.example.org:443", "wss://vpn.example.org/mesh", "ws://192.0.2.1:80"} {
-		wsJSON := `{"v":1,"id":"3c","root_keys":["` + root + `"],"bootstrap":["` + uri + `"]}`
+		wsJSON := `{"v":1,"id":"a1b2c3","root_keys":["` + root + `"],"bootstrap":["` + uri + `"]}`
 		if _, err := Decode(prefix + base64.RawURLEncoding.EncodeToString([]byte(wsJSON))); err == nil {
 			t.Fatal("accepted an invite with bootstrap", uri)
 		}

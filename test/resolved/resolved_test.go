@@ -21,12 +21,12 @@ func command(t *testing.T, args ...string) string {
 	return string(out)
 }
 func TestResolvedModes(t *testing.T) {
-	const upstream = "[fd5a:3e00::1]:5353"
+	const upstream = "[fdd4:e5f6::1]:5353"
 	command(t, "dns", "yt-b", upstream)
 	command(t, "default-route", "yt-b", "yes")
-	m := &manifest.Manifest{Network: manifest.Network{ID: "3c", BaseDomain: "host.server", Nameservers: []string{upstream}}, Nodes: []manifest.Node{{Name: "nas", Key: strings.Repeat("ca", 32), Domains: []string{"git.example.com", `re:^(wiki|docs)\.corp\.local$`, `re:^unrouted.*$`}}}}
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", BaseDomain: "host.server", Nameservers: []string{upstream}}, Nodes: []manifest.Node{{Name: "nas", Key: strings.Repeat("ca", 32), Domains: []string{"git.example.com", `re:^(wiki|docs)\.corp\.local$`, `re:^unrouted.*$`}}}}
 	cfg := config.DNS{Enabled: true, Listen: "auto:5354", Nameservers: []string{"network"}}
-	addr := netip.MustParseAddr("fd5a:3c00::1")
+	addr := netip.MustParseAddr("fda1:b2c3::1")
 	query := func(name, link string) {
 		t.Helper()
 		out := command(t, "query", "--cache=no", "--legend=no", "--type=AAAA", name)

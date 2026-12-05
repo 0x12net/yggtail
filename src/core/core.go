@@ -104,6 +104,10 @@ func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, erro
 	keyXform := func(key ed25519.PublicKey) ed25519.PublicKey {
 		return address.SubnetForKey(key).GetKey()
 	}
+	if address.NetworkSet() {
+		// yggtail: scheme v2 addresses carry no key bits, so lookups use full keys.
+		keyXform = func(key ed25519.PublicKey) ed25519.PublicKey { return key }
+	}
 	if c.PacketConn, err = iwe.NewPacketConnWithPassword(
 		c.secret,
 		c.config.groupPassword,

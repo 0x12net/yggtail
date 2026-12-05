@@ -11,7 +11,7 @@ For another member, use either invitation mode.
 - To keep the private key on the new machine, issue `yggtail net invite --bootstrap <gateway-uri>`. Run `yggtail join <invite>` on the machine, add its printed public key on the admin machine, and publish the updated manifest.
 - To pre-register an identity, run `yggtail net add-node --name laptop --generate-key --bootstrap <gateway-uri> --passphrase-file secret.txt`. Transfer the resulting invite privately and enter `yggtail join <invite>` on the laptop. It prompts for the passphrase. Supply `--passphrase-file` for unattended joins. A generated, unencrypted invitation carries the node's private key in reversible form.
 
-An optional `admin.hjson` in the admin working directory supplies default bootstrap addresses, for example `{bootstrap:["quic://gateway.example.net:23100"]}`. After a membership change, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait`. An invited member becomes active once it receives a signed manifest containing its public key.
+An optional `admin.hjson` in the admin working directory supplies default bootstrap addresses, for example `{bootstrap:["quic://gateway.example.net:23235"]}`. After a membership change, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait`. An invited member becomes active once it receives a signed manifest containing its public key.
 
 ## Rotating a root key
 
@@ -23,20 +23,20 @@ An optional `admin.hjson` in the admin working directory supplies default bootst
 
 ## Updating or restoring a Debian node
 
-For a systemd instance such as `3c`, record the node address, public key, manifest serial and trusted root fingerprints from `yggtail status --id 3c --json`. For a consistent backup, stop `yggtail@3c` and archive both `/etc/yggtail/3c` and `/var/lib/yggtail/3c` with their ownership and permissions. Protect the archive as a private key. Start the instance again if you are only taking a backup.
+For a systemd instance such as `a1b2c3`, record the node address, public key, manifest serial and trusted root fingerprints from `yggtail status --id a1b2c3 --json`. For a consistent backup, stop `yggtail@a1b2c3` and archive both `/etc/yggtail/a1b2c3` and `/var/lib/yggtail/a1b2c3` with their ownership and permissions. Protect the archive as a private key. Start the instance again if you are only taking a backup.
 
-Install the new package with `dpkg -i ./<package>.deb`, then run `systemctl restart yggtail@3c` for each instance being updated. Package installation reloads systemd unit definitions. The restart loads the new executable. Verify the node's identity, trust and connectivity to a peer still running the previous version before updating that peer.
+Install the new package with `dpkg -i ./<package>.deb`, then run `systemctl restart yggtail@a1b2c3` for each instance being updated. Package installation reloads systemd unit definitions. The restart loads the new executable. Verify the node's identity, trust and connectivity to a peer still running the previous version before updating that peer.
 
-To roll back between compatible versions, install the previous package, restart the instance and verify its current manifest and roots. To recover an instance onto an empty installation, restore both directories from the same backup with the service stopped, then run `systemctl enable --now yggtail@3c`. Keep the original instance offline while the restored copy uses its identity. Compare the restored serial and root fingerprints with the network administrator's current values. Follow the root rotation procedure above for backups that missed a trust transition.
+To roll back between compatible versions, install the previous package, restart the instance and verify its current manifest and roots. To recover an instance onto an empty installation, restore both directories from the same backup with the service stopped, then run `systemctl enable --now yggtail@a1b2c3`. Keep the original instance offline while the restored copy uses its identity. Compare the restored serial and root fingerprints with the network administrator's current values. Follow the root rotation procedure above for backups that missed a trust transition.
 
 ## DNS for a yggtail instance
 
-The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-3c`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
+The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-a1b2c3`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
 
-With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id 3c`. For example, for the base domain `test.lab` and an instance listening at `fd5a:3c00::1234` on port 5353, use the following dnsmasq rule.
+With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id a1b2c3`. For example, for the base domain `test.lab` and an instance listening at `fda1:b2c3:0abc::1234` on port 5353, use the following dnsmasq rule.
 
 ```ini
-server=/test.lab/fd5a:3c00::1234#5353
+server=/test.lab/fda1:b2c3:0abc::1234#5353
 ```
 
 For Unbound, configure a forward zone.
@@ -44,7 +44,7 @@ For Unbound, configure a forward zone.
 ```text
 forward-zone:
     name: "test.lab."
-    forward-addr: fd5a:3c00::1234@5353
+    forward-addr: fda1:b2c3:0abc::1234@5353
 ```
 
 Add the same routes for exact aliases and fixed suffixes outside the base domain. Use the actual address, port and domains of your instance. Set explicit upstream servers in `dns.nameservers` when the host's only system nameserver points back to yggtail.

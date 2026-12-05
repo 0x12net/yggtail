@@ -23,7 +23,7 @@ node(){ local n=$1; shift; ip netns exec "$prefix-$n" "$here/node-exec.sh" "$wor
 admin(){ "$bin" net "$@" --dir "$work/admin"; }
 start(){
     local n=$1
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id 3c >>"$work/$n.log" 2>&1 &
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 >>"$work/$n.log" 2>&1 &
     pid[$n]=$!
 }
 poll(){
@@ -38,8 +38,8 @@ active(){ node "$1" status --json 2>/dev/null | jq -e '.state=="active" and .lin
 ready(){ node "$1" nodes --json 2>/dev/null | jq -e 'length==4 and all(.[];.has_record)' >/dev/null; }
 direct(){ node a1 peers --json | jq -e --arg key "${key[a2]}" 'any(.[];.key==$key and .up)' >/dev/null; }
 mkdir "$work/admin"
-admin init --id 3c --base-domain mesh.test
-echo '{bootstrap:["tls://203.0.113.10:23100"]}' > "$work/admin/admin.hjson"
+admin init --id a1b2c3 --base-domain mesh.test
+echo '{bootstrap:["tls://203.0.113.10:23235"]}' > "$work/admin/admin.hjson"
 for n in "${nodes[@]}"; do
     mkdir -p "$work/$n"/{etc,lib,run}
     cp /etc/{group,passwd,nsswitch.conf} "$work/$n/etc/"
@@ -58,7 +58,7 @@ for n in a2 b1; do
 done
 for n in "${nodes[@]}"; do
     # Disable multicast here to exercise endpoint-driven dialing in isolation.
-    printf '%s\n' '{"firewall":"none","dns":{"enabled":false},"links":{"persistent":1,"direct_idle_timeout":"20s"},"multicast":{"enabled":false}}' > "$work/$n/etc/yggtail/3c/config.hjson"
+    printf '%s\n' '{"firewall":"none","dns":{"enabled":false},"links":{"persistent":1,"direct_idle_timeout":"20s"},"multicast":{"enabled":false}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
     start "$n"
 done
 socket_ready(){ node pub1 status --json >/dev/null 2>&1; }
@@ -72,14 +72,14 @@ done
 # Add an address to a live member. Once the member has signed its new
 # record, all other nodes should see that address within ten seconds.
 has_address(){
-    python3 - "$work/$1/run/yggtail/3c.sock" "${key[b1]}" <<'PYTHON'
+    python3 - "$work/$1/run/yggtail/a1b2c3.sock" "${key[b1]}" <<'PYTHON'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(1)
     conn.connect(sys.argv[1])
     conn.sendall(b'{"request":"getEndpoints"}\n')
     records=json.load(conn.makefile())['response']
-sys.exit(0 if any(r['key']==sys.argv[2] and "quic://192.168.2.99:23100" in r['endpoints'] for r in records) else 1)
+sys.exit(0 if any(r['key']==sys.argv[2] and "quic://192.168.2.99:23235" in r['endpoints'] for r in records) else 1)
 PYTHON
 }
 ip -n "$prefix-b1" addr add 192.168.2.99/24 dev lan
@@ -106,7 +106,7 @@ poll 50 idle
 
 stop
 for n in "${nodes[@]}"; do
-    file="$work/$n/lib/yggtail/3c/peers.cache"
+    file="$work/$n/lib/yggtail/a1b2c3/peers.cache"
     # Remove all unpinned hints to prove restart depends on signed records.
     jq -e '(.records|length)>=3' "$file" >/dev/null
     jq '.bootstrap=[]' "$file" > "$file.new"

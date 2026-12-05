@@ -16,15 +16,15 @@ func TestDigestRepairsMissingRecords(t *testing.T) {
 	a, _ := keys.Generate()
 	b, _ := keys.Generate()
 	third, _ := keys.Generate()
-	m := &manifest.Manifest{Network: manifest.Network{ID: "3c"}, Nodes: []manifest.Node{{Key: keys.PublicHex(a)}, {Key: keys.PublicHex(b)}, {Key: keys.PublicHex(third)}}}
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Key: keys.PublicHex(a)}, {Key: keys.PublicHex(b)}, {Key: keys.PublicHex(third)}}}
 	initNode := func(k ed25519.PrivateKey) *runtimeNode {
-		n := &runtimeNode{id: "3c", self: keys.PublicHex(k), prefix: []byte{0xfd, 0x5a, 0x3c}}
+		n := &runtimeNode{id: "a1b2c3", self: keys.PublicHex(k), raw: [3]byte{0xa1, 0xb2, 0xc3}}
 		n.setView(m, nil)
 		n.initRecords(k)
 		return n
 	}
 	source, dest := initNode(a), initNode(b)
-	r, raw, err := endpoints.Issue(t.TempDir(), "3c", third, []string{"tls://203.0.113.10:23100"}, "unknown", false)
+	r, raw, err := endpoints.Issue(t.TempDir(), "a1b2c3", third, []string{"tls://203.0.113.10:23235"}, "unknown", false)
 	if err != nil {
 		t.Fatal(err)
 	}

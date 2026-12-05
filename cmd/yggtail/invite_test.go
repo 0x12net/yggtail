@@ -16,7 +16,7 @@ func TestGeneratedInvite(t *testing.T) {
 	if err := os.WriteFile(pass, []byte("not a production secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, 0, "net init", "--dir", d, "--base-domain", "test.lab", "--id", "3c")
+	f.call(t, 0, "net init", "--dir", d, "--base-domain", "test.lab", "--id", "a1b2c3")
 	f.call(t, 2, "net add-node", "--dir", d, "--name", "worker", "--generate-key", "--json")
 	if _, err := os.Stat(filepath.Join(d, "network.signed")); !os.IsNotExist(err) {
 		t.Fatal("failed command modified the manifest")
@@ -27,7 +27,7 @@ func TestGeneratedInvite(t *testing.T) {
 	}
 	f.call(t, 2, "join", out, "--passphrase-file", pass, "--key", "unused", "--no-start")
 	joined := f.call(t, 0, "join", out, "--passphrase-file", pass, "--no-start", "--json")
-	key, err := keys.Load(filepath.Join(f.state, "3c", "node.key"))
+	key, err := keys.Load(filepath.Join(f.state, "a1b2c3", "node.key"))
 	if err != nil {
 		t.Fatal(err)
 	}

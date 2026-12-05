@@ -9,11 +9,11 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 )
-
-var privateMesh = netip.MustParsePrefix("fd5a::/16")
-var upstreamMesh = netip.MustParsePrefix("200::/7")
 
 func peerAllowed(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip)
@@ -21,10 +21,10 @@ func peerAllowed(ip net.IP) bool {
 		return false
 	}
 	a = a.Unmap()
-	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !privateMesh.Contains(a) && !upstreamMesh.Contains(a)
+	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsMulticast() && !overlay.Contains(a)
 }
 
-func listenerURIs(entries []string, id byte) []string {
+func listenerURIs(entries []string, defaultPort int) []string {
 	if len(entries) == 0 {
 		entries = []string{"::"}
 	}
@@ -37,7 +37,7 @@ func listenerURIs(entries []string, id byte) []string {
 		host, port, err := net.SplitHostPort(entry)
 		if err != nil {
 			host = entry
-			port = strconv.Itoa(0x5a00 + int(id))
+			port = strconv.Itoa(defaultPort)
 		}
 		hp := net.JoinHostPort(host, port)
 		result = append(result, "quic://"+hp, "tls://"+hp)
@@ -58,19 +58,15 @@ func (n *runtimeNode) checkRoute() error {
 	if err != nil {
 		return err
 	}
-	var raw [16]byte
-	copy(raw[:], n.prefix)
-	mesh := netip.PrefixFrom(netip.AddrFrom16(raw), 23)
+	mesh, _ := manifest.NetworkPrefix(n.id)
 	for _, r := range routes {
 		if r.Dst == nil {
 			continue
 		}
 		bits, _ := r.Dst.Mask.Size()
-		if bits != 23 {
-			continue
-		}
 		a, ok := netip.AddrFromSlice(r.Dst.IP)
-		if ok && netip.PrefixFrom(a, bits).Masked() == mesh {
+		// The network prefix or any part of it; broader routes such as fd00::/8 are not a conflict.
+		if ok && bits >= mesh.Bits() && mesh.Contains(a) {
 			return fmt.Errorf("network route %s already exists on interface %d", mesh, r.LinkIndex)
 		}
 	}
@@ -84,7 +80,7 @@ func (n *runtimeNode) startTun() error {
 	}
 	f := dev.Fds[0]
 	mtu := min(n.cfg.Tun.MTU, int(n.rwc.MaxMTU()))
-	addr := &netlink.Addr{IPNet: &net.IPNet{IP: n.core.Address(), Mask: net.CIDRMask(23, 128)}}
+	addr := &netlink.Addr{IPNet: &net.IPNet{IP: n.core.Address(), Mask: net.CIDRMask(address.PrefixLength(), 128)}}
 	for _, setup := range []func() error{func() error { return netlink.LinkSetMTU(dev, mtu) }, func() error { return netlink.AddrAdd(dev, addr) }, func() error { return netlink.LinkSetUp(dev) }} {
 		if err := setup(); err != nil {
 			f.Close()

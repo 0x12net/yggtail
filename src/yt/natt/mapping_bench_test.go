@@ -18,7 +18,7 @@ func TestMiniUPnPd(t *testing.T) {
 	if os.Getenv("YGGTAIL_MAPPING_BENCH") != "client" {
 		t.Skip("use test/router/run.sh")
 	}
-	want := []string{"quic://93.184.216.34:23100", "tls://93.184.216.34:23100"}
+	want := []string{"quic://93.184.216.34:23235", "tls://93.184.216.34:23235"}
 	rule := func(want bool) {
 		t.Helper()
 		for _, proto := range []string{"udp", "tcp"} {
@@ -28,7 +28,7 @@ func TestMiniUPnPd(t *testing.T) {
 			}
 			match := false
 			for _, line := range strings.Split(string(b), "\n") {
-				if strings.Contains(line, "dnat") && strings.Contains(line, "dport 23100") && (strings.Contains(line, proto+" dport") || strings.Contains(line, map[string]string{"udp": "0x11 ", "tcp": "0x6 "}[proto])) {
+				if strings.Contains(line, "dnat") && strings.Contains(line, "dport 23235") && (strings.Contains(line, proto+" dport") || strings.Contains(line, map[string]string{"udp": "0x11 ", "tcp": "0x6 "}[proto])) {
 					match = true
 				}
 			}
@@ -38,7 +38,7 @@ func TestMiniUPnPd(t *testing.T) {
 		}
 	}
 	result := make(chan []string, 1)
-	m := StartMappings(context.Background(), "3c", []string{"quic://[::]:23100", "tls://[::]:23100"}, func(a []string) { result <- a })
+	m := StartMappings(context.Background(), "a1b2c3", []string{"quic://[::]:23235", "tls://[::]:23235"}, func(a []string) { result <- a })
 	done := false
 	t.Cleanup(func() {
 		if !done {
@@ -55,12 +55,12 @@ func TestMiniUPnPd(t *testing.T) {
 	}
 	rule(true)
 	// Exercise both NAT translations from a third, isolated external host.
-	tcp, err := net.Listen("tcp4", "192.168.1.10:23100")
+	tcp, err := net.Listen("tcp4", "192.168.1.10:23235")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tcp.Close()
-	udp, err := net.ListenPacket("udp4", "192.168.1.10:23100")
+	udp, err := net.ListenPacket("udp4", "192.168.1.10:23235")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestOutside(t *testing.T) {
 		t.Skip("helper for test/router/run.sh")
 	}
 	for _, proto := range []string{"tcp4", "udp4"} {
-		c, err := net.DialTimeout(proto, "93.184.216.34:23100", 2*time.Second)
+		c, err := net.DialTimeout(proto, "93.184.216.34:23235", 2*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}

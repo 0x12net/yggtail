@@ -19,7 +19,7 @@ func TestStartupWithoutNft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := runtimeNode{id: "3c", self: keys.PublicHex(private), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
+	n := runtimeNode{id: "a1b2c3", self: keys.PublicHex(private), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
 	if err := n.prepareFirewall(); err == nil || !strings.Contains(err.Error(), "startup firewall") {
 		t.Fatalf("missing nft: %v", err)
 	}

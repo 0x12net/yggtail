@@ -6,7 +6,6 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +18,7 @@ func example() *manifest.Manifest {
 		seed[0] = v
 		return hex.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
 	}
-	m := &manifest.Manifest{Network: manifest.Network{ID: "3c", BaseDomain: "home.test", Serial: 1}, RootKeys: []string{key(0)}, ACL: []manifest.Rule{}}
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1}, RootKeys: []string{key(0)}, ACL: []manifest.Rule{}}
 	for i, n := range []struct{ name, tags string }{{"nas", "server"}, {"laptop", "family"}, {"ops", "admin"}, {"monitor", ""}, {"kube-one", "k8s"}, {"kube-two", "k8s"}, {"phone", "guest"}, {"media", ""}, {"work", "dev"}, {"builder", "devbox"}, {"router", ""}} {
 		tags := strings.Fields(n.tags)
 		m.Nodes = append(m.Nodes, manifest.Node{Name: n.name, Tags: tags, Key: key(byte(i + 1))})
@@ -74,7 +73,7 @@ func TestNftGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fw := Firewall{m.Network.ID, "yggtail-3c", m.Nodes[0].Key, 5353}
+	fw := Firewall{m.Network.ID, "yggtail-a1b2c3", m.Nodes[0].Key, 5353}
 	for _, v := range []struct {
 		name string
 		p    *Policy
@@ -84,6 +83,11 @@ func TestNftGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := filepath.Join("testdata", v.name+".nft")
+		if os.Getenv("UPDATE_GOLDEN") != "" {
+			if err := os.WriteFile(name, []byte(s), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -102,7 +106,8 @@ func TestConntrackScope(t *testing.T) {
 	m := example()
 	p, _ := Compile(m)
 	nas := p.members["nas"]
-	r := revoke{netip.PrefixFrom(nas.addr.Addr(), 23).Masked(), nas, p, 53}
+	mesh, _ := manifest.NetworkPrefix(m.Network.ID)
+	r := revoke{mesh, nas, p, 53}
 	for _, tc := range []struct {
 		src, dst string
 		port     uint16

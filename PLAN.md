@@ -151,6 +151,7 @@ Already in `go.mod` and used: `golang.org/x/crypto` (blake2b, chacha20poly1305, 
 | `src/yt/dns` | resolver, forwarder, integration with resolved |
 | `src/yt/invite` | invite file format, encryption |
 | `src/yt/config` | local config (HJSON), default values |
+| `src/yt/overlay` | prefixes of this machine's networks plus `200::/7`, used by the underlay filters (section 7.3) |
 | `src/yt/node` | node assembly: lifecycle, wiring of subsystems, admin API handlers |
 | `cmd/yggtail` | CLI and daemon |
 
@@ -1325,7 +1326,8 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
    - `SetNetwork(id [3]byte)` with a panic on a repeated call. It switches `AddrForKey`, `SubnetForKey`, `Address.IsValid`, `Subnet.IsValid` and `GetPrefix` to scheme v2; `GetPrefix` returns the 4-byte `fd<id>` and the prefix length is 32.
    - `Address.GetKey` / `Subnet.GetKey` (partial key lookup) are not supported in scheme v2: yggtail resolves addresses through the manifest (item 4), and a packet without a resolver match is dropped.
    - Pure functions `NetworkPrefix(id)`, `NodeAddr(id, key)`, `NodeSubnet(id, key)` for `src/yt/*`.
-   - tun takes the prefix length from `address` instead of `8*len(prefix)-1`.
+   - tun takes the prefix length from `address` instead of `8*len(prefix)-1` (`address.PrefixLength()`; the yggtail tun setup in `src/yt/node` uses it too).
+   - With scheme v2 the ironwood bloom transform in `core` is the identity: v2 addresses carry no key bits, so path lookups use full keys (`address.NetworkSet()`).
    - `resetNetworkForTest()` in `export_test.go`. Without `SetNetwork`, upstream behavior and tests are unchanged.
 8. **Multicast** (`src/multicast/`).
    - An option that replaces beacon construction and verification with external functions: `BeaconCodec{Encode(port uint16) [][]byte; Decode(pkt []byte) (port uint16, ok bool)}`.
@@ -1609,6 +1611,8 @@ Topology:
 - **Other benches:** `test/router/` (miniupnpd router, task 4.3), `test/init/` (systemd, OpenRC and BusyBox containers, tasks 1.11 and 6.12), `test/upgrade/run.sh old.deb new.deb` (package upgrade, downgrade and restore; protocol break check of stage 6), `test/proxy/` (nginx `stream` + `ssl_preread` front sharing 443 with an HTTPS site, task 6.0).
 - **To add in stage 6:** ~~an nginx `stream` + `ssl_preread` front for `pub1` sharing 443 with an HTTPS site (task 6.0)~~ done as the container bench `test/proxy/` (section 15, item 76); a second instance with another network id on the same namespaces (task 6.15); a `"resolv.conf"`-mode node without resolved (task 6.13); the bench host acting as the admin machine without being a node, for invites, manifest push and `net publish` (tasks 6.5, 6.20–6.22).
 - The stage scenarios from section 12 are written as separate tests and run locally before each stage is accepted.
+- `test/netns/docker.sh [test flags]` runs the netns bench as root inside a privileged container (no systemd in it), for a bench host with Docker but without root (section 15, item 77).
+- **systemd guests never run with `--privileged`** (`test/init`, `test/resolved`, `test/upgrade`): a privileged container shares the host's `/dev`, and its systemd takes over the host console and kills the desktop session. They run with `-t`, `--cap-add SYS_ADMIN`, `--cgroupns private` and an entrypoint that remounts the private cgroup tree read-write; getty, logind and vconsole units are masked (section 15, item 78).
 
 ## 15. Assumptions made during detailing
 
@@ -1690,3 +1694,5 @@ Decisions that were not discussed separately but were made while preparing the s
 74. `net publish` runs on the admin machine and pushes `network.signed` directly to members over the push protocol (owner's decision, 2026-12-05, task 6.21). The manifest is trusted by its root signature, so the admin machine needs no node key and no node; publishing through a node's admin socket stays as `net publish --local`.
 75. `net invite` and `net publish` verify `network.signed` and refuse to use it while `network.hjson` has unsigned edits (owner's decision, 2026-12-05, task 6.22), so a forgotten `net sign` cannot ship a stale manifest. The comparison is on the parsed structure, so comments and formatting do not count.
 76. The SNI passthrough check of task 6.0 runs in a container bench (`test/proxy/run.sh`, two namespaces `srv` and `cli` plus nginx) rather than on `pub1` of `test/netns/`, so the netns bench host does not need nginx (decision made during task 6.0, like `test/router/`). Both nodes listen on loopback only, so the proxy is the only path; the check also requires the accepted link to show the proxy's address and the website to keep answering on the same port.
+77. The netns bench can run inside a privileged Docker container (`test/netns/docker.sh`) when the bench host has Docker but no root (decision made during task 6.15). The container runs only the test binary and the bench scripts; it has its own network namespaces and no systemd.
+78. systemd guests of the container benches run without `--privileged` (incident during task 6.15, 2026-12-05): with `--privileged` the guest sees the host's `/dev/console`, VTs and input devices, and starting its systemd closed the owner's GNOME session three times and once powered the machine off. The guests get only `SYS_ADMIN` (to remount their private cgroup tree), `NET_ADMIN` and `/dev/net/tun`; terminal units are masked as a second barrier.

@@ -3,18 +3,19 @@ package dns
 import (
 	"encoding/hex"
 	wire "github.com/miekg/dns"
-	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 	"net"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
 func fixture() *manifest.Manifest {
-	return &manifest.Manifest{Network: manifest.Network{ID: "3c", BaseDomain: "mesh.lab"}, Nodes: []manifest.Node{
+	return &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", BaseDomain: "mesh.lab"}, Nodes: []manifest.Node{
 		{Name: "nas", Key: "bbcd000000000000000000000000000000000000000000000000000000000000", Domains: []string{"test.site", "*.site", `re:^a.*\.regex\.lab$`}},
 		{Name: "host", Key: "cccd000000000000000000000000000000000000000000000000000000000000", Domains: []string{"other.site", "*.x.site", `re:^a\.regex\.lab$`, `re:^w.*$`}},
 	}}
@@ -26,13 +27,11 @@ func TestAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _ := hex.DecodeString(m.Nodes[0].Key)
-	sub := address.SubnetForKeyWithPrefix([]byte{0xfd, 0x5a, 0x3c}, key)
-	var b [16]byte
-	copy(b[:], sub[:])
-	subptr, _ := wire.ReverseAddr(netip.AddrFrom16(b).String())
+	sub, _ := manifest.NodeSubnet("a1b2c3", key)
+	subptr, _ := wire.ReverseAddr(sub.Addr().String())
 	ptr, _ := wire.ReverseAddr(z.exact["nas.mesh.lab"].String())
-	absent, _ := wire.ReverseAddr("fd5a:3c00::a")
-	foreign, _ := wire.ReverseAddr("fd5a:4000::1")
+	absent, _ := wire.ReverseAddr("fda1:b2c3::a")
+	foreign, _ := wire.ReverseAddr("fda1:b2c4::1")
 	tests := []struct {
 		name string
 		typ  uint16
@@ -77,9 +76,11 @@ func TestAnswers(t *testing.T) {
 	}
 }
 func TestNameServers(t *testing.T) {
-	own := netip.MustParseAddrPort("[fd5a:3c00::1]:5353")
-	got := expand([]string{"network", "system", "192.0.2.2", "[fd5a:3c00::1]:5353"}, []string{"192.0.2.1:5354", "fd5a:3c01::2"}, []string{"127.0.0.53", "fd5a:3c00::9", "127.0.0.54", "192.0.2.2"}, own)
-	if !reflect.DeepEqual(got, []string{"192.0.2.1:5354", "[fd5a:3c01::2]:53", "192.0.2.2:53"}) {
+	overlay.Set([]netip.Prefix{netip.MustParsePrefix("fda1:b2c3::/32"), netip.MustParsePrefix("fdd4:e5f6::/32")})
+	t.Cleanup(func() { overlay.Set(nil) })
+	own := netip.MustParseAddrPort("[fda1:b2c3::1]:5353")
+	got := expand([]string{"network", "system", "192.0.2.2", "[fda1:b2c3::1]:5353"}, []string{"192.0.2.1:5354", "fda1:b2c3:1::2"}, []string{"127.0.0.53", "fda1:b2c3::9", "fdd4:e5f6::9", "200::1", "127.0.0.54", "192.0.2.2"}, own)
+	if !reflect.DeepEqual(got, []string{"192.0.2.1:5354", "[fda1:b2c3:1::2]:53", "192.0.2.2:53"}) {
 		t.Fatal(got)
 	}
 }
@@ -138,5 +139,31 @@ func TestForwardAndLocalServer(t *testing.T) {
 	}
 	if localClient(&net.UDPAddr{IP: net.ParseIP("192.0.2.199"), Port: 5050}) {
 		t.Fatal("remote query accepted")
+	}
+}
+func TestReverseZones(t *testing.T) {
+	for id, want := range map[string][]string{
+		"a1b2c3": {"0.3.c.2.b.1.a.d.f.ip6.arpa", "1.3.c.2.b.1.a.d.f.ip6.arpa"},
+		"000000": {"0.0.0.0.0.0.0.d.f.ip6.arpa", "1.0.0.0.0.0.0.d.f.ip6.arpa"},
+		"d4e5f6": {"0.6.f.5.e.4.d.d.f.ip6.arpa", "1.6.f.5.e.4.d.d.f.ip6.arpa"},
+	} {
+		got := ReverseZones(id)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v", id, got)
+		}
+		// Every node address and subnet of the network lies in these zones.
+		key := make([]byte, 32)
+		key[0] = 7
+		a, _ := manifest.NodeAddr(id, key)
+		s, _ := manifest.NodeSubnet(id, key)
+		for i, ip := range []netip.Addr{a, s.Addr()} {
+			ptr, _ := wire.ReverseAddr(ip.String())
+			if !strings.HasSuffix(ptr, "."+want[i]+".") {
+				t.Errorf("%s not under %s", ptr, want[i])
+			}
+		}
+	}
+	if ReverseZones("3c") != nil {
+		t.Fatal("invalid id accepted")
 	}
 }

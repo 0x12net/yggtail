@@ -9,10 +9,10 @@ work=$(mktemp -d)
 network="yt-upgrade-${work##*.}"
 a="$network-a"
 b="$network-b"
-unit=yggtail@3c.service
+unit=yggtail@a1b2c3.service
 enabled="etc/systemd/system/multi-user.target.wants/$unit"
-config=etc/yggtail/3c
-state=var/lib/yggtail/3c
+config=etc/yggtail/a1b2c3
+state=var/lib/yggtail/a1b2c3
 cleanup() {
     local status=$?
     if ((status)); then
@@ -29,7 +29,8 @@ image=$(docker build -q --target systemd "$repo/test/init")
 docker network create --internal "$network" >/dev/null
 guest() { local name=$1; shift; docker exec "$name" "$@"; }
 spawn() {
-    docker run -d --name "$1" --network "$network" --privileged --cgroupns private \
+    # Never --privileged: a privileged systemd guest takes over the host console.
+    docker run -d -t --name "$1" --network "$network" --cap-add SYS_ADMIN --cap-add NET_ADMIN --cgroupns private \
         --memory 400m --cpus 1 --pids-limit 128 --tmpfs /run --tmpfs /tmp --tmpfs /run/lock \
         --device /dev/net/tun --mount "type=bind,src=$old,dst=/old.deb,readonly" \
         --mount "type=bind,src=$new,dst=/new.deb,readonly" "$image" >/dev/null
@@ -51,7 +52,7 @@ running_hash() {
     guest "$1" sh -ec 'pid=$(systemctl show -p MainPID --value "$1"); test "$pid" -gt 0; sha256sum "/proc/$pid/exe"' _ "$unit" | cut -d ' ' -f 1
 }
 installed_hash() { guest "$1" sha256sum /usr/bin/yggtail | cut -d ' ' -f 1; }
-status() { guest "$1" yggtail status --json --id 3c; }
+status() { guest "$1" yggtail status --json --id a1b2c3; }
 active() {
     local end=$((SECONDS+60))
     while ! status "$1" 2>/dev/null | jq -e --argjson expected "$serial" \
@@ -91,7 +92,7 @@ guest "$a" dpkg --compare-versions "$old_version" lt "$new_version"
 echo "Debian packages: $old_version -> $new_version"
 docker cp "$a:/usr/bin/yggtail" "$work/yggtail"
 mkdir "$work/admin"
-admin init --id 3c --base-domain upgrade.test >/dev/null
+admin init --id a1b2c3 --base-domain upgrade.test >/dev/null
 for n in "$a" "$b"; do
     key=$(guest "$n" yggtail keygen --out /tmp/join.key --json | jq -er .key)
     admin add-node --name "${n##*-}" --key "$key" >/dev/null
@@ -108,7 +109,7 @@ for n in "$a" "$b"; do
     active "$n"
 done
 underlay_b=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$b")
-guest "$a" yggtail connect --id 3c "quic://$underlay_b:23100"
+guest "$a" yggtail connect --id a1b2c3 "quic://$underlay_b:23235"
 address_b=$(status "$b" | jq -er .self.address)
 docker exec -d "$b" systemd-socket-activate --accept --inetd --listen="[$address_b]:40817" /bin/cat
 old_hash=$(installed_hash "$a")

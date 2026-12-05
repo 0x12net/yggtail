@@ -3,9 +3,10 @@
 package address
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"sync/atomic"
+
+	"golang.org/x/crypto/blake2b"
 )
 
 // Address represents an IPv6 address in the yggdrasil address range.
@@ -19,28 +20,83 @@ type Subnet [8]byte
 // The 8th bit of the last byte is used to signal nodes (0) or /64 prefixes (1).
 // Nodes that configure this differently will be unable to communicate with each other using IP packets, though routing and the DHT machinery *should* still work.
 func GetPrefix() []byte {
-	// yggtail: callers cannot mutate the process-wide network prefix.
-	if p := networkPrefix.Load(); p != nil {
-		return bytes.Clone(*p)
+	// yggtail: scheme v2 returns the 4-byte fd<id> network prefix.
+	if id := networkID.Load(); id != nil {
+		p := NetworkPrefix(*id)
+		return p[:]
 	}
 	return []byte{0x02}
 }
 
-// yggtail: network identity is fixed before starting the core.
-var networkPrefix atomic.Pointer[[]byte]
+// yggtail: the network of scheme v2 is fixed once per process before the core starts.
+var networkID atomic.Pointer[[3]byte]
 
-func SetPrefix(p ...byte) {
-	if len(p) == 0 || len(p) >= len(Subnet{}) || p[len(p)-1]&1 != 0 {
-		panic("invalid address prefix")
+const addrContext = "yggtail-addr-v1"
+
+// SetNetwork switches the process to address scheme v2 for the given network id.
+// yggtail: a repeated call panics.
+func SetNetwork(id [3]byte) {
+	if !networkID.CompareAndSwap(nil, &id) {
+		panic("address network already set")
 	}
-	p = bytes.Clone(p)
-	if !networkPrefix.CompareAndSwap(nil, &p) {
-		panic("address prefix already set")
+}
+
+// NetworkSet reports whether SetNetwork was called.
+// yggtail: core uses it to select the key transform of scheme v2.
+func NetworkSet() bool { return networkID.Load() != nil }
+
+// PrefixLength returns the length of the route that covers all addresses of the network.
+// yggtail: tun installs the node address with this mask.
+func PrefixLength() int {
+	if NetworkSet() {
+		return 32
 	}
+	return 8*len(GetPrefix()) - 1
+}
+
+// NetworkPrefix returns fd<id>, the first 32 bits of every address of a scheme v2 network.
+func NetworkPrefix(id [3]byte) [4]byte {
+	return [4]byte{0xfd, id[0], id[1], id[2]}
+}
+
+func keyHash(publicKey ed25519.PublicKey) [32]byte {
+	return blake2b.Sum256(append([]byte(addrContext), publicKey...))
+}
+
+// NodeAddr derives the scheme v2 node address: fd, the network id, type 0 and 92 hash bits.
+func NodeAddr(id [3]byte, publicKey ed25519.PublicKey) *Address {
+	if len(publicKey) != ed25519.PublicKeySize {
+		return nil
+	}
+	h := keyHash(publicKey)
+	var a Address
+	p := NetworkPrefix(id)
+	copy(a[:], p[:])
+	a[4] = h[0] >> 4
+	for i := 5; i < len(a); i++ {
+		a[i] = h[i-5]<<4 | h[i-4]>>4
+	}
+	return &a
+}
+
+// NodeSubnet derives the scheme v2 node /64: fd, the network id, type 1 and 28 hash bits.
+func NodeSubnet(id [3]byte, publicKey ed25519.PublicKey) *Subnet {
+	a := NodeAddr(id, publicKey)
+	if a == nil {
+		return nil
+	}
+	var s Subnet
+	copy(s[:], a[:])
+	s[4] |= 0x10
+	return &s
 }
 
 // IsValid returns true if an address falls within the range used by nodes in the network.
 func (a *Address) IsValid() bool {
+	if id := networkID.Load(); id != nil {
+		p := NetworkPrefix(*id)
+		return [4]byte(a[:4]) == p && a[4]>>4 == 0
+	}
 	prefix := GetPrefix()
 	for idx := range prefix {
 		if (*a)[idx] != prefix[idx] {
@@ -52,6 +108,10 @@ func (a *Address) IsValid() bool {
 
 // IsValid returns true if a prefix falls within the range usable by the network.
 func (s *Subnet) IsValid() bool {
+	if id := networkID.Load(); id != nil {
+		p := NetworkPrefix(*id)
+		return [4]byte(s[:4]) == p && s[4]>>4 == 1
+	}
 	prefix := GetPrefix()
 	l := len(prefix)
 	for idx := range prefix[:l-1] {
@@ -68,18 +128,17 @@ func (s *Subnet) IsValid() bool {
 // The following 8 bits are set to the number of leading 1 bits in the bitwise inverse of the public key.
 // The bitwise inverse of the key, excluding the leading 1 bits and the first leading 0 bit, is truncated to the appropriate length and makes up the remainder of the address.
 func AddrForKey(publicKey ed25519.PublicKey) *Address {
-	return AddrForKeyWithPrefix(GetPrefix(), publicKey)
-}
-
-// yggtail: derive addresses for a manifest without changing the process prefix.
-func AddrForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Address {
+	// yggtail: scheme v2 derives addresses from a hash of the key.
+	if id := networkID.Load(); id != nil {
+		return NodeAddr(*id, publicKey)
+	}
 	// 128 bit address
 	// Begins with prefix
 	// Next bit is a 0
 	// Next 7 bits, interpreted as a uint, are # of leading 1s in the NodeID
 	// Leading 1s and first leading 0 of the NodeID are truncated off
 	// The rest is appended to the IPv6 address (truncated to 128 bits total)
-	if len(publicKey) != ed25519.PublicKeySize || len(prefix) == 0 || len(prefix) >= len(Subnet{}) || prefix[len(prefix)-1]&1 != 0 {
+	if len(publicKey) != ed25519.PublicKeySize {
 		return nil
 	}
 	var buf [ed25519.PublicKeySize]byte
@@ -110,7 +169,8 @@ func AddrForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Address {
 			temp = append(temp, bits)
 		}
 	}
-	copy(addr[:], prefix)
+	prefix := GetPrefix()
+	copy(addr[:], prefix[:])
 	addr[len(prefix)] = ones
 	copy(addr[len(prefix)+1:], temp)
 	return &addr
@@ -122,27 +182,31 @@ func AddrForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Address {
 // The following 8 bits are set to the number of leading 1 bits in the bitwise inverse of the key.
 // The bitwise inverse of the key, excluding the leading 1 bits and the first leading 0 bit, is truncated to the appropriate length and makes up the remainder of the subnet.
 func SubnetForKey(publicKey ed25519.PublicKey) *Subnet {
-	return SubnetForKeyWithPrefix(GetPrefix(), publicKey)
-}
-
-// yggtail: derive subnets for a manifest without changing the process prefix.
-func SubnetForKeyWithPrefix(prefix []byte, publicKey ed25519.PublicKey) *Subnet {
+	// yggtail: scheme v2 derives subnets from a hash of the key.
+	if id := networkID.Load(); id != nil {
+		return NodeSubnet(*id, publicKey)
+	}
 	// Exactly as the address version, with two exceptions:
 	//  1) The first bit after the fixed prefix is a 1 instead of a 0
 	//  2) It's truncated to a subnet prefix length instead of 128 bits
-	addr := AddrForKeyWithPrefix(prefix, publicKey)
+	addr := AddrForKey(publicKey)
 	if addr == nil {
 		return nil
 	}
 	var snet Subnet
 	copy(snet[:], addr[:])
+	prefix := GetPrefix() // nolint:staticcheck
 	snet[len(prefix)-1] |= 0x01
 	return &snet
 }
 
 // GetKey returns the partial ed25519.PublicKey for the Address.
 // This is used for key lookup.
+// yggtail: scheme v2 addresses are one-way hashes; the result is nil and keys come from the manifest.
 func (a *Address) GetKey() ed25519.PublicKey {
+	if NetworkSet() {
+		return nil
+	}
 	var key [ed25519.PublicKeySize]byte
 	prefix := GetPrefix() // nolint:staticcheck
 	ones := int(a[len(prefix)])

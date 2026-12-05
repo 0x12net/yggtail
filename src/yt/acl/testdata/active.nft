@@ -1,29 +1,29 @@
-add table inet yggtail_3c
-delete table inet yggtail_3c
-table inet yggtail_3c {
- set r1_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3c00:4a48:5cf6:ba55:b21c:2845:47f2 } }
- set r2_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad, fd5a:3c01:5218:ea06:57da:b71b:5f4f:edf9, fd5a:3c00:4a48:5cf6:ba55:b21c:2845:47f2, fd5a:3c00:c839:af10:d4df:fed:7f03:d778, fd5a:3c00:1685:735b:c630:950e:cca3:2166, fd5a:3c02:5c37:c4de:7b8f:a425:419:b151, fd5a:3c00:ba0b:a16b:9548:ba2d:f0b5:9fec, fd5a:3c00:5675:f3c8:fc77:2fa9:b0be:6073, fd5a:3c00:8947:31b6:fa9e:466a:dcbb:cb62, fd5a:3c01:bb2b:70dd:2df3:9926:d8a0:acac, fd5a:3c01:31fd:6d35:cbd2:d92e:460d:786f } }
- set r3_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad, fd5a:3c01:5218:ea06:57da:b71b:5f4f:edf9, fd5a:3c00:4a48:5cf6:ba55:b21c:2845:47f2, fd5a:3c00:c839:af10:d4df:fed:7f03:d778, fd5a:3c00:1685:735b:c630:950e:cca3:2166, fd5a:3c02:5c37:c4de:7b8f:a425:419:b151, fd5a:3c00:ba0b:a16b:9548:ba2d:f0b5:9fec, fd5a:3c00:5675:f3c8:fc77:2fa9:b0be:6073, fd5a:3c00:8947:31b6:fa9e:466a:dcbb:cb62, fd5a:3c01:bb2b:70dd:2df3:9926:d8a0:acac, fd5a:3c01:31fd:6d35:cbd2:d92e:460d:786f } }
- set r4_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3c01:5218:ea06:57da:b71b:5f4f:edf9 } }
- set r5_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3c00:c839:af10:d4df:fed:7f03:d778 } }
- set r10_src { type ipv6_addr; flags interval; auto-merge; elements = { fd5a:3d01:31fd:6d35::/64 } }
- chain input { type filter hook input priority filter; policy accept; iifname "yggtail-3c" jump in_ygg; }
- chain forward { type filter hook forward priority filter; policy accept; iifname "yggtail-3c" jump fwd_ygg; oifname "yggtail-3c" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
- chain output { type filter hook output priority filter; policy accept; oifname "yggtail-3c" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
+add table inet yggtail_a1b2c3
+delete table inet yggtail_a1b2c3
+table inet yggtail_a1b2c3 {
+ set r1_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:71c:22c5:2850:4b0d:c683:97e3 } }
+ set r2_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855, fda1:b2c3:510:9eea:62cf:a220:9c5f:e6ae, fda1:b2c3:71c:22c5:2850:4b0d:c683:97e3, fda1:b2c3:9a5:843d:c88a:6535:d1f6:8bbd, fda1:b2c3:833:5bf8:4f86:2683:b68c:1c32, fda1:b2c3:476:2d:4a97:1fc:28b5:245e, fda1:b2c3:d69:a656:a0d8:f4d0:25a6:718d, fda1:b2c3:1c7:6988:6fe6:9be4:ac6a:1683, fda1:b2c3:ac6:d582:bc98:967f:ad17:34c6, fda1:b2c3:e93:f7b6:8c75:9547:b9e5:d356, fda1:b2c3:9e6:d6dc:dcab:4d30:29c2:c4f4 } }
+ set r3_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855, fda1:b2c3:510:9eea:62cf:a220:9c5f:e6ae, fda1:b2c3:71c:22c5:2850:4b0d:c683:97e3, fda1:b2c3:9a5:843d:c88a:6535:d1f6:8bbd, fda1:b2c3:833:5bf8:4f86:2683:b68c:1c32, fda1:b2c3:476:2d:4a97:1fc:28b5:245e, fda1:b2c3:d69:a656:a0d8:f4d0:25a6:718d, fda1:b2c3:1c7:6988:6fe6:9be4:ac6a:1683, fda1:b2c3:ac6:d582:bc98:967f:ad17:34c6, fda1:b2c3:e93:f7b6:8c75:9547:b9e5:d356, fda1:b2c3:9e6:d6dc:dcab:4d30:29c2:c4f4 } }
+ set r4_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:510:9eea:62cf:a220:9c5f:e6ae } }
+ set r5_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:9a5:843d:c88a:6535:d1f6:8bbd } }
+ set r10_src { type ipv6_addr; flags interval; auto-merge; elements = { fda1:b2c3:19e6:d6dc::/64 } }
+ chain input { type filter hook input priority filter; policy accept; iifname "yggtail-a1b2c3" jump in_ygg; }
+ chain forward { type filter hook forward priority filter; policy accept; iifname "yggtail-a1b2c3" jump fwd_ygg; oifname "yggtail-a1b2c3" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
+ chain output { type filter hook output priority filter; policy accept; oifname "yggtail-a1b2c3" tcp flags & (syn|ack|fin|rst) != syn ct state new drop; }
  chain in_ygg {
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad meta l4proto { tcp, udp } th dport 5353 drop
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855 meta l4proto { tcp, udp } th dport 5353 drop
   ct state invalid drop
   tcp flags & (syn|ack|fin|rst) != syn ct state new drop
   ct state established,related accept
   icmpv6 type { packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r1_src accept comment "acl[0]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r2_src icmpv6 type echo-request accept comment "acl[1]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r3_src tcp dport 80 accept comment "acl[2]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r3_src tcp dport 443 accept comment "acl[2]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r3_src tcp dport 22 accept comment "acl[2]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r4_src tcp dport 445 accept comment "acl[3]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r5_src tcp dport 9100 accept comment "acl[4]"
-  ip6 daddr fd5a:3c00:6267:d5f0:47c4:451a:d4d5:c7ad/128 ip6 saddr @r10_src tcp dport 22 accept comment "acl[9]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r1_src accept comment "acl[0]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r2_src icmpv6 type echo-request accept comment "acl[1]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r3_src tcp dport 80 accept comment "acl[2]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r3_src tcp dport 443 accept comment "acl[2]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r3_src tcp dport 22 accept comment "acl[2]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r4_src tcp dport 445 accept comment "acl[3]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r5_src tcp dport 9100 accept comment "acl[4]"
+  ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855/128 ip6 saddr @r10_src tcp dport 22 accept comment "acl[9]"
   drop
  }
  chain fwd_ygg {

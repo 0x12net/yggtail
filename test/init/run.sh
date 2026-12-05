@@ -12,7 +12,7 @@ trap cleanup EXIT
 cd "$repo"
 CGO_ENABLED=0 go build -o "$work/yggtail" ./cmd/yggtail
 key=$("$work/yggtail" keygen --out "$work/node.key" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
-for id in 3c 3e; do
+for id in a1b2c3 d4e5f6; do
     mkdir "$work/$id"
     "$work/yggtail" net init --dir "$work/$id" --id "$id" --base-domain mesh.test
     "$work/yggtail" net add-node --dir "$work/$id" --name testnode --key "$key"
@@ -23,8 +23,9 @@ for kind in "$@"; do
     flags=(--memory 512m --pids-limit 128 --device /dev/net/tun --cap-add NET_ADMIN)
     case "$kind" in
         systemd)
-            # PID 1 owns a private container cgroup hierarchy.
-            flags+=(--privileged --cgroupns private --tmpfs /run --tmpfs /tmp --tmpfs /run/lock
+            # PID 1 owns a private cgroup hierarchy. Never --privileged: a privileged
+            # systemd guest takes over the host console and kills the desktop session.
+            flags+=(-t --cap-add SYS_ADMIN --cgroupns private --tmpfs /run --tmpfs /tmp --tmpfs /run/lock
                 -v "$repo/contrib/systemd/yggtail@.service:/etc/systemd/system/yggtail@.service:ro") ;;
         openrc)
             flags+=(-v "$repo/contrib/openrc/yggtail:/etc/init.d/yggtail:ro") ;;

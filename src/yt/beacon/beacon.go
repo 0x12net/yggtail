@@ -8,7 +8,6 @@ import (
 	"errors"
 	"path"
 	"regexp"
-	"strconv"
 	"sync/atomic"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
@@ -23,7 +22,7 @@ import (
 const label = "yggtail-beacon-v1"
 
 type Service struct {
-	id        byte
+	id        [3]byte
 	ad        []byte
 	boxes     atomic.Pointer[[]cipher.AEAD]
 	multicast *multicast.Multicast
@@ -41,8 +40,8 @@ func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, ro
 	if !manifest.ValidID(id) {
 		return nil, errors.New("invalid network id")
 	}
-	i, _ := strconv.ParseUint(id, 16, 8)
-	s := &Service{id: byte(i), ad: append([]byte(label), byte(i))}
+	raw, _ := manifest.RawID(id)
+	s := &Service{id: raw, ad: append([]byte(label), raw[:]...)}
 	if err := s.Update(roots); err != nil {
 		return nil, err
 	}
@@ -68,7 +67,7 @@ func (s *Service) Update(roots []string) error {
 	for _, root := range roots {
 		pk, _ := keys.ParsePublic(root)
 		material := append([]byte(label), pk...)
-		material = append(material, s.id)
+		material = append(material, s.id[:]...)
 		key := blake2b.Sum256(material)
 		aead, err := chacha20poly1305.NewX(key[:])
 		if err != nil {

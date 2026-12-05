@@ -12,8 +12,8 @@ depend() {
 
 start_pre() {
     case "$id" in
-        [0-9a-f][02468ace]) ;;
-        *) eerror "Use an instance name such as yggtail.3c"; return 1 ;;
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *) eerror "Use an instance name such as yggtail.a1b2c3"; return 1 ;;
     esac
     test -f "/var/lib/yggtail/$id/trust.json" || return 1
     checkpath --directory --mode 0750 --owner root:yggtail /run/yggtail || return 1

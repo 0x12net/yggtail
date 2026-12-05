@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -18,14 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"golang.org/x/crypto/ssh"
 )
 
 func aclFixture() (*manifest.Manifest, []string) {
-	m := &manifest.Manifest{Network: manifest.Network{ID: "3c", Serial: 1, BaseDomain: "lab.test"}, ACL: []manifest.Rule{{From: []string{"client"}, To: []string{"server"}, Ports: []string{"tcp/2201", "tcp/2202"}}}}
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", Serial: 1, BaseDomain: "lab.test"}, ACL: []manifest.Rule{{From: []string{"client"}, To: []string{"server"}, Ports: []string{"tcp/2201", "tcp/2202"}}}}
 	var ips []string
 	for i, name := range []string{"server", "client", "root"} {
 		var seed [32]byte
@@ -36,7 +34,8 @@ func aclFixture() (*manifest.Manifest, []string) {
 			continue
 		}
 		m.Nodes = append(m.Nodes, manifest.Node{Name: name, Key: hex.EncodeToString(k)})
-		ips = append(ips, netip.AddrFrom16(*address.AddrForKeyWithPrefix([]byte{0xfd, 0x5a, 0x3c}, k)).String())
+		a, _ := manifest.NodeAddr("a1b2c3", k)
+		ips = append(ips, a.String())
 	}
 	return m, ips
 }
@@ -62,7 +61,7 @@ func TestACLRevocation(t *testing.T) {
 	macs := []string{"02:00:00:00:01:01", "02:00:00:00:01:02"}
 	for i, ns := range []string{srv, client} {
 		run(t, "ip", "-n", ns, "link", "set", "dev", "mesh0", "address", macs[i], "up")
-		run(t, "ip", "-n", ns, "addr", "add", ips[i]+"/23", "dev", "mesh0", "nodad")
+		run(t, "ip", "-n", ns, "addr", "add", ips[i]+"/32", "dev", "mesh0", "nodad")
 		run(t, "ip", "-n", ns, "-6", "neigh", "replace", ips[1-i], "lladdr", macs[1-i], "nud", "permanent", "dev", "mesh0")
 	}
 	bin, err := os.Executable()
@@ -111,7 +110,7 @@ func TestACLRevocation(t *testing.T) {
 }
 
 func aclSSHServer(t *testing.T, m *manifest.Manifest, ips []string) {
-	fw := acl.Firewall{ID: "3c", Interface: "mesh0", Self: m.Nodes[0].Key}
+	fw := acl.Firewall{ID: "a1b2c3", Interface: "mesh0", Self: m.Nodes[0].Key}
 	policy, err := acl.Compile(m)
 	if err != nil {
 		t.Fatal(err)

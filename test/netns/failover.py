@@ -16,7 +16,7 @@ work = pathlib.Path(directory)
 def links(node="a1"):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(3)
-        conn.connect(str(work / node / "run/yggtail/3c.sock"))
+        conn.connect(str(work / node / "run/yggtail/a1b2c3.sock"))
         conn.sendall(b'{"request":"getLinks","arguments":{}}\n')
         rows = json.load(conn.makefile())["response"]
     counters = {}

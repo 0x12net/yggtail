@@ -68,7 +68,7 @@ ip netns exec srv nginx -c "$work/nginx.conf" &
 pids+=("$!")
 
 admin() { yggtail net "$@" --dir "$work/admin"; }
-admin init --id 3c --base-domain test.lab >/dev/null
+admin init --id a1b2c3 --base-domain test.lab >/dev/null
 declare -A pub
 for n in srv cli; do
     pub[$n]=$(in_ns "$n" yggtail keygen --out "$work/$n/node.key" --json | jq -er .key)
@@ -81,24 +81,24 @@ in_ns cli yggtail join "$invite" --key "$work/cli/node.key" --no-start >/dev/nul
 
 # Both nodes listen on loopback only: the proxy is the sole path between them.
 base='"firewall":"none","log_level":"debug","multicast":{"enabled":false},"nat":{"upnp":false,"hole_punching":false},"dns":{"enabled":false,"systemd_resolved":"off"}'
-printf '{%s,"listen":["tls://127.0.0.1:8443"],"advertise":["tls://vpn.test:443"]}\n' "$base" > "$work/srv/etc/yggtail/3c/config.hjson"
-printf '{%s,"listen":["tls://127.0.0.1:23100"]}\n' "$base" > "$work/cli/etc/yggtail/3c/config.hjson"
+printf '{%s,"listen":["tls://127.0.0.1:8443"],"advertise":["tls://vpn.test:443"]}\n' "$base" > "$work/srv/etc/yggtail/a1b2c3/config.hjson"
+printf '{%s,"listen":["tls://127.0.0.1:23235"]}\n' "$base" > "$work/cli/etc/yggtail/a1b2c3/config.hjson"
 for n in srv cli; do
-    in_ns "$n" yggtail run --id 3c >"$work/$n.log" 2>&1 &
+    in_ns "$n" yggtail run --id a1b2c3 >"$work/$n.log" 2>&1 &
     pids+=("$!")
 done
 
 deadline=$((SECONDS + 60))
-until [[ $(in_ns cli yggtail status --id 3c --json 2>/dev/null | jq -r .state) == active ]] &&
-      in_ns srv yggtail peers --id 3c --json 2>/dev/null | jq -e '[.. | objects | select(has("remote_addr") and .up and .inbound)] | length > 0' >/dev/null; do
+until [[ $(in_ns cli yggtail status --id a1b2c3 --json 2>/dev/null | jq -r .state) == active ]] &&
+      in_ns srv yggtail peers --id a1b2c3 --json 2>/dev/null | jq -e '[.. | objects | select(has("remote_addr") and .up and .inbound)] | length > 0' >/dev/null; do
     if ((SECONDS >= deadline)); then echo "no link through the SNI proxy" >&2; exit 1; fi
     sleep .5
 done
-links=$(in_ns srv yggtail peers --id 3c --json)
+links=$(in_ns srv yggtail peers --id a1b2c3 --json)
 # The accepted link carries the proxy's loopback address, not the client's.
 jq -e '[.. | objects | select(has("remote_addr") and .inbound)] | all(.remote_addr | test("127\\.0\\.0\\.1"))' <<< "$links" >/dev/null || { echo "link bypassed the proxy: $links" >&2; exit 1; }
-in_ns cli yggtail peers --id 3c --json | jq -e '[.. | objects | select(has("uri") and .up)] | any(.uri | startswith("tls://vpn.test:443"))' >/dev/null
-addr=$(in_ns srv yggtail status --id 3c --json | jq -er '.self.address')
+in_ns cli yggtail peers --id a1b2c3 --json | jq -e '[.. | objects | select(has("uri") and .up)] | any(.uri | startswith("tls://vpn.test:443"))' >/dev/null
+addr=$(in_ns srv yggtail status --id a1b2c3 --json | jq -er '.self.address')
 ip netns exec cli ping -6 -n -W 2 -c 3 "$addr" >/dev/null
 # The website keeps working on the shared port.
 site=$(ip netns exec cli curl -sS --resolve www.test:443:203.0.113.10 --cacert "$work/site.crt" https://www.test/)

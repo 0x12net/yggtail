@@ -11,6 +11,7 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
 type discovery struct {
@@ -61,7 +62,7 @@ func (n *runtimeNode) refreshRecords(now time.Time) {
 	n.updateManager()
 	n.summarize(local)
 	punch := n.cfg.NAT.HolePunching && len(n.core.QUICTransports()) > 0
-	uris := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, n.prefix[2]), n.mapped, n.observedURIs, local, 0x5a00+int(n.prefix[2]))
+	uris := endpoints.Collect(n.cfg.Advertise, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), n.mapped, n.observedURIs, local, manifest.DefaultPort(n.id))
 	prev, ok := n.records[n.self]
 	if ok && slices.Equal(uris, prev.Endpoints) && prev.NAT == n.natType && prev.Punch == punch {
 		return

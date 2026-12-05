@@ -27,7 +27,7 @@ active() {
     return 1
 }
 
-for id in 3c 3e; do
+for id in a1b2c3 d4e5f6; do
     mkdir -p "/etc/yggtail/$id"
     printf '%s\n' '{"firewall":"none","dns":{"enabled":false,"systemd_resolved":"off"}}' > "/etc/yggtail/$id/config.hjson"
     yggtail join --manifest "/fixtures/$id/network.signed" --key /fixtures/node.key
@@ -35,29 +35,29 @@ done
 
 case "$kind" in
     systemd)
-        for id in 3c 3e; do systemctl is-enabled "yggtail@$id.service"; done ;;
+        for id in a1b2c3 d4e5f6; do systemctl is-enabled "yggtail@$id.service"; done ;;
     openrc)
-        for id in 3c 3e; do test -L "/etc/runlevels/default/yggtail.$id"; done ;;
+        for id in a1b2c3 d4e5f6; do test -L "/etc/runlevels/default/yggtail.$id"; done ;;
     busybox)
         /etc/init.d/S42yggtail start ;;
 esac
-for id in 3c 3e; do active "$id"; done
+for id in a1b2c3 d4e5f6; do active "$id"; done
 
 case "$kind" in
     systemd)
-        systemctl restart yggtail@3c
-        active 3c
-        systemctl stop yggtail@3c yggtail@3e ;;
+        systemctl restart yggtail@a1b2c3
+        active a1b2c3
+        systemctl stop yggtail@a1b2c3 yggtail@d4e5f6 ;;
     openrc)
-        rc-service yggtail.3c restart
-        active 3c
-        for id in 3c 3e; do rc-service "yggtail.$id" stop; done ;;
+        rc-service yggtail.a1b2c3 restart
+        active a1b2c3
+        for id in a1b2c3 d4e5f6; do rc-service "yggtail.$id" stop; done ;;
     busybox)
         /etc/init.d/S42yggtail restart
-        for id in 3c 3e; do active "$id"; done
+        for id in a1b2c3 d4e5f6; do active "$id"; done
         /etc/init.d/S42yggtail stop ;;
 esac
-for id in 3c 3e; do
+for id in a1b2c3 d4e5f6; do
     test ! -S "/run/yggtail/$id.sock"
     test ! -e "/sys/class/net/yggtail-$id"
     if yggtail status --id "$id" >/dev/null 2>&1; then exit 1; fi

@@ -44,7 +44,7 @@ func TestACLExamplesOnWire(t *testing.T) {
 	for _, e := range [][3]string{{src, "wire", "02:00:00:10:00:01"}, {fw, "mesh0", "02:00:00:10:00:02"}, {fw, "lan0", "02:00:00:10:00:03"}, {lan, "wire", "02:00:00:10:00:04"}} {
 		run("-n", e[0], "link", "set", e[1], "address", e[2], "up")
 	}
-	pairs := [][6]string{{src, "wire", "fd00:1::1", "fd00:1::2", "02:00:00:10:00:02", "fd5a::/16"}, {lan, "wire", "fd00:2::2", "fd00:2::1", "02:00:00:10:00:03", "fd5a::/16"}, {fw, "mesh0", "fd00:1::2", "fd00:1::1", "02:00:00:10:00:01", ""}, {fw, "lan0", "fd00:2::1", "fd00:2::2", "02:00:00:10:00:04", ""}}
+	pairs := [][6]string{{src, "wire", "fd00:1::1", "fd00:1::2", "02:00:00:10:00:02", "fda1:b2c3::/32"}, {lan, "wire", "fd00:2::2", "fd00:2::1", "02:00:00:10:00:03", "fda1:b2c3::/32"}, {fw, "mesh0", "fd00:1::2", "fd00:1::1", "02:00:00:10:00:01", ""}, {fw, "lan0", "fd00:2::1", "fd00:2::2", "02:00:00:10:00:04", ""}}
 	for _, e := range pairs {
 		run("-n", e[0], "addr", "add", e[2]+"/64", "dev", e[1], "nodad")
 		run("-n", e[0], "-6", "neigh", "replace", e[3], "lladdr", e[4], "nud", "permanent", "dev", e[1])
@@ -53,7 +53,7 @@ func TestACLExamplesOnWire(t *testing.T) {
 		}
 	}
 	run("netns", "exec", fw, "sysctl", "-qw", "net.ipv6.conf.all.forwarding=1")
-	run("-n", fw, "-6", "route", "add", "fd5a::/16", "via", "fd00:1::1", "dev", "mesh0")
+	run("-n", fw, "-6", "route", "add", "fda1:b2c3::/32", "via", "fd00:1::1", "dev", "mesh0")
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func aclExampleWorker(t *testing.T, role string, p *Policy) {
 	if role == "apply" {
 		for _, n := range example().Nodes {
 			if n.Name == args[0] {
-				fw := Firewall{ID: "3c", Self: n.Key, Interface: "mesh0"}
+				fw := Firewall{ID: "a1b2c3", Self: n.Key, Interface: "mesh0"}
 				if err := fw.Apply(p); err != nil {
 					t.Fatal(err)
 				}

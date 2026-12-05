@@ -30,6 +30,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
 	"golang.org/x/sys/unix"
@@ -68,7 +69,7 @@ type runtimeNode struct {
 	warmup             map[string]time.Time
 	stopped            bool
 	id, dir, self      string
-	prefix             []byte
+	raw                [3]byte
 	cfg                config.Config
 	log                core.Logger
 	core               *core.Core
@@ -84,14 +85,15 @@ type runtimeNode struct {
 	requests           map[uint64]request
 	grace              map[string]time.Time
 	nextHave, nextSave time.Time
+	nextOverlay        time.Time
 	manager            *linkmgr.Manager
 	stale              bool
 	fatal              chan error
 }
 
 func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger) error {
-	rawID, err := hex.DecodeString(id)
-	if err != nil || len(rawID) != 1 || rawID[0]&1 != 0 || strings.ToLower(id) != id {
+	rawID, ok := manifest.RawID(id)
+	if !ok {
 		return errors.New("invalid network id")
 	}
 	lock, err := os.OpenFile(filepath.Join(stateDir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -131,9 +133,12 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if err := local.GenerateSelfSignedCertificate(); err != nil {
 		return err
 	}
-	address.SetPrefix(0xfd, 0x5a, rawID[0])
+	address.SetNetwork(rawID)
 	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, grace: map[string]time.Time{}, fatal: make(chan error, 1)}
-	n.prefix = []byte{0xfd, 0x5a, rawID[0]}
+	n.raw = rawID
+	// Every network of this machine is an overlay range, never an underlay address.
+	overlay.Set(overlay.Scan(filepath.Dir(stateDir), id))
+	n.nextOverlay = time.Now().Add(time.Minute)
 	n.warmup = make(map[string]time.Time)
 	n.setView(m, envelope)
 	if err = n.loadCache(bootstrap); err != nil {
@@ -211,7 +216,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		return false
 	})
 
-	for _, raw := range listenerURIs(cfg.Listen, rawID[0]) {
+	for _, raw := range listenerURIs(cfg.Listen, manifest.DefaultPort(id)) {
 		u, err := url.Parse(raw)
 		if err != nil {
 			return err
@@ -319,8 +324,8 @@ func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
 		for _, node := range m.Nodes {
 			k, _ := keys.ParsePublic(node.Key)
 			v.members[node.Key] = node
-			v.addresses[*address.AddrForKeyWithPrefix(n.prefix, k)] = k
-			v.subnets[*address.SubnetForKeyWithPrefix(n.prefix, k)] = k
+			v.addresses[*address.NodeAddr(n.raw, k)] = k
+			v.subnets[*address.NodeSubnet(n.raw, k)] = k
 		}
 		_, v.active = v.members[n.self]
 	}
@@ -400,6 +405,10 @@ func (n *runtimeNode) tick(now time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	peers := map[string]bool{}
+	if !now.Before(n.nextOverlay) {
+		overlay.Set(overlay.Scan(filepath.Dir(n.dir), n.id))
+		n.nextOverlay = now.Add(time.Minute)
+	}
 	refresh := !now.Before(n.nextHave)
 	if refresh {
 		n.nextHave = now.Add(time.Duration(50+rand.IntN(21)) * time.Second)

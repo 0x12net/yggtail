@@ -11,7 +11,7 @@ import (
 func TestEncryptedInvite(t *testing.T) {
 	seed := make([]byte, ed25519.SeedSize)
 	seed[0] = 254
-	i := Invite{V: 1, ID: "3c", RootKeys: []string{strings.Repeat("4a", 32)}, Key: hex.EncodeToString(seed)}
+	i := Invite{V: 1, ID: "a1b2c3", RootKeys: []string{strings.Repeat("4a", 32)}, Key: hex.EncodeToString(seed)}
 	pass := []byte("invite passphrase")
 	raw, err := i.EncodeEncrypted(pass)
 	if err != nil {

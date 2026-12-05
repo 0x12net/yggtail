@@ -2,6 +2,8 @@
 package manifest
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
@@ -43,10 +46,73 @@ type Rule struct {
 
 var label = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
+// ValidID reports whether s is a network id: 24 bits as 6 lowercase hex characters.
 func ValidID(s string) bool {
 	b, err := hex.DecodeString(s)
-	return err == nil && len(b) == 1 && b[0]%2 == 0 && strings.ToLower(s) == s
+	return err == nil && len(b) == 3 && strings.ToLower(s) == s
 }
+
+// RawID returns the 3 bytes of a valid network id.
+func RawID(s string) ([3]byte, bool) {
+	var id [3]byte
+	if !ValidID(s) {
+		return id, false
+	}
+	b, _ := hex.DecodeString(s)
+	return [3]byte(b), true
+}
+
+// NewID picks a random network id (RFC 4193 style).
+func NewID() (string, error) {
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// NetworkPrefix returns fd<id>::/32 for a valid id.
+func NetworkPrefix(id string) (netip.Prefix, bool) {
+	raw, ok := RawID(id)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	var a [16]byte
+	p := address.NetworkPrefix(raw)
+	copy(a[:], p[:])
+	return netip.PrefixFrom(netip.AddrFrom16(a), 32), true
+}
+
+// DefaultPort is 0x5a00 plus the last byte of the network id.
+func DefaultPort(id string) int {
+	raw, _ := RawID(id)
+	return 0x5a00 + int(raw[2])
+}
+
+// NodeAddr returns the node address of key in network id.
+func NodeAddr(id string, key ed25519.PublicKey) (netip.Addr, bool) {
+	raw, ok := RawID(id)
+	if !ok || len(key) != ed25519.PublicKeySize {
+		return netip.Addr{}, false
+	}
+	return netip.AddrFrom16(*nodeAddr(raw, key)), true
+}
+
+// NodeSubnet returns the /64 of key in network id.
+func NodeSubnet(id string, key ed25519.PublicKey) (netip.Prefix, bool) {
+	raw, ok := RawID(id)
+	if !ok || len(key) != ed25519.PublicKeySize {
+		return netip.Prefix{}, false
+	}
+	var a [16]byte
+	s := nodeSubnet(raw, key)
+	copy(a[:], s[:])
+	return netip.PrefixFrom(netip.AddrFrom16(a), 64), true
+}
+
+// Test hooks: collisions cannot be produced with real keys.
+var nodeAddr, nodeSubnet = address.NodeAddr, address.NodeSubnet
+
 func validDNS(s string) bool {
 	if len(s) > 253 {
 		return false
@@ -80,7 +146,7 @@ func ValidateRoots(roots []string) error {
 func (m *Manifest) Validate() ([]string, error) {
 	n := m.Network
 	if !ValidID(n.ID) {
-		return nil, errors.New("network.id must be an even lowercase hex byte")
+		return nil, errors.New("network.id must be 6 lowercase hex characters")
 	}
 	if !ValidBaseDomain(n.BaseDomain) {
 		return nil, errors.New("invalid network.base_domain")
@@ -91,12 +157,18 @@ func (m *Manifest) Validate() ([]string, error) {
 	if len(n.Nameservers) > 4 {
 		return nil, errors.New("too many network nameservers")
 	}
+	prefix, _ := NetworkPrefix(n.ID)
 	for _, s := range n.Nameservers {
-		if _, err := netip.ParseAddr(s); err == nil {
-			continue
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			ap, perr := netip.ParseAddrPort(s)
+			if perr != nil || ap.Port() == 0 {
+				return nil, fmt.Errorf("invalid nameserver %q", s)
+			}
+			a = ap.Addr()
 		}
-		if a, err := netip.ParseAddrPort(s); err != nil || a.Port() == 0 {
-			return nil, fmt.Errorf("invalid nameserver %q", s)
+		if prefix.Contains(a.Unmap()) {
+			return nil, fmt.Errorf("nameserver %q is inside the network prefix %s", s, prefix)
 		}
 	}
 	if err := ValidateRoots(m.RootKeys); err != nil {
@@ -113,6 +185,8 @@ func (m *Manifest) Validate() ([]string, error) {
 	for _, r := range m.RootKeys {
 		usedKeys[r] = true
 	}
+	raw, _ := RawID(n.ID)
+	addrs, subnets := map[address.Address]string{}, map[address.Subnet]string{}
 	for _, node := range m.Nodes {
 		if !label.MatchString(node.Name) || names[node.Name] {
 			return nil, fmt.Errorf("invalid or duplicate node name %q", node.Name)
@@ -122,6 +196,15 @@ func (m *Manifest) Validate() ([]string, error) {
 			return nil, fmt.Errorf("invalid or duplicate key for %s", node.Name)
 		}
 		usedKeys[node.Key] = true
+		pub, _ := keys.ParsePublic(node.Key)
+		a, s := *nodeAddr(raw, pub), *nodeSubnet(raw, pub)
+		if other, ok := addrs[a]; ok {
+			return nil, fmt.Errorf("nodes %s and %s have the same address; generate a new key for one of them", other, node.Name)
+		}
+		if other, ok := subnets[s]; ok {
+			return nil, fmt.Errorf("nodes %s and %s have the same subnet; generate a new key for one of them", other, node.Name)
+		}
+		addrs[a], subnets[s] = node.Name, node.Name
 		if len(node.Tags) > 32 || len(node.Domains) > 64 {
 			return nil, fmt.Errorf("too many tags or domains for %s", node.Name)
 		}

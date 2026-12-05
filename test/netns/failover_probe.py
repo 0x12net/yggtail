@@ -18,7 +18,7 @@ with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as udp, \
         (work / (name + "-relay-udp.tsv")).open("w", buffering=1) as relay_wire, \
         (work / (name + "-ssh-segments.tsv")).open("w", buffering=1) as segments:
     udp.bind((address, port))
-    capture.bind(("yggtail-3c", 0))
+    capture.bind(("yggtail-a1b2c3", 0))
     lan.bind(("lan", 0))
     sequence = 0
     send_probes = os.environ.get("YGGTAIL_FAILOVER_PASSIVE", "1") == "0"

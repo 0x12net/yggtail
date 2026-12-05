@@ -33,7 +33,7 @@ only_relay_path() {
 ip -n "$prefix-pub1" link set wan down
 only_relay_path
 for n in a1 b1; do
-    ip netns exec "$prefix-$n" nft list table inet yggtail_3c >/dev/null
+    ip netns exec "$prefix-$n" nft list table inet yggtail_a1b2c3 >/dev/null
 done
 echo "Both leaves reported symmetric NAT; DNS and ICMP work with pub1 disconnected."
 
@@ -69,7 +69,7 @@ probe returned
 # frames to pub1, now the only possible relay between the two leaves.
 ip netns exec "$prefix-inet" nft -f - <<'NFT'
 table ip relay_cut {
-    chain input { type filter hook input priority -10; policy accept; ip daddr 203.0.113.11 udp dport 23100 drop; }
+    chain input { type filter hook input priority -10; policy accept; ip daddr 203.0.113.11 udp dport 23235 drop; }
     chain output { type filter hook output priority -10; policy accept; ip saddr 203.0.113.11 meta l4proto udp drop; }
 }
 NFT

@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/hex"
 
 	"errors"
@@ -226,12 +225,10 @@ func (c cli) initNet(o options) error {
 	}
 	id := o.id
 	if id == "" {
-		var b [1]byte
-		if _, err := rand.Read(b[:]); err != nil {
+		var err error
+		if id, err = manifest.NewID(); err != nil {
 			return err
 		}
-		b[0] &= 0xfe
-		id = hex.EncodeToString(b[:])
 	}
 	domain := strings.ToLower(o.domain)
 	if !manifest.ValidBaseDomain(domain) {

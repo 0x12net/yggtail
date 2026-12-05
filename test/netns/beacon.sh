@@ -15,7 +15,7 @@ cleanup(){
 trap cleanup EXIT
 node(){ local n=$1; shift; ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" "$@"; }
 mkdir "$work/admin"
-"$bin" net init --id 3c --base-domain test.lab --dir "$work/admin" >/dev/null
+"$bin" net init --id a1b2c3 --base-domain test.lab --dir "$work/admin" >/dev/null
 for n in a b; do
     ip netns add "$prefix-$n"
     created+=("$n")
@@ -30,7 +30,7 @@ for n in a b; do
     ip -n "$prefix-$n" link set lan up
     ip -n "$prefix-$n" addr add "fe80::$n/64" dev lan nodad
     node "$n" join --manifest "$work/admin/network.signed" --key "$work/$n/key" --no-start >/dev/null
-    printf '%s\n' '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":true,"include":["lan"]}}' > "$work/$n/etc/yggtail/3c/config.hjson"
+    printf '%s\n' '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":true,"include":["lan"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
 done
 # Passive Ethernet capture verifies the private multicast wire format.
 ip netns exec "$prefix-a" python3 - "$work" <<'PY' &
@@ -54,7 +54,7 @@ sniffer=$!
 pids+=("$sniffer")
 for i in {1..50}; do [[ -e "$work/capture-ready" ]] && break; sleep .1; done
 for n in a b; do
-    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id 3c >"$work/$n.log" 2>&1 &
+    ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 >"$work/$n.log" 2>&1 &
     pids+=("$!")
 done
 for n in a b; do

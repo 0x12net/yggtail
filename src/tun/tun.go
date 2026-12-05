@@ -118,10 +118,9 @@ func (tun *TunAdapter) _start() error {
 	tun.addr = tun.rwc.Address()
 	tun.subnet = tun.rwc.Subnet()
 	// yggtail: derive the route length from the network prefix.
-	prefix := address.GetPrefix()
 	var addr string
 	if tun.addr.IsValid() {
-		addr = fmt.Sprintf("%s/%d", net.IP(tun.addr[:]).String(), 8*len(prefix)-1)
+		addr = fmt.Sprintf("%s/%d", net.IP(tun.addr[:]).String(), address.PrefixLength())
 	}
 	if tun.config.name == "none" || tun.config.name == "dummy" {
 		tun.log.Debugln("Not starting TUN as ifname is none or dummy")

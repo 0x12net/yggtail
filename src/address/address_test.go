@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"testing"
+
+	"golang.org/x/crypto/blake2b"
 )
 
 func TestAddress_Address_IsValid(t *testing.T) {
@@ -113,27 +116,64 @@ func TestAddress_Subnet_GetKey(t *testing.T) {
 	}
 }
 
-// yggtail: deriving a foreign manifest address must not change local state.
-func TestNetworkPrefix(t *testing.T) {
-	t.Cleanup(resetPrefixForTest)
+// yggtail: scheme v2 vectors are computed independently from the spec
+// (BLAKE2b-256("yggtail-addr-v1" || key), type nibble, 92 or 28 hash bits).
+func TestNetworkScheme(t *testing.T) {
+	t.Cleanup(resetNetworkForTest)
+	id := [3]byte{0xa1, 0xb2, 0xc3}
 	key := make(ed25519.PublicKey, ed25519.PublicKeySize)
-	key[0] = 0x80
-	prefix := []byte{0xfd, 0x5a, 0xa2}
-	addr := AddrForKeyWithPrefix(prefix, key)
-	subnet := SubnetForKeyWithPrefix(prefix, key)
-	if addr.IsValid() || subnet.IsValid() {
-		t.Fatal("foreign prefix accepted")
+	for i := range key {
+		key[i] = byte(i)
 	}
-	SetPrefix(prefix...)
-	prefix[0] = 0
-	GetPrefix()[0] = 0
-	if *addr != *AddrForKey(key) || !addr.IsValid() || *subnet != *SubnetForKey(key) || !subnet.IsValid() || subnet[2] != 0xa3 {
-		t.Fatal("bad custom prefix derivation")
+	h := blake2b.Sum256(append([]byte("yggtail-addr-v1"), key...))
+	hexHash := hex.EncodeToString(h[:])
+	wantAddr := "fda1b2c30" + hexHash[:23]
+	wantSubnet := "fda1b2c31" + hexHash[:7]
+	addr := NodeAddr(id, key)
+	subnet := NodeSubnet(id, key)
+	if hex.EncodeToString(addr[:]) != wantAddr || hex.EncodeToString(subnet[:]) != wantSubnet {
+		t.Fatalf("got %x %x, want %s %s", addr[:], subnet[:], wantAddr, wantSubnet)
+	}
+	if NodeAddr(id, key[:31]) != nil || NodeSubnet(id, nil) != nil {
+		t.Fatal("short key accepted")
+	}
+	if p := NetworkPrefix(id); p != [4]byte{0xfd, 0xa1, 0xb2, 0xc3} {
+		t.Fatal(p)
+	}
+	// Without SetNetwork the process keeps the upstream scheme.
+	if NetworkSet() || addr.IsValid() || subnet.IsValid() || PrefixLength() != 7 || AddrForKey(key)[0] != 0x02 {
+		t.Fatal("upstream scheme changed before SetNetwork")
+	}
+	SetNetwork(id)
+	if *AddrForKey(key) != *addr || *SubnetForKey(key) != *subnet || PrefixLength() != 32 || !bytes.Equal(GetPrefix(), []byte{0xfd, 0xa1, 0xb2, 0xc3}) {
+		t.Fatal("process scheme differs from the pure functions")
+	}
+	if !addr.IsValid() || !subnet.IsValid() || addr.GetKey() != nil {
+		t.Fatal("own network rejected")
+	}
+	var a Address
+	var s Subnet
+	copy(a[:], addr[:])
+	copy(s[:], subnet[:])
+	a[4] = 0x1f // type 1 is a subnet, not a node address
+	s[4] = 0x0f // type 0 is a node address, not a subnet
+	if a.IsValid() || s.IsValid() {
+		t.Fatal("type nibble ignored")
+	}
+	for typ := byte(2); typ <= 0xf; typ++ {
+		a[4], s[4] = typ<<4, typ<<4
+		if a.IsValid() || s.IsValid() {
+			t.Fatalf("reserved type %x accepted", typ)
+		}
+	}
+	other := NodeAddr([3]byte{0xa1, 0xb2, 0xc4}, key)
+	if other.IsValid() {
+		t.Fatal("foreign network accepted")
 	}
 	defer func() {
 		if recover() == nil {
-			t.Fatal("second SetPrefix succeeded")
+			t.Fatal("second SetNetwork succeeded")
 		}
 	}()
-	SetPrefix(2)
+	SetNetwork(id)
 }

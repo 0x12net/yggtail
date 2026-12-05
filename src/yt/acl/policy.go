@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
@@ -53,20 +52,16 @@ type Policy struct {
 }
 
 func derive(id, key string) (member, error) {
-	i, err := hex.DecodeString(id)
-	if err != nil || !manifest.ValidID(id) {
+	if !manifest.ValidID(id) {
 		return member{}, errors.New("invalid network id")
 	}
 	k, err := hex.DecodeString(key)
 	if err != nil || len(k) != 32 {
 		return member{}, errors.New("invalid node public key")
 	}
-	prefix := []byte{0xfd, 0x5a, i[0]}
-	a := address.AddrForKeyWithPrefix(prefix, k)
-	s := address.SubnetForKeyWithPrefix(prefix, k)
-	var b [16]byte
-	copy(b[:], s[:])
-	return member{netip.PrefixFrom(netip.AddrFrom16(*a), 128), netip.PrefixFrom(netip.AddrFrom16(b), 64)}, nil
+	a, _ := manifest.NodeAddr(id, k)
+	s, _ := manifest.NodeSubnet(id, k)
+	return member{netip.PrefixFrom(a, 128), s}, nil
 }
 
 func Compile(m *manifest.Manifest) (*Policy, error) {
