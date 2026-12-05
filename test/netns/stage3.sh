@@ -70,7 +70,11 @@ for n in "${nodes[@]}"; do
 done
 socket_ready(){ node pub1 status --json >/dev/null 2>&1; }
 poll 10 socket_ready
-node pub1 net publish --local "$work/admin/network.signed"
+# Task 6.20: a2 and b1 carry the newest manifest in their invites and push it
+# to pub1 (pinned bootstrap) before linking, so no net publish is needed.
+latest=$(admin verify --json | jq -er .serial)
+current(){ node "$1" status --json 2>/dev/null | jq -e --argjson s "$latest" '.serial == $s' >/dev/null; }
+poll 30 current pub1
 for n in "${nodes[@]}"; do poll 90 active "$n"; done
 for n in "${nodes[@]}"; do
     # Nodes join active with the manifest of their invite, so records can wait
