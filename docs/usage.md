@@ -230,7 +230,7 @@ yggtail net add-node --name N [--tags a,b] (--key HEX | --generate-key) [--addre
 Adds a node to `network.hjson` and signs the manifest (like `net sign`). It writes no invite; run [`net invite`](#net-invite) for that, now or later.
 - `--generate-key`: generates the node key and stores it in `keys/<name>.key` (mode `0600`) for `net invite`.
 - `--key HEX`: the node keeps its own key (`yggtail keygen` on the node); its invite has no key and the node joins with `join --key`.
-- `--address A`: where this node can be dialed. `203.0.113.5` or `vpn.example.com` means quic and tls on the network's default port, `host:port` means quic and tls on that port, a full `quic://` or `tls://` URI means exactly that. Each address is added to `bootstrap` in `admin.hjson`, pinned to the node's key, so the invites of all other nodes connect to it. Loopback, link-local and network addresses are refused.
+- `--address A`: where this node can be dialed. `203.0.113.5` or `vpn.example.com` means quic and tls on the network's default port, `host:port` means quic and tls on that port, a full `quic://` or `tls://` URI means exactly that. Each address is added to `bootstrap` in `admin.hjson`, pinned to the node's key, so the invites of all other nodes connect to it. Loopback and link-local addresses and addresses inside a yggtail network prefix (`fd<id>::/32`, `200::/7`) are refused.
 - `--root-key F`: sign with these keys instead of `root.key`, as in `net sign`.
 
 The node brings the new manifest into the network itself when it joins: it hands it to a bootstrap node whose key the invite pins. Without such a bootstrap address (no `--address` anywhere, or hints without `?key=`), run [`net publish`](#net-publish) with `--to` or `--local`.
