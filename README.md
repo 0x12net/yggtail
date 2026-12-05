@@ -29,6 +29,22 @@ Install the new package with `dpkg -i ./<package>.deb`, then run `systemctl rest
 
 To roll back between compatible versions, install the previous package, restart the instance and verify its current manifest and roots. To recover an instance onto an empty installation, restore both directories from the same backup with the service stopped, then run `systemctl enable --now yggtail@a1b2c3`. Keep the original instance offline while the restored copy uses its identity. Compare the restored serial and root fingerprints with the network administrator's current values. Follow the root rotation procedure above for backups that missed a trust transition.
 
+## Service sandbox
+
+The daemon runs as root, but the service files restrict it to the two capabilities it needs: `CAP_NET_ADMIN` for the tun interface, routes, nftables and conntrack, and `CAP_NET_BIND_SERVICE` for the resolver on port 53. The `nft` and `resolvectl` processes it starts inherit the same limits.
+
+- systemd (`yggtail@<id>`): no new privileges, a read-only file system except `/var/lib/yggtail`, `/etc/yggtail`, `/run/yggtail` and `/etc/resolv.conf`, no access to home directories, a private `/tmp`, protected kernel tunables, modules, logs and control groups, only `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` sockets, and the `@system-service` system call filter. Run `systemd-analyze security yggtail@a1b2c3` to review the result. `ExecStopPost` runs `yggtail dns restore --id <id>`, so a node that owned `/etc/resolv.conf` gives it back even after a crash.
+- OpenRC (`yggtail.<id>`): every other capability is dropped from the bounding set and `no_new_privs` is set. `stop` runs `yggtail dns restore --id <id>`.
+- BusyBox init (`S42yggtail`): unsandboxed. The daemon runs as root with full privileges. `stop` runs `yggtail dns restore --id <id>` for each instance.
+
+In Docker, grant only what the daemon needs and pass the tun device. `--network host` places the tun interface on the host; without it the network is reachable only from inside the container.
+
+```sh
+docker run --network host --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE \
+  --security-opt no-new-privileges --device /dev/net/tun \
+  -v /var/lib/yggtail:/var/lib/yggtail -v /etc/yggtail:/etc/yggtail <image> yggtail run --id a1b2c3
+```
+
 ## DNS for a yggtail instance
 
 Each instance runs a resolver on its node address. It answers `<name>.<base_domain>`, `*.<name>.<base_domain>`, the `domains` of the manifest and reverse lookups of network addresses. An exact entry such as `git.example.com` matches only itself; a wildcard such as `*.media.home` matches names below `media.home`, not `media.home` itself. Other names are forwarded to the upstream servers: `dns.nameservers` from the local config if it is not empty, otherwise `network.nameservers` from the manifest. Without upstream servers, forwarded queries fail with SERVFAIL. The resolver answers only its own machine.

@@ -1,5 +1,7 @@
 #!/bin/sh
 # Manage every joined instance using BusyBox start-stop-daemon.
+# Unsandboxed: BusyBox has no way to drop capabilities or set no_new_privs, so
+# the daemon runs as root with full privileges.
 set -eu
 case "${1:-}" in
     start)
@@ -36,6 +38,8 @@ for trust in /var/lib/yggtail/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/t
             else
                 rc=1
             fi
+            # Give /etc/resolv.conf back if the node owned it, even after a crash.
+            /usr/bin/yggtail dns restore --id "$id" || rc=1
             ;;
     esac
 done

@@ -35,13 +35,18 @@ for kind in "$@"; do
     esac
     image=$(docker build -q --target "$kind" test/init)
     guest=$(docker run -d "${flags[@]}" -v "$work:/fixtures:ro" \
-        -v "$work/yggtail:/usr/bin/yggtail:ro" -v "$repo/test/init/check.sh:/check.sh:ro" "$image")
-    if ! timeout 100 docker exec "$guest" /bin/sh /check.sh "$kind"; then
+        -v "$work/yggtail:/usr/bin/yggtail:ro" -v "$repo/test/init/check.sh:/check.sh:ro" \
+        -v "$repo/test/init/sandbox.sh:/sandbox.sh:ro" "$image")
+    checks=(check.sh)
+    # BusyBox runs the daemon unsandboxed, so there is nothing to verify there.
+    if [[ $kind != busybox ]]; then checks+=(sandbox.sh); fi
+    for check in "${checks[@]}"; do
+        if timeout 100 docker exec "$guest" /bin/sh "/$check" "$kind"; then continue; fi
         docker logs --tail 100 "$guest" >&2
-        if [[ $kind == systemd ]]; then docker exec "$guest" journalctl -b -u 'yggtail@*' --no-pager >&2 || true; fi
+        if [[ $kind == systemd ]]; then docker exec "$guest" journalctl -b -u 'yggtail@*' -u systemd-resolved --no-pager >&2 || true; fi
         exit 1
-    fi
+    done
     docker rm -f "$guest" >/dev/null
     guest=
-    echo "$kind start, restart, and stop passed"
+    echo "$kind passed: ${checks[*]}"
 done

@@ -1,6 +1,12 @@
 FROM debian:bookworm AS systemd
 ENV container=docker
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd kmod && rm -rf /var/lib/apt/lists/* && groupadd --system yggtail
+# nftables, dbus and resolved serve the sandbox check (sandbox.sh). The resolved
+# package is only unpacked: its postinst replaces /etc/resolv.conf, which Docker
+# bind-mounts during the build.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd kmod nftables dbus libssl3 \
+    && cd /tmp && apt-get download systemd-resolved && dpkg --unpack systemd-resolved_*.deb && rm systemd-resolved_*.deb \
+    && systemd-sysusers && systemctl enable systemd-resolved.service \
+    && rm -rf /var/lib/apt/lists/* && groupadd --system yggtail
 # The guest runs without --privileged, so it sees no host devices (VTs, console,
 # input). Docker mounts its private cgroup namespace read-only; make it writable
 # for systemd. Units that drive terminals are masked as a second barrier.
@@ -11,7 +17,7 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/usr/local/sbin/guest-init"]
 
 FROM alpine:3 AS openrc
-RUN apk add --no-cache openrc && addgroup -S yggtail
+RUN apk add --no-cache openrc nftables && addgroup -S yggtail
 # Supply a real PID 1 to reap background services.
 CMD ["/sbin/init"]
 
