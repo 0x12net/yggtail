@@ -138,6 +138,13 @@ func (c cli) online(cmd string, o options) error {
 	if err = dec.Decode(&data); err != nil {
 		return err
 	}
+	if status, ok := data.(map[string]any); ok && cmd == "status" {
+		if m, ok := status["missed_rotation"].(map[string]any); ok {
+			fmt.Fprintf(c.stderr, "Warning: a newer manifest (serial %v) signed by an unknown key was seen from %v; if a root rotation happened, run yggtail trust reset\n", m["serial"], m["from"])
+		} else {
+			status["missed_rotation"] = "none"
+		}
+	}
 	return display(c.stdout, data, "")
 }
 

@@ -43,13 +43,13 @@ func TestAcceptanceAndRotation(t *testing.T) {
 	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
 	accept := func(n uint64, roots []string, signer byte) {
 		t.Helper()
-		if err := s.Accept(signed(t, "a1b2c3", n, roots, key(signer))); err != nil {
+		if err := s.Accept(signed(t, "a1b2c3", n, roots, key(signer)), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	accept(2, []string{a}, 0)
 	for _, raw := range [][]byte{signed(t, "a1b2c3", 1, []string{a}, key(0)), signed(t, "a1b2c3", 2, []string{a}, key(0)), signed(t, "d4e5f6", 3, []string{a}, key(0))} {
-		if err := s.Accept(raw); err == nil || !s.Rejected(Hash(raw)) {
+		if err := s.Accept(raw, ""); err == nil || !s.Rejected(Hash(raw)) {
 			t.Fatal("accepted rollback or foreign id")
 		}
 	}
@@ -63,36 +63,43 @@ func TestAcceptanceAndRotation(t *testing.T) {
 	if len(state.RootKeys) != 1 || state.RootKeys[0] != b || m.Network.Serial != 4 || len(raw) == 0 {
 		t.Fatal(state, m)
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 5, []string{a}, key(0))); err == nil {
+	if err := s.Accept(signed(t, "a1b2c3", 5, []string{a}, key(0)), ""); err == nil {
 		t.Fatal("accepted removed root")
 	}
 }
-func TestStale(t *testing.T) {
+func TestMissedRotation(t *testing.T) {
 	s := store(t)
 	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	now := time.Unix(100, 0)
-	s.now = func() time.Time { return now }
+	member, stranger := keys.PublicHex(key(10)), keys.PublicHex(key(11))
+	s.now = func() time.Time { return time.Unix(100, 0) }
 	raw := signed(t, "a1b2c3", 3, []string{b}, key(1))
-	if err := s.Accept(raw); !errors.Is(err, manifest.ErrUnknownSigner) {
+	if err := s.Accept(raw, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() != nil {
+		t.Fatal("recorded without a manifest", err)
+	}
+	s.rejected = nil
+	if err := s.Accept(signed(t, "a1b2c3", 1, []string{a}, key(0)), ""); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(9 * time.Minute)
-	if s.Stale() || !s.Rejected(Hash(raw)) {
-		t.Fatal("flag or cache at 9 minutes")
+	for _, from := range []string{"", stranger} {
+		if err := s.Accept(raw, from); err == nil || s.Missed() != nil {
+			t.Fatal("recorded from a non-member", from, err)
+		}
 	}
-	_ = s.Accept(raw)
-	now = now.Add(time.Minute)
-	if !s.Stale() {
-		t.Fatal("missed rotation")
+	if s.Accept(raw, member) == nil || !s.Rejected(Hash(raw)) {
+		t.Fatal("accepted unknown signer")
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 2, []string{a, b}, key(0))); err != nil {
-		t.Fatal(err)
+	missed := s.Missed()
+	if missed == nil || missed.Serial != 3 || missed.From != "nas" || len(missed.SignerFPs) != 1 || missed.SignerFPs[0] != keys.Fingerprint(key(1).Public().(ed25519.PublicKey)) {
+		t.Fatalf("record = %+v", missed)
 	}
-	if s.Stale() || s.Rejected(Hash(raw)) {
+	if err := s.Accept(signed(t, "a1b2c3", 2, []string{a, b}, key(0)), ""); err != nil || s.Missed() == nil {
+		t.Fatal("record cleared by a lower serial", err)
+	}
+	if s.Rejected(Hash(raw)) {
 		t.Fatal("cache survived root rotation")
 	}
-	if err := s.Accept(raw); err != nil {
-		t.Fatal(err)
+	if err := s.Accept(raw, member); err != nil || s.Missed() != nil {
+		t.Fatal("record survived an equal serial", err)
 	}
 }
 func TestCacheBounds(t *testing.T) {
@@ -100,7 +107,7 @@ func TestCacheBounds(t *testing.T) {
 	now := time.Unix(100, 0)
 	s.now = func() time.Time { return now }
 	for i := range 65 {
-		_ = s.Accept([]byte{byte(i)})
+		_ = s.Accept([]byte{byte(i)}, "")
 	}
 	if s.Rejected(Hash([]byte{0})) || !s.Rejected(Hash([]byte{1})) {
 		t.Fatal("cache eviction")
@@ -119,7 +126,7 @@ func TestRecoverInterruptedRotation(t *testing.T) {
 	if err := os.Mkdir(dst, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Accept(raw); err == nil {
+	if err := s.Accept(raw, ""); err == nil {
 		t.Fatal("write should fail")
 	}
 	if err := os.Remove(dst); err != nil {
@@ -136,7 +143,7 @@ func TestRecoverInterruptedRotation(t *testing.T) {
 	if _, err := Open(s.dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := recovered.Accept(signed(t, "a1b2c3", 3, []string{b}, key(0))); err == nil {
+	if err := recovered.Accept(signed(t, "a1b2c3", 3, []string{b}, key(0)), ""); err == nil {
 		t.Fatal("receipt trusted a new envelope")
 	}
 }

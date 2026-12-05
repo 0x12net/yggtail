@@ -122,7 +122,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		reason := ""
-		err := n.accept(args.Envelope)
+		err := n.accept(args.Envelope, "")
 		if err != nil {
 			reason = err.Error()
 		}
@@ -157,7 +157,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 		}
 		subnet := n.core.Subnet()
-		return map[string]any{"id": n.id, "serial": v.serial, "stale_trust": n.store.Stale(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "dns": n.dnsStatus(), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "dns": n.dnsStatus(), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
 	case "getLinks":
 		return n.links(n.core.GetPeers()), nil
 	case "getNodes":

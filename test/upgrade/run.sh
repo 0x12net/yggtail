@@ -56,7 +56,7 @@ status() { guest "$1" yggtail status --json --id a1b2c3; }
 active() {
     local end=$((SECONDS+60))
     while ! status "$1" 2>/dev/null | jq -e --argjson expected "$serial" \
-            '.state=="active" and .serial==$expected and .stale_trust==false' >/dev/null; do
+            '.state=="active" and .serial==$expected and .missed_rotation==null' >/dev/null; do
         ((SECONDS < end)) || { echo "$1 did not become active at serial $serial" >&2; return 1; }
         sleep .5
     done

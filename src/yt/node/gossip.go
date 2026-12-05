@@ -123,7 +123,7 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		for serial, r := range n.requests {
 			if r.key == key && now.Before(r.expires) && r.Hash == hash {
 				delete(n.requests, serial)
-				if err := n.accept(data); err != nil {
+				if err := n.accept(data, key); err != nil {
 					n.log.Debugln("Rejected manifest:", err)
 				}
 				return
@@ -134,9 +134,14 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 	}
 }
 
-func (n *runtimeNode) accept(raw []byte) error {
+// accept stores and applies raw. from is the relaying member key, empty for a local publication.
+func (n *runtimeNode) accept(raw []byte, from string) error {
 	old := n.view.Load()
-	if err := n.store.Accept(raw); err != nil {
+	if err := n.store.Accept(raw, from); err != nil {
+		if m := n.store.Missed(); m != nil && m.Serial != n.missedSerial {
+			n.missedSerial = m.Serial
+			n.log.Warnf("A newer manifest (serial %d) signed by an unknown key was seen from %s; if a root rotation happened, run yggtail trust reset", m.Serial, m.From)
+		}
 		return err
 	}
 	st, m, envelope := n.store.Snapshot()

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 )
@@ -31,6 +32,14 @@ type Receipt struct {
 	Hash   string `json:"hash"`
 	Signer string `json:"signer"`
 }
+
+// Missed is the last newer manifest that a member relayed and no trusted root signed.
+type Missed struct {
+	Serial    uint64    `json:"serial"`
+	SignerFPs []string  `json:"signer_fps"`
+	From      string    `json:"from"`
+	Time      time.Time `json:"time"`
+}
 type rejection struct {
 	hash          string
 	at            time.Time
@@ -43,6 +52,7 @@ type Store struct {
 	current  *manifest.Manifest
 	raw      []byte
 	rejected []rejection
+	missed   *Missed
 	now      func() time.Time
 }
 
@@ -183,19 +193,50 @@ func (s *Store) Rejected(hash string) bool {
 	}
 	return false
 }
-func (s *Store) Stale() bool {
+
+// Missed returns the last missed rotation record, or nil.
+func (s *Store) Missed() *Missed {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
-	s.prune(now)
-	for _, r := range s.rejected {
-		if r.unknownSerial > s.serial() && now.Sub(r.at) >= 10*time.Minute {
-			return true
+	if s.missed == nil {
+		return nil
+	}
+	m := *s.missed
+	m.SignerFPs = slices.Clone(m.SignerFPs)
+	return &m
+}
+
+// record notes a newer envelope signed only by unknown keys. Only a member of
+// the current manifest can raise it, so a stranger cannot prompt a trust reset.
+func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
+	if s.current == nil {
+		return
+	}
+	i := slices.IndexFunc(s.current.Nodes, func(n manifest.Node) bool { return n.Key == from })
+	if i < 0 {
+		return
+	}
+	env, err := manifest.ParseEnvelope(raw)
+	if err != nil {
+		return
+	}
+	var listed []string
+	for _, sig := range env.Sigs {
+		listed = append(listed, sig.Key)
+	}
+	signers, _ := env.Signers(manifest.ManifestContext, listed)
+	fps := []string{}
+	for _, k := range signers {
+		if pub, err := keys.ParsePublic(k); err == nil {
+			fps = append(fps, keys.Fingerprint(pub))
 		}
 	}
-	return false
+	s.missed = &Missed{Serial: serial, SignerFPs: fps, From: s.current.Nodes[i].Name, Time: now}
 }
-func (s *Store) Accept(raw []byte) error {
+
+// Accept verifies and stores raw. from is the hex key of the member that
+// relayed it, or empty for a local publication.
+func (s *Store) Accept(raw []byte, from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Finish any previously interrupted publication before evaluating the next
@@ -220,6 +261,9 @@ func (s *Store) Accept(raw []byte) error {
 	hash := Hash(raw)
 	for _, r := range s.rejected {
 		if r.hash == hash {
+			if r.unknownSerial > 0 {
+				s.record(raw, r.unknownSerial, from, now)
+			}
 			return errors.New("previously rejected envelope")
 		}
 	}
@@ -243,6 +287,9 @@ func (s *Store) Accept(raw []byte) error {
 			s.rejected = s.rejected[1:]
 		}
 		s.rejected = append(s.rejected, rejection{hash, now, unknown})
+		if unknown > 0 {
+			s.record(raw, unknown, from, now)
+		}
 		return err
 	}
 	if err := AtomicWrite(filepath.Join(s.dir, pending), raw, 0600); err != nil {
@@ -280,6 +327,9 @@ func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
 	}
 	rotated := !slices.Equal(s.state.RootKeys, next.RootKeys)
 	s.state, s.current, s.raw = next, m, bytes.Clone(raw)
+	if s.missed != nil && m.Network.Serial >= s.missed.Serial {
+		s.missed = nil
+	}
 	// Signatures rejected under an old trust set may now verify.
 	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknownSerial > 0 && (rotated || r.unknownSerial <= m.Network.Serial) })
 	return os.Remove(filepath.Join(s.dir, pending))

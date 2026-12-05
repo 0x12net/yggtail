@@ -90,7 +90,7 @@ type runtimeNode struct {
 	nextHave, nextSave time.Time
 	nextOverlay        time.Time
 	manager            *linkmgr.Manager
-	stale              bool
+	missedSerial       uint64
 	fatal              chan error
 }
 
@@ -476,11 +476,5 @@ func (n *runtimeNode) tick(now time.Time) {
 			n.log.Errorln("Saving peer cache:", err)
 		}
 		n.nextSave = now.Add(30 * time.Second)
-	}
-	if stale := n.store.Stale(); stale != n.stale {
-		n.stale = stale
-		if stale {
-			n.log.Warnln("Root rotation may have been missed. Check trust with the network administrator.")
-		}
 	}
 }
