@@ -23,6 +23,11 @@ import (
 //go:embed default.hjson
 var Template string
 
+// AdminTemplate is the commented admin.hjson that net init creates.
+//
+//go:embed admin.hjson
+var AdminTemplate string
+
 type Config struct {
 	Listen    []string  `json:"listen"`
 	Advertise []string  `json:"advertise"`

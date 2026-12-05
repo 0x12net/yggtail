@@ -1,0 +1,9 @@
+{
+  # Reachable members: bootstrap addresses for invites (net invite)
+  # and destinations for net publish.
+  # Take them from `yggtail status` or the "endpoints changed" log lines of a
+  # reachable node; keep ?key= so new nodes accept only that node.
+  # Example:
+  #   ["quic://203.0.113.5:23235?key=<hex>", "tls://vpn.example.com:443?key=<hex>"]
+  bootstrap: []
+}

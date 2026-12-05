@@ -9,7 +9,7 @@ Every node joins with an invite file, including the first node of a network. See
 On the admin machine:
 
 ```sh
-yggtail net init --base-domain mesh.home          # root.key, network.hjson
+yggtail net init --base-domain mesh.home          # root.key, network.hjson, admin.hjson
 yggtail net add-node --name gateway --generate-key # signs; the key goes to keys/gateway.key
 yggtail net invite --name gateway                  # asks for a passphrase twice, writes gateway.invite
 ```
@@ -18,7 +18,7 @@ Copy `gateway.invite` to the node and send the passphrase (at least 8 characters
 
 A node whose private key must never leave it runs `yggtail keygen --out node.key` and sends the printed public key to the admin, who runs `yggtail net add-node --name nas --key <public-key>` and `yggtail net invite --name nas`. The node joins with `yggtail join nas.invite --key node.key`.
 
-`net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson` in the admin working directory, for example `{bootstrap:["quic://gateway.example.net:23235"]}`. `net remove-node` also deletes `keys/<name>.key`. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
+`net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson`, which `net init` creates with comments and an empty list, for example `bootstrap: ["quic://gateway.example.net:23235"]`. `net remove-node` also deletes `keys/<name>.key`. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
 
 ## Running the service
 

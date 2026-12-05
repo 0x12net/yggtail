@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hjson/hjson-go/v4"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
@@ -170,10 +171,22 @@ func (c cli) offline(cmd string, o options) error {
 	default:
 		return fmt.Errorf("unknown net command %q", cmd)
 	}
-	if err = c.sign(o, &doc, sourcePath); err != nil && keyFile != "" {
-		os.Remove(keyFile)
+	if err = c.sign(o, &doc, sourcePath); err != nil {
+		if keyFile != "" {
+			os.Remove(keyFile)
+		}
+		return err
 	}
-	return err
+	if cmd == "net add-node" {
+		a, err := readAdmin(o.dir)
+		if err != nil {
+			return err
+		}
+		if len(a.Bootstrap) == 0 {
+			fmt.Fprintln(c.stderr, "Warning: admin.hjson has no bootstrap addresses; invites will rely on multicast in the LAN. Use --address for reachable nodes or edit admin.hjson")
+		}
+	}
+	return nil
 }
 
 func signedPath(o options) string {
@@ -245,6 +258,9 @@ func (c cli) initNet(o options) error {
 		return err
 	}
 	if err = createFile(path, append(raw, '\n'), 0600); err != nil {
+		return err
+	}
+	if err = createFile(filepath.Join(o.dir, "admin.hjson"), []byte(config.AdminTemplate), 0600); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	fp := keys.Fingerprint(key.Public().(ed25519.PublicKey))
