@@ -1,6 +1,6 @@
 # yggtail: commands and configuration
 
-This guide covers yggtail as specified after stage 6 of [PLAN.md](../PLAN.md). Builds made before stage 6 differ: they use 2-character network ids, `dns.systemd_resolved`, invite strings instead of invite files, `join --manifest`, and `join` starts services itself.
+This guide covers yggtail as specified after stage 6 of [PLAN.md](../PLAN.md). Builds made before stage 6 differ: they use 2-character network ids, `dns.systemd_resolved` with an `all` mode, regular expressions (`re:`) in `domains`, WebSocket links, invite strings instead of invite files, `join --manifest`, `net publish` only through a local node, and `join` starts services itself.
 
 - [1. Quick start](#1-quick-start)
 - [2. How it fits together](#2-how-it-fits-together)
@@ -129,7 +129,7 @@ The `net init` manifest allows all traffic between nodes. To restrict it, see [A
 - **Manifest.** A signed document with the network id, the root public keys, the nodes (name, key, tags, domains), the ACL and the network's DNS servers. Every node keeps the newest manifest it has accepted. A node only links with keys listed in it.
 - **Node.** One `yggtail run` process for one network on one machine. Its key is its identity. Its address and subnet are derived from that key and the network id.
 - **Invite.** A file `<name>.invite`, always encrypted with a passphrase. It holds the network id, the root public keys, bootstrap addresses, the signed manifest and the node's name, and optionally the node's private key. A node that joins with it starts `active` at once.
-- **Gossip.** Manifests and node addresses spread from node to node. Publishing a manifest on any node is enough to reach the whole network.
+- **Gossip.** Manifests and node addresses spread from node to node. Handing a manifest to any one member (`net publish`, or a joining node that brings it) is enough to reach the whole network.
 - **Reachability.** Nodes in different LANs need at least one node that the others can dial: a public IP, a UPnP or NAT-PMP mapping, a forwarded port, or global IPv6 without an inbound firewall. After that, nodes behind NAT punch direct links where the NAT allows it and relay through the network otherwise. Nodes in one LAN find each other by multicast.
 
 ### Addresses and names
@@ -154,7 +154,7 @@ Admin working directory (`--dir`, current directory by default):
 | `network.hjson` | manifest source; edited by hand and by `net` commands |
 | `network.signed` | signed manifest; this is what nodes receive |
 | `root.key` | root private key |
-| `admin.hjson` | default bootstrap addresses for invites; created empty by `net init` |
+| `admin.hjson` | bootstrap addresses for invites and destinations for `net publish`; created empty by `net init` |
 | `keys/<name>.key` | node keys from `net add-node --generate-key`, kept for `net invite`; deleted by `net remove-node`, or by you once the node has joined |
 | `<name>.invite` | invite files written by `net invite`; delete them once used |
 
@@ -224,23 +224,24 @@ The id is random unless `--id` gives 6 hex digits.
 ### `net add-node`
 
 ```
-yggtail net add-node --name N [--tags a,b] (--key HEX | --generate-key) [--address A]...
+yggtail net add-node --name N [--tags a,b] (--key HEX | --generate-key) [--address A]... [--root-key F]...
 ```
 
 Adds a node to `network.hjson` and signs the manifest (like `net sign`). It writes no invite; run [`net invite`](#net-invite) for that, now or later.
 - `--generate-key`: generates the node key and stores it in `keys/<name>.key` (mode `0600`) for `net invite`.
 - `--key HEX`: the node keeps its own key (`yggtail keygen` on the node); its invite has no key and the node joins with `join --key`.
-- `--address A`: where this node can be dialed. `203.0.113.5` or `vpn.example.com` means quic and tls on the network's default port, `host:port` means quic and tls on that port, a full `quic://` or `tls://` URI means exactly that. Each address is added to `bootstrap` in `admin.hjson`, pinned to the node's key, so the invites of all other nodes connect to it.
+- `--address A`: where this node can be dialed. `203.0.113.5` or `vpn.example.com` means quic and tls on the network's default port, `host:port` means quic and tls on that port, a full `quic://` or `tls://` URI means exactly that. Each address is added to `bootstrap` in `admin.hjson`, pinned to the node's key, so the invites of all other nodes connect to it. Loopback, link-local and network addresses are refused.
+- `--root-key F`: sign with these keys instead of `root.key`, as in `net sign`.
 
 The node brings the new manifest into the network itself when it joins: it hands it to a bootstrap node whose key the invite pins. Without such a bootstrap address (no `--address` anywhere, or hints without `?key=`), run [`net publish`](#net-publish) with `--to` or `--local`.
 
 ### `net remove-node`
 
 ```
-yggtail net remove-node --name N
+yggtail net remove-node --name N [--root-key F]...
 ```
 
-Removes the node and signs, removes its entries from `bootstrap` in `admin.hjson` and deletes `keys/<name>.key`. After publishing, every node closes its links to the removed key; the removed node receives the new manifest first and switches to `pending`.
+Removes the node and signs (with `--root-key` as in `net sign`), removes its entries from `bootstrap` in `admin.hjson` and deletes `keys/<name>.key`. After publishing, every node closes its links to the removed key; the removed node receives the new manifest first and switches to `pending`.
 
 ### `net invite`
 
@@ -250,7 +251,7 @@ yggtail net invite --name N [--bootstrap URI]... [--passphrase-file F] [--out F]
 
 Checks `network.signed` first (see [checks](#checks-before-invite-and-publish)), then writes the invite file `<name>.invite` (`--out F` for another path, mode `0600`) for a node that is in `network.signed`. The manifest does not change.
 - The node key is included if `keys/<name>.key` exists (the node was added with `--generate-key`); otherwise the node joins with `join --key`.
-- Bootstrap addresses come from `--bootstrap`, otherwise from `admin.hjson`, without the node's own ones. An invite without any address works only through multicast in the LAN, which is expected for the first node.
+- Bootstrap addresses come from `--bootstrap`, otherwise from `admin.hjson`, without the node's own ones; an invite takes at most 8. An invite without any address works only through multicast in the LAN, which is expected for the first node.
 - The passphrase is read from `--passphrase-file`, or asked twice on the terminal. It must be at least 8 characters.
 
 Run it again to re-issue a lost invite, or to restore a node on a clean machine from its `node.key` backup.
@@ -275,7 +276,8 @@ Run it after every manual edit. It rejects, among others:
 
 It warns about:
 - ACL rules that match no node;
-- single-label domains such as `*.lan`;
+- a single-label `base_domain` or wildcard such as `*.lan`;
+- an empty `acl`;
 - an empty `network.nameservers`.
 
 ### `net verify`
@@ -284,7 +286,7 @@ It warns about:
 yggtail net verify [file]
 ```
 
-Checks the signature and schema of `network.signed` (or the given file) and prints the serial and the signer fingerprints.
+Checks the signature and schema of `network.signed` (or the given file) and prints the serial and the signer fingerprints. Exits with 1 if the check fails.
 
 ### `net publish`
 
@@ -297,7 +299,7 @@ Both forms check `network.signed` first (see [checks](#checks-before-invite-and-
 
 **From the admin machine** (default): pushes the envelope (`./network.signed` by default) straight to members of the network: every bootstrap URI with `?key=` in `admin.hjson`, or the `--to` URIs. The admin machine does not have to be a node. Each member is checked against its pinned key before it gets the manifest; URIs without `?key=` are skipped. The command prints one line per member (`accepted`, `already newer or equal`, `rejected: …`, or the connection error) and exits with 0 if at least one member accepted it or already had it, 3 otherwise. Gossip delivers it to the rest within seconds.
 
-**`--local`**: on a machine that runs a node of this network, as root or a member of the `yggtail` group, hands the envelope to that node through its admin socket. Use it when no member can be reached from the admin machine. With `--wait`, it waits up to 60 s until at least one reachable neighbor has the new serial.
+**`--local`**: on a machine that runs a node of this network, as root or a member of the `yggtail` group, hands the envelope to that node through its admin socket. Use it when no member can be reached from the admin machine. With `--wait`, it waits up to 60 s until at least one neighbor with a public endpoint has the new serial, and prints a warning if none does. `--to` cannot be combined with `--local`; `--id` and `--wait` need `--local`.
 
 Adding a node needs no publishing (a joining node brings its manifest). Publish after removals and after edits of ACL, tags, domains or DNS servers:
 
@@ -329,7 +331,7 @@ Changes `root_keys` in `network.hjson` without signing. It is used for root rota
 Common rules:
 - `--id ID` can be left out when the machine has exactly one network.
 - `--json` switches any command's output to JSON.
-- Exit codes: `0` success, `1` negative result (`acl check` denied), `2` usage error, `3` runtime error.
+- Exit codes: `0` success, `1` negative result (`acl check` denied, a failed `net verify` or `config check`, a manifest that fails validation or is rejected by `net publish --local`), `2` usage error, `3` runtime error.
 
 ### `join`
 
@@ -351,7 +353,7 @@ The node starts `active`. `join` does not start anything; it prints the start co
 yggtail keygen [--out F]
 ```
 
-Generates a node key (PEM, `0600`) and prints its public key and fingerprint.
+Generates a node key (PEM, `0600`) into `F` (default `node.key`; an existing file is never overwritten) and prints its public key and fingerprint.
 
 ### `status`
 
@@ -400,7 +402,7 @@ yggtail acl check <from> <to> <port> [--id ID]
 ```
 
 - `acl show` prints the nftables table generated from the manifest.
-- `acl check` evaluates the manifest ACL without nftables:
+- `acl check` evaluates the ACL of the running node's manifest without nftables:
   - `<from>` and `<to>` are a node name, an IPv6 address or `subnet:<name>`;
   - `<port>` is `icmp`, `tcp/N` or `udp/N`.
 
@@ -485,17 +487,18 @@ The daemon, started by the init system. `--bootstrap` adds hints like `connect`.
 | `network.nameservers` | 0–4 upstream DNS servers for the whole network: `IP`, `IP:port`, `[IPv6]:port` |
 | `network.serial` | set by `net sign`; do not edit |
 | `root_keys` | 1–8 root public keys |
+| `nodes` | 1–250 nodes; `net init` writes an empty list, the first `net add-node` fills it |
 | `nodes[].name` | `a-z`, `0-9`, `-`; unique |
 | `nodes[].key` | node public key, 64 hex digits; unique |
 | `nodes[].tags` | 0–32 tags, same syntax as names |
 | `nodes[].domains` | 0–64 extra names, see below |
-| `acl` | allow rules; required; `[]` denies everything |
+| `acl` | 0–250 allow rules, 1–64 entries per field; required; `[]` denies everything |
 
 The signed payload is limited to 40 KiB. That is roughly 150–250 nodes, depending on domains and rules.
 
 ### 5.2. Names
 
-Every node gets `<name>.<base_domain>` and `*.<name>.<base_domain>` automatically. `domains` adds more names that resolve to the node's address:
+Every node gets `<name>.<base_domain>` and `*.<name>.<base_domain>` automatically. `domains` adds more names that resolve to the node's address. There are no regular expressions; an entry is one of:
 - an exact name (`git.example.com`) matches only itself;
 - a wildcard (`*.media.home`) matches names under the suffix, not the suffix itself.
 
@@ -554,7 +557,7 @@ The file is `/etc/yggtail/<id>/config.hjson`. A missing file or a missing key ta
 | `tun.name` | `""` = `yggtail-<id>` | interface name, up to 15 characters of `A-Za-z0-9_.-` |
 | `tun.mtu` | `65535` | MTU, at least 1280 |
 | `dns.enabled` | `true` | run the node's DNS resolver |
-| `dns.listen` | `"auto"` | `[<node address>]:53`; `"auto:5353"` if port 53 is taken |
+| `dns.listen` | `"auto"` | `[<node address>]:53`; set `"auto:5353"` if port 53 is taken |
 | `dns.system` | `"resolved"` | how the machine's DNS reaches the resolver, see [6.1](#61-dns-modes) |
 | `dns.nameservers` | `[]` | upstream servers for this machine; if set, replaces `network.nameservers` |
 | `firewall` | `"nftables"` | `"none"` disables filtering: every member reaches every port |
@@ -592,7 +595,7 @@ The resolver answers network names, `domains` and reverse lookups of network add
 
 | `dns.system` | What goes to the resolver | If the node is down |
 | --- | --- | --- |
-| `"resolved"` | only the network's names and reverse zones (split DNS via systemd-resolved) | network names fail, everything else works |
+| `"resolved"` | only the network's names, `domains` and reverse zones (split DNS via systemd-resolved; there is no mode that routes all names there) | network names fail, everything else works |
 | `"resolv.conf"` | all DNS of the machine; the node rewrites `/etc/resolv.conf` and restores it on stop | all DNS fails until the file is restored (`yggtail dns restore`) |
 | `"off"` | whatever you route there yourself | depends on your setup |
 
@@ -610,15 +613,34 @@ With `"off"`, `yggtail status` shows the resolver address to use. Two typical se
   nameserver 192.168.1.1
   options timeout:1 attempts:1
   ```
-- **dnsmasq in front**:
+- **dnsmasq in front** on port 53, with the resolver moved to `dns.listen: "auto:5353"`:
 
   ```
-  server=/home.lan/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97
-  server=/0.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97
-  server=/1.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97
+  server=/home.lan/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97#5353
+  server=/0.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97#5353
+  server=/1.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97#5353
   ```
 
   Add a `server=/<domain>/…` line for each entry of `domains` you need.
+- **Unbound in front**, same resolver address. Unbound answers private reverse zones locally by default, so let `d.f.ip6.arpa` through:
+
+  ```
+  server:
+      local-zone: "d.f.ip6.arpa." nodefault
+      domain-insecure: "home.lan."
+      domain-insecure: "d.f.ip6.arpa."
+  forward-zone:
+      name: "home.lan."
+      forward-addr: fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97@5353
+  forward-zone:
+      name: "0.3.c.2.b.1.a.d.f.ip6.arpa."
+      forward-addr: fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97@5353
+  forward-zone:
+      name: "1.3.c.2.b.1.a.d.f.ip6.arpa."
+      forward-addr: fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97@5353
+  ```
+
+  Add a `forward-zone` for each entry of `domains` you need.
 
 ---
 
@@ -635,7 +657,7 @@ journalctl -u yggtail@a1b2c3
 systemctl disable --now yggtail@a1b2c3
 ```
 
-The unit runs sandboxed and restores `/etc/resolv.conf` after any stop, including a crash.
+The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/etc/yggtail`, `/run/yggtail` and `/etc/resolv.conf`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash.
 
 **OpenRC** (tarball):
 
@@ -645,9 +667,17 @@ rc-update add yggtail.a1b2c3 default
 rc-service yggtail.a1b2c3 start
 ```
 
-**BusyBox init** (tarball): `/etc/init.d/S42yggtail start` starts every network that has `/var/lib/yggtail/<id>/trust.json`. It runs without a sandbox.
+The service keeps only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE` in its bounding set, sets `no_new_privs` and runs `yggtail dns restore` on stop.
 
-**Docker**: run with `--cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --security-opt no-new-privileges`, `--device /dev/net/tun`, and host networking or a dedicated network namespace.
+**BusyBox init** (tarball): `/etc/init.d/S42yggtail start`, `stop` and `restart` act on every network that has `/var/lib/yggtail/<id>/trust.json`; `stop` runs `yggtail dns restore`. It runs without a sandbox: the daemon keeps full root privileges.
+
+**Docker**: run with `--cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --security-opt no-new-privileges`, `--device /dev/net/tun`, volumes for `/etc/yggtail` and `/var/lib/yggtail`, and host networking or a dedicated network namespace. The image's entrypoint is `yggtail`, so the arguments are the command itself:
+
+```sh
+docker run --network host --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE \
+  --security-opt no-new-privileges --device /dev/net/tun \
+  -v /var/lib/yggtail:/var/lib/yggtail -v /etc/yggtail:/etc/yggtail <image> run --id a1b2c3
+```
 
 Several networks on one machine are independent services (`yggtail@<id1>`, `yggtail@<id2>`), each with its own directory, interface, port and nft table. Two networks whose ids end in the same byte get the same default port; set `listen` on one of them.
 
@@ -688,7 +718,7 @@ Use this when `node.key` is lost or compromised, or the machine was reinstalled 
 
 1. On the node: `yggtail keygen --out new.key` and send the public key to the admin.
 2. Admin: replace `key` of that node in `network.hjson` (name, tags and domains stay), `net sign`, publish.
-3. On the node: stop the service, copy `new.key` over `/var/lib/yggtail/<id>/node.key` (mode `0600`), start the service.
+3. On the node: stop the service, copy `new.key` over `/var/lib/yggtail/<id>/node.key` (mode `0600`), start the service. It starts `pending` and becomes `active` when the manifest with its new key arrives.
 
 The node's address and subnet change with the key. Names and ACL keep working; hard-coded addresses and a LAN behind the node must be updated.
 
@@ -721,7 +751,7 @@ Ask the admin to run `net remove-node`; until then the node only shows as offlin
 
 ### 8.7. Node behind a reverse proxy on port 443
 
-The proxy passes TLS through by SNI without terminating it. nginx:
+Links use `quic` and `tls` only; WebSocket links are not supported. To share TCP port 443 with a website, the proxy passes TLS through by SNI without terminating it, so the link handshake stays bound to the node's own TLS session. nginx:
 
 ```nginx
 stream {
@@ -752,7 +782,7 @@ backend yggtail
   server node 127.0.0.1:8443
 ```
 
-Node config: `listen: ["tls://127.0.0.1:8443"]`, `advertise: ["tls://vpn.example.com:443"]`. The advertised host must be a DNS name. QUIC cannot be proxied: forward its UDP port directly or do not advertise it.
+Node config: `listen: ["tls://127.0.0.1:8443"]`, `advertise: ["tls://vpn.example.com:443"]`. The advertised host must be a DNS name, because dialers send it as the SNI. QUIC cannot be proxied: forward its UDP port directly or do not advertise it. Links accepted through the proxy report the proxy's address as their remote address.
 
 ### 8.8. LAN behind a node (subnet router)
 
@@ -769,7 +799,7 @@ LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static)
 
 Back up `/var/lib/yggtail/<id>/node.key` only. To restore on a clean machine:
 1. Admin: `yggtail net invite --name <name>`, then send the invite file.
-2. Node: `yggtail join <name>.invite --key node.key` and start the service.
+2. Node: `yggtail join <name>.invite --key node.key` and start the service. If `keys/<name>.key` is still on the admin machine, the invite contains the key: join without `--key`.
 
 The address, name and access rules stay the same.
 

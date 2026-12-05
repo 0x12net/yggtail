@@ -60,21 +60,21 @@ The daemon runs as root, but the service files restrict it to the two capabiliti
 - OpenRC (`yggtail.<id>`): every other capability is dropped from the bounding set and `no_new_privs` is set. `stop` runs `yggtail dns restore --id <id>`.
 - BusyBox init (`S42yggtail`): unsandboxed. The daemon runs as root with full privileges. `stop` runs `yggtail dns restore --id <id>` for each instance.
 
-In Docker, grant only what the daemon needs and pass the tun device. `--network host` places the tun interface on the host; without it the network is reachable only from inside the container.
+In Docker, grant only what the daemon needs and pass the tun device. `--network host` places the tun interface on the host; without it the network is reachable only from inside the container. The image's entrypoint is `yggtail`, so the arguments after the image name are the command.
 
 ```sh
 docker run --network host --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE \
   --security-opt no-new-privileges --device /dev/net/tun \
-  -v /var/lib/yggtail:/var/lib/yggtail -v /etc/yggtail:/etc/yggtail <image> yggtail run --id a1b2c3
+  -v /var/lib/yggtail:/var/lib/yggtail -v /etc/yggtail:/etc/yggtail <image> run --id a1b2c3
 ```
 
 ## DNS for a yggtail instance
 
-Each instance runs a resolver on its node address. It answers `<name>.<base_domain>`, `*.<name>.<base_domain>`, the `domains` of the manifest and reverse lookups of network addresses. An exact entry such as `git.example.com` matches only itself; a wildcard such as `*.media.home` matches names below `media.home`, not `media.home` itself. Other names are forwarded to the upstream servers: `dns.nameservers` from the local config if it is not empty, otherwise `network.nameservers` from the manifest. Without upstream servers, forwarded queries fail with SERVFAIL. The resolver answers only its own machine.
+Each instance runs a resolver on its node address. It answers `<name>.<base_domain>`, `*.<name>.<base_domain>`, the `domains` of the manifest and reverse lookups of network addresses. An exact entry such as `git.example.com` matches only itself; a wildcard such as `*.media.home` matches names below `media.home`, not `media.home` itself. Regular expressions are not supported, and `net sign` rejects entries starting with `re:`. Other names are forwarded to the upstream servers: `dns.nameservers` from the local config if it is not empty, otherwise `network.nameservers` from the manifest. Without upstream servers, forwarded queries fail with SERVFAIL. The resolver answers only its own machine.
 
 `dns.system` decides how the machine's DNS reaches the resolver:
 
-- `"resolved"` (the default) registers the base domain, the `domains` entries and the two reverse zones of the network in systemd-resolved. Only those names go to the node; the rest of the machine's DNS does not depend on it. Inspect the routes with `resolvectl domain yggtail-a1b2c3`.
+- `"resolved"` (the default) registers the base domain, the `domains` entries and the two reverse zones of the network in systemd-resolved. Only those names go to the node; the rest of the machine's DNS does not depend on it. There is no `all` mode that routes every name through systemd-resolved to the node; use `"resolv.conf"` for that. Inspect the routes with `resolvectl domain yggtail-a1b2c3`.
 - `"resolv.conf"` takes over `/etc/resolv.conf`, so all DNS of the machine goes through the node with no fallback. The original is kept in `/var/lib/yggtail/<id>/resolv.conf.orig` and restored when the node stops. The node takes the file back within 30 seconds if a DHCP client or NetworkManager rewrites it. It refuses to take over a symlink, a file owned by another network, a resolver that is not on port 53, or a configuration without upstream servers. After a crash, run `yggtail dns restore --id a1b2c3`; the systemd unit and the init scripts do this after every stop.
 - `"off"` leaves the machine's DNS alone. `yggtail join` writes this value when systemd-resolved is missing.
 
