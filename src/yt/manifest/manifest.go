@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
@@ -181,7 +180,6 @@ func (m *Manifest) Validate() ([]string, error) {
 		return nil, errors.New("acl must be an array with at most 250 rules")
 	}
 	names, tags, usedKeys := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	domains := map[string]string{}
 	for _, r := range m.RootKeys {
 		usedKeys[r] = true
 	}
@@ -214,51 +212,40 @@ func (m *Manifest) Validate() ([]string, error) {
 			}
 			tags[tag] = true
 		}
-		domains[node.Name+"."+n.BaseDomain] = node.Name
 	}
 	var warnings []string
-	type pattern struct{ node, value string }
-	var patterns []pattern
+	if !strings.Contains(n.BaseDomain, ".") {
+		warnings = append(warnings, fmt.Sprintf("single-label base_domain %q: every node with dns.system \"resolved\" routes that whole top-level domain to the network", n.BaseDomain))
+	}
+	if len(n.Nameservers) == 0 {
+		warnings = append(warnings, "network.nameservers is empty: nodes without systemd-resolved and without local dns.nameservers cannot resolve external names")
+	}
+	exact, wildcards := map[string]string{}, map[string]string{}
 	for _, node := range m.Nodes {
 		for _, s := range node.Domains {
-			switch {
-			case strings.HasPrefix(s, "re:"):
-				expr := strings.TrimPrefix(s, "re:")
-				if utf8.RuneCountInString(expr) > 256 {
-					return nil, errors.New("regular expression exceeds 256 characters")
-				}
-				if _, err := regexp.Compile(expr); err != nil {
-					return nil, err
-				}
-				if _, warning := RegexSuffix(s); warning != "" {
-					warnings = append(warnings, warning)
-				}
-			case strings.HasPrefix(s, "*."):
-				if !validDNS(s[2:]) {
-					return nil, fmt.Errorf("invalid wildcard domain %q", s)
-				}
-			default:
-				if !validDNS(s) {
-					return nil, fmt.Errorf("invalid domain %q", s)
-				}
-				if owner, ok := domains[s]; ok && owner != node.Name {
-					return nil, fmt.Errorf("domain %q belongs to both %s and %s", s, owner, node.Name)
-				}
-				domains[s] = node.Name
-				continue
+			if strings.HasPrefix(s, "re:") {
+				return nil, fmt.Errorf("domain %q: regular expressions are not supported, use exact names or wildcards", s)
 			}
-			for _, p := range patterns {
-				if p.node == node.Name {
-					continue
-				}
-				// Regex intersections may be non-obvious. Surface potential
-				// conflicts for the administrator to review.
-				if strings.HasPrefix(p.value, "re:") || strings.HasPrefix(s, "re:") || strings.HasSuffix(p.value[1:], s[1:]) || strings.HasSuffix(s[1:], p.value[1:]) {
-					warnings = append(warnings, fmt.Sprintf("potential domain overlap between %s and %s", node.Name, p.node))
-					break
+			name, wild := strings.CutPrefix(s, "*.")
+			if !validDNS(name) {
+				return nil, fmt.Errorf("invalid domain %q", s)
+			}
+			for _, zone := range []string{n.BaseDomain, "ip6.arpa", "in-addr.arpa"} {
+				if name == zone || strings.HasSuffix(name, "."+zone) {
+					return nil, fmt.Errorf("domain %q of %s lies in %s, which the resolver reserves", s, node.Name, zone)
 				}
 			}
-			patterns = append(patterns, pattern{node.Name, s})
+			owners := exact
+			if wild {
+				owners = wildcards
+				if !strings.Contains(name, ".") {
+					warnings = append(warnings, fmt.Sprintf("single-label wildcard %q: every node with dns.system \"resolved\" routes that whole top-level domain to %s", s, node.Name))
+				}
+			}
+			if owner, ok := owners[name]; ok && owner != node.Name {
+				return nil, fmt.Errorf("domain %q belongs to both %s and %s", s, owner, node.Name)
+			}
+			owners[name] = node.Name
 		}
 	}
 	if len(m.ACL) == 0 {

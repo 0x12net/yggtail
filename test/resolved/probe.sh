@@ -2,6 +2,8 @@
 set -euo pipefail
 for i in {1..100}; do [[ -S /run/systemd/private ]] && break; sleep .1; done
 systemctl start systemd-resolved
+# getent resolves through resolved (reverse lookups of network addresses).
+sed -i "s/^hosts:.*/hosts: files resolve [!UNAVAIL=return] dns/" /etc/nsswitch.conf
 # Keep two tun devices open so that resolved sees both links with carrier.
 python3 - <<'PY' &
 import os, fcntl, struct, signal
@@ -15,6 +17,8 @@ PY
 for i in {1..50}; do [[ -e /sys/class/net/yt-b ]] && break; sleep .1; done
 for n in a b; do ip link set "yt-$n" up; done
 ip addr add fda1:b2c3::1/32 dev yt-a nodad
+# A second address with a free port 53 for the resolv.conf refusal checks.
+ip addr add fda1:b2c3::2/32 dev yt-a nodad
 ip addr add fdd4:e5f6::1/32 dev yt-b nodad
 server() {
   local name=$1 addr=$2 port=$3 answer=$4

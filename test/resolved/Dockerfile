@@ -1,6 +1,6 @@
 FROM debian:bookworm
 ENV container=docker
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-resolved dbus iproute2 dnsmasq-base procps python3 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-resolved libnss-resolve dbus iproute2 dnsmasq-base procps python3 && rm -rf /var/lib/apt/lists/*
 # The guest runs without --privileged, so it sees no host devices (VTs, console,
 # input). Docker mounts its private cgroup namespace read-only; make it writable
 # for systemd. Units that drive terminals are masked as a second barrier.

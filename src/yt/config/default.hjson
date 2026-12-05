@@ -67,29 +67,33 @@
 
   # ─── DNS ──────────────────────────────────────────────────────────────
   dns: {
-    # Answer queries for network names (nas.host.server, domains from the manifest).
+    # Answer queries for network names: <name>.<base_domain>, *.<name>.<base_domain>,
+    # domains from the manifest and reverse lookups of network addresses.
+    # Other names are forwarded upstream (see nameservers).
     enabled: true
     # Where the resolver listens: "auto" = [<node address>]:53.
     # "auto:5353" uses another port if 53 is taken (dnsmasq, Pi-hole, unbound).
+    # /etc/resolv.conf cannot use a port other than 53.
     listen: "auto"
-    # Integration with systemd-resolved (only for systems with systemd-resolved).
-    # Sets which of the machine's queries resolved sends to the resolver:
-    #   "domains" — only network names (base_domain, exact names, wildcard,
-    #               regex suffixes); the rest of the machine's DNS does not depend on the node
-    #   "all"     — all of the machine's DNS goes through the node's resolver ("~."); needed for
-    #               regexes without a suffix; if the process hangs, nothing resolves
-    #   "off"     — leave resolved alone; on systems without systemd-resolved
-    #               (OpenRC, BusyBox) this is the only option, DNS is pointed
-    #               to the resolver manually (dnsmasq, unbound, /etc/resolv.conf)
-    systemd_resolved: "domains"
-    # Where to forward queries not covered by the manifest; tried in order.
-    # Each element is an IP ("192.168.1.1", "[2001:db8::1]:53") or a keyword:
-    #   "network" — servers from network.nameservers in the manifest
-    #   "system"  — the system DNS
+    # How the machine's DNS reaches the resolver:
+    #   "resolved"    — register the network's domains in systemd-resolved;
+    #                   only network names go to the node (split DNS)
+    #   "resolv.conf" — overwrite /etc/resolv.conf with the node's resolver only;
+    #                   ALL of the machine's DNS goes through the node, no fallback.
+    #                   The original file is restored when the node stops.
+    #                   Requires port 53 and an upstream (nameservers below or
+    #                   network.nameservers in the manifest)
+    #   "off"         — touch nothing; point dnsmasq, unbound or /etc/resolv.conf
+    #                   to the resolver address shown by `yggtail status` yourself
+    system: "resolved"
+    # Upstream servers for names outside the manifest, tried in order.
+    # Empty = network.nameservers from the manifest (DNS for the whole network).
+    # If not empty, replaces that list on this machine.
+    # Each element is an IP, "IP:port" or "[IPv6]:port".
     # Examples:
-    #   ["system"]                   system DNS only
-    #   ["192.168.1.1", "system"]    your own DNS (Pi-hole, office), system DNS on failure
-    nameservers: ["network", "system"]
+    #   ["192.168.1.1"]              home router
+    #   ["10.0.0.53", "10.0.1.53"]   office DNS
+    nameservers: []
   }
 
   # ─── Firewall (ACL from the manifest) ─────────────────────────────────

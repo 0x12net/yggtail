@@ -205,9 +205,7 @@ func (m *Manifest) normalize() {
 			n.Tags[j] = strings.ToLower(s)
 		}
 		for j, s := range n.Domains {
-			if !strings.HasPrefix(s, "re:") {
-				n.Domains[j] = strings.ToLower(s)
-			}
+			n.Domains[j] = strings.ToLower(s)
 		}
 	}
 	for i := range m.ACL {

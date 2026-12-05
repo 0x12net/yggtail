@@ -34,7 +34,7 @@ node() {
 admin() { "$bin" net "$@" --dir "$work/admin"; }
 start() {
     local n=$1
-    printf '%s\n' '{"firewall":"none","log_level":"debug","dns":{"enabled":false,"systemd_resolved":"off"}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
+    printf '%s\n' '{"firewall":"none","log_level":"debug","dns":{"enabled":false}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
     ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 >"$work/$n.log" 2>&1 &
     pids+=("$!")
 }
@@ -111,7 +111,7 @@ node pub1 join --manifest "$work/pub1/second.signed" --key "$work/pub1/node2.key
 invite2=$(admin2 invite --bootstrap tls://203.0.113.10:$((0x5af6)) --json | jq -er .invite)
 for n in a1 a2 b1; do node "$n" join "$invite2" --key "$work/$n/node2.key" --no-start; done
 for n in "${nodes[@]}"; do
-    printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false,"systemd_resolved":"off"}}' > "$work/$n/etc/yggtail/$second/config.hjson"
+    printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false}}' > "$work/$n/etc/yggtail/$second/config.hjson"
     ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id "$second" >"$work/$n-$second.log" 2>&1 &
     second_pids+=("$!")
 done

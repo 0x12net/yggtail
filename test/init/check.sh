@@ -29,7 +29,7 @@ active() {
 
 for id in a1b2c3 d4e5f6; do
     mkdir -p "/etc/yggtail/$id"
-    printf '%s\n' '{"firewall":"none","dns":{"enabled":false,"systemd_resolved":"off"}}' > "/etc/yggtail/$id/config.hjson"
+    printf '%s\n' '{"firewall":"none","dns":{"enabled":false}}' > "/etc/yggtail/$id/config.hjson"
     yggtail join --manifest "/fixtures/$id/network.signed" --key /fixtures/node.key
 done
 

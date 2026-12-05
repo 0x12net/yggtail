@@ -54,10 +54,10 @@ type Tun struct {
 	MTU  int    `json:"mtu"`
 }
 type DNS struct {
-	Enabled         bool     `json:"enabled"`
-	Listen          string   `json:"listen"`
-	SystemdResolved string   `json:"systemd_resolved"`
-	Nameservers     []string `json:"nameservers"`
+	Enabled     bool     `json:"enabled"`
+	Listen      string   `json:"listen"`
+	System      string   `json:"system"`
+	Nameservers []string `json:"nameservers"`
 }
 
 func Default() Config {
@@ -66,7 +66,7 @@ func Default() Config {
 		NAT:       NAT{UPnP: true, HolePunching: true},
 		Multicast: Multicast{Enabled: true, Exclude: []string{"yggtail-*", "docker*", "veth*", "br-*", "virbr*", "lo"}, Include: []string{}},
 		Links:     Links{Persistent: 3, DirectIdleTimeout: "5m"},
-		Tun:       Tun{MTU: 65535}, DNS: DNS{Enabled: true, Listen: "auto", SystemdResolved: "domains", Nameservers: []string{"network", "system"}},
+		Tun:       Tun{MTU: 65535}, DNS: DNS{Enabled: true, Listen: "auto", System: "resolved", Nameservers: []string{}},
 		Firewall: "nftables", LogLevel: "info",
 	}
 }
@@ -175,8 +175,8 @@ func (c Config) validate() error {
 	if !slices.Contains([]string{"error", "warn", "info", "debug"}, c.LogLevel) {
 		return fmt.Errorf("unknown log_level %q", c.LogLevel)
 	}
-	if !slices.Contains([]string{"domains", "all", "off"}, c.DNS.SystemdResolved) {
-		return fmt.Errorf("unknown dns.systemd_resolved %q", c.DNS.SystemdResolved)
+	if !slices.Contains([]string{"resolved", "resolv.conf", "off"}, c.DNS.System) {
+		return fmt.Errorf("unknown dns.system %q", c.DNS.System)
 	}
 	if c.DNS.Listen != "auto" {
 		port, ok := strings.CutPrefix(c.DNS.Listen, "auto:")
@@ -185,9 +185,6 @@ func (c Config) validate() error {
 		}
 	}
 	for _, server := range c.DNS.Nameservers {
-		if server == "network" || server == "system" {
-			continue
-		}
 		if _, err := netip.ParseAddr(server); err == nil {
 			continue
 		}

@@ -19,7 +19,7 @@ import (
 
 var commands = []string{
 	"run", "join", "keygen", "config default", "config check", "status", "peers",
-	"nodes", "connect", "acl show", "acl check", "trust reset", "net init",
+	"nodes", "connect", "acl show", "acl check", "dns restore", "trust reset", "net init",
 	"net sign", "net verify", "net publish", "net add-node", "net remove-node",
 	"net invite", "net root add", "net root remove",
 }

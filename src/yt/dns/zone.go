@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -16,24 +15,29 @@ import (
 
 type match struct {
 	name string
-	re   *regexp.Regexp
 	addr netip.Addr
 }
 type zone struct {
-	base              string
-	prefix            netip.Prefix
-	exact             map[string]netip.Addr
-	wild, regex       []match
-	reverse           map[netip.Addr]string
-	domains, unrouted []string
+	base    string
+	serial  uint32
+	exact   map[string]netip.Addr
+	wild    []match
+	reverse map[string]string // PTR name without the trailing dot → node name
+	// own holds the zones the resolver is authoritative for: base_domain and
+	// the two reverse zones; network is the reverse name of fd<id>::/32.
+	own     []string
+	network string
+	domains []string
 }
 
 func newZone(m *manifest.Manifest) (*zone, error) {
-	network, ok := manifest.NetworkPrefix(m.Network.ID)
-	if !ok {
+	if !manifest.ValidID(m.Network.ID) {
 		return nil, errors.New("invalid network id")
 	}
-	z := &zone{base: m.Network.BaseDomain, prefix: network, exact: map[string]netip.Addr{}, reverse: map[netip.Addr]string{}, domains: []string{m.Network.BaseDomain}}
+	reverse := ReverseZones(m.Network.ID)
+	z := &zone{base: m.Network.BaseDomain, serial: uint32(m.Network.Serial), exact: map[string]netip.Addr{}, reverse: map[string]string{},
+		own: append([]string{m.Network.BaseDomain}, reverse...), network: reverse[0][2:]}
+	z.domains = slices.Clone(z.own)
 	for _, n := range m.Nodes {
 		key, err := hex.DecodeString(n.Key)
 		if err != nil || len(key) != 32 {
@@ -43,30 +47,18 @@ func newZone(m *manifest.Manifest) (*zone, error) {
 		sub, _ := manifest.NodeSubnet(m.Network.ID, key)
 		canonical := n.Name + "." + z.base
 		z.exact[canonical] = a
-		z.reverse[a] = canonical
-		z.reverse[sub.Addr()] = canonical
+		for _, ip := range []netip.Addr{a, sub.Addr()} {
+			ptr, _ := wire.ReverseAddr(ip.String())
+			z.reverse[strings.TrimSuffix(ptr, ".")] = canonical
+		}
 		z.wild = append(z.wild, match{name: canonical, addr: a})
 		for _, entry := range n.Domains {
-			route := entry
-			switch {
-			case strings.HasPrefix(entry, "re:"):
-				re, err := regexp.Compile("(?i)^(?:" + entry[3:] + ")$")
-				if err != nil {
-					return nil, err
-				}
-				z.regex = append(z.regex, match{re: re, addr: a})
-				route, _ = manifest.RegexSuffix(entry)
-				if route == "" {
-					z.unrouted = append(z.unrouted, entry)
-				}
-			case strings.HasPrefix(entry, "*."):
-				route = entry[2:]
-				z.wild = append(z.wild, match{name: route, addr: a})
-			default:
+			if suffix, ok := strings.CutPrefix(entry, "*."); ok {
+				z.wild = append(z.wild, match{name: suffix, addr: a})
+				z.domains = append(z.domains, suffix)
+			} else {
 				z.exact[entry] = a
-			}
-			if route != "" {
-				z.domains = append(z.domains, route)
+				z.domains = append(z.domains, entry)
 			}
 		}
 	}
@@ -76,6 +68,10 @@ func newZone(m *manifest.Manifest) (*zone, error) {
 	return z, nil
 }
 
+func under(name, zone string) bool { return name == zone || strings.HasSuffix(name, "."+zone) }
+
+// lookup matches an exact name only itself and a wildcard *.<suffix> only
+// names below the suffix; the longest suffix wins.
 func (z *zone) lookup(name string) (netip.Addr, bool) {
 	if a, ok := z.exact[name]; ok {
 		return a, true
@@ -85,31 +81,23 @@ func (z *zone) lookup(name string) (netip.Addr, bool) {
 			return w.addr, true
 		}
 	}
-	for _, r := range z.regex {
-		if r.re.MatchString(name) {
-			return r.addr, true
-		}
-	}
 	return netip.Addr{}, false
 }
 
-func reverseAddress(name string) (netip.Addr, bool) {
-	s, ok := strings.CutSuffix(name, ".ip6.arpa")
-	if !ok || len(s) != 63 {
-		return netip.Addr{}, false
-	}
-	var encoded [32]byte
-	for i := range encoded {
-		encoded[31-i] = s[i*2]
-		if i < 31 && s[2*i+1] != '.' {
-			return netip.Addr{}, false
+// authority returns the own zone that contains name, or "".
+func (z *zone) authority(name string) string {
+	for _, o := range z.own {
+		if under(name, o) {
+			return o
 		}
 	}
-	var raw [16]byte
-	if _, err := hex.Decode(raw[:], encoded[:]); err != nil {
-		return netip.Addr{}, false
-	}
-	return netip.AddrFrom16(raw), true
+	return ""
+}
+
+func (z *zone) soa(zone string) wire.RR {
+	origin := wire.Fqdn(zone)
+	return &wire.SOA{Hdr: wire.RR_Header{Name: origin, Rrtype: wire.TypeSOA, Class: wire.ClassINET, Ttl: 60}, Ns: origin, Mbox: "hostmaster." + origin,
+		Serial: z.serial, Refresh: 3600, Retry: 600, Expire: 86400, Minttl: 60}
 }
 
 // answer returns nil when recursive forwarding is required.
@@ -124,27 +112,50 @@ func (z *zone) answer(q *wire.Msg) *wire.Msg {
 	name := strings.ToLower(strings.TrimSuffix(question.Name, "."))
 	r.Authoritative = true
 	h := wire.RR_Header{Name: question.Name, Rrtype: question.Qtype, Class: wire.ClassINET, Ttl: 60}
-	if a, ok := z.lookup(name); ok {
-		if question.Qtype == wire.TypeAAAA && question.Qclass == wire.ClassINET {
-			r.Answer = []wire.RR{&wire.AAAA{Hdr: h, AAAA: a.AsSlice()}}
+	inet := question.Qclass == wire.ClassINET
+	own := z.authority(name)
+	// NODATA and NXDOMAIN carry the SOA only inside the own zones (RFC 2308).
+	negative := func(rcode int) *wire.Msg {
+		r.Rcode = rcode
+		if own != "" {
+			r.Ns = []wire.RR{z.soa(own)}
 		}
 		return r
 	}
-	if question.Qtype == wire.TypePTR {
-		if addr, ok := reverseAddress(name); ok && z.prefix.Contains(addr) {
-			if canonical, ok := z.reverse[addr]; ok {
-				r.Answer = []wire.RR{&wire.PTR{Hdr: h, Ptr: wire.Fqdn(canonical)}}
-			} else {
-				r.Rcode = wire.RcodeNameError
-			}
+	if a, ok := z.lookup(name); ok {
+		if question.Qtype == wire.TypeAAAA && inet {
+			r.Answer = []wire.RR{&wire.AAAA{Hdr: h, AAAA: a.AsSlice()}}
 			return r
 		}
+		return negative(wire.RcodeSuccess)
 	}
-	if name == z.base || strings.HasSuffix(name, "."+z.base) {
-		r.Rcode = wire.RcodeNameError
+	if canonical, ok := z.reverse[name]; ok {
+		if question.Qtype == wire.TypePTR && inet {
+			r.Answer = []wire.RR{&wire.PTR{Hdr: h, Ptr: wire.Fqdn(canonical)}}
+			return r
+		}
+		return negative(wire.RcodeSuccess)
+	}
+	switch {
+	case own == "" && !under(name, z.network):
+		return nil
+	case name == own && question.Qtype == wire.TypeSOA && inet:
+		r.Answer = []wire.RR{z.soa(own)}
 		return r
+	case name == own || name == z.network || z.interior(name):
+		return negative(wire.RcodeSuccess)
 	}
-	return nil
+	return negative(wire.RcodeNameError)
+}
+
+// interior reports whether name is an empty non-terminal above a PTR name.
+func (z *zone) interior(name string) bool {
+	for ptr := range z.reverse {
+		if strings.HasSuffix(ptr, "."+name) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReverseZones returns the reverse DNS zones of the network: node addresses

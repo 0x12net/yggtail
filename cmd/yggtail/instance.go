@@ -184,14 +184,14 @@ func (c cli) joinConfig(id string) error {
 	template := config.Template
 	noResolved := !exists(filepath.Join(c.run, "systemd/resolve/io.systemd.Resolve")) && !exists(filepath.Join(c.run, "systemd/resolve/stub-resolv.conf"))
 	if noResolved {
-		template = strings.Replace(template, `systemd_resolved: "domains"`, `systemd_resolved: "off"`, 1)
+		template = strings.Replace(template, `system: "resolved"`, `system: "off"`, 1)
 	}
 	err := createFile(path, []byte(template), 0644)
 	if errors.Is(err, os.ErrExist) {
 		return nil
 	}
 	if err == nil && noResolved {
-		fmt.Fprintln(c.stderr, "systemd-resolved was not found. Configure your DNS resolver manually.")
+		fmt.Fprintln(c.stderr, `systemd-resolved was not found, so the config sets dns.system: "off". Point /etc/resolv.conf, dnsmasq or unbound at the resolver address from yggtail status, or set dns.system: "resolv.conf".`)
 	}
 	return err
 }

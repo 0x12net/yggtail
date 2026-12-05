@@ -102,7 +102,7 @@ for n in "$a" "$b"; do
     docker exec -i "$n" sh -c 'cat > /tmp/initial.signed' < "$work/admin/network.signed"
     guest "$n" mkdir -p "/$config"
     guest "$n" sh -c 'echo "$2" > "$1"' _ "/$config/config.hjson" \
-        '{"firewall":"none","dns":{"enabled":false,"systemd_resolved":"off"},"multicast":{"enabled":false},"nat":{"upnp":false}}'
+        '{"firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
     guest "$n" yggtail join --manifest /tmp/initial.signed --key /tmp/join.key
     guest "$n" rm /tmp/join.key
     guest "$n" systemctl is-enabled --quiet "$unit"

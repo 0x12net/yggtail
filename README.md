@@ -31,23 +31,49 @@ To roll back between compatible versions, install the previous package, restart 
 
 ## DNS for a yggtail instance
 
-The default `domains` mode routes the network's base domain, exact aliases and known wildcard or regular-expression suffixes to the instance. Inspect the installed routes with `resolvectl domain yggtail-a1b2c3`. In `all` mode the instance also takes unmatched queries. While that mode is active, a hung daemon can interrupt DNS for the host.
+Each instance runs a resolver on its node address. It answers `<name>.<base_domain>`, `*.<name>.<base_domain>`, the `domains` of the manifest and reverse lookups of network addresses. An exact entry such as `git.example.com` matches only itself; a wildcard such as `*.media.home` matches names below `media.home`, not `media.home` itself. Other names are forwarded to the upstream servers: `dns.nameservers` from the local config if it is not empty, otherwise `network.nameservers` from the manifest. Without upstream servers, forwarded queries fail with SERVFAIL. The resolver answers only its own machine.
 
-With dnsmasq or Unbound, set `dns.systemd_resolved` to `off`. Obtain the resolver address from `yggtail status --id a1b2c3`. For example, for the base domain `test.lab` and an instance listening at `fda1:b2c3:0abc::1234` on port 5353, use the following dnsmasq rule.
+`dns.system` decides how the machine's DNS reaches the resolver:
+
+- `"resolved"` (the default) registers the base domain, the `domains` entries and the two reverse zones of the network in systemd-resolved. Only those names go to the node; the rest of the machine's DNS does not depend on it. Inspect the routes with `resolvectl domain yggtail-a1b2c3`.
+- `"resolv.conf"` takes over `/etc/resolv.conf`, so all DNS of the machine goes through the node with no fallback. The original is kept in `/var/lib/yggtail/<id>/resolv.conf.orig` and restored when the node stops. The node takes the file back within 30 seconds if a DHCP client or NetworkManager rewrites it. It refuses to take over a symlink, a file owned by another network, a resolver that is not on port 53, or a configuration without upstream servers. After a crash, run `yggtail dns restore --id a1b2c3`; the systemd unit and the init scripts do this after every stop.
+- `"off"` leaves the machine's DNS alone. `yggtail join` writes this value when systemd-resolved is missing.
+
+With `"off"`, take the resolver address from `yggtail status --id a1b2c3`. To keep external names working while the node is down, write `/etc/resolv.conf` with a fallback server.
+
+```text
+nameserver fda1:b2c3:0abc::1234
+nameserver 192.168.1.1
+options timeout:1 attempts:1
+```
+
+With dnsmasq or Unbound in front, route the network's names to the resolver. For example, for network `a1b2c3`, the base domain `test.lab` and a resolver listening at `fda1:b2c3:0abc::1234` on port 5353 (`dns.listen: "auto:5353"`), use the following dnsmasq rules.
 
 ```ini
 server=/test.lab/fda1:b2c3:0abc::1234#5353
+server=/0.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0abc::1234#5353
+server=/1.3.c.2.b.1.a.d.f.ip6.arpa/fda1:b2c3:0abc::1234#5353
 ```
 
-For Unbound, configure a forward zone.
+For Unbound, configure forward zones. Unbound answers private reverse zones locally by default, so let `d.f.ip6.arpa` through.
 
 ```text
+server:
+    local-zone: "d.f.ip6.arpa." nodefault
+    domain-insecure: "test.lab."
+    domain-insecure: "d.f.ip6.arpa."
 forward-zone:
     name: "test.lab."
     forward-addr: fda1:b2c3:0abc::1234@5353
+forward-zone:
+    name: "0.3.c.2.b.1.a.d.f.ip6.arpa."
+    forward-addr: fda1:b2c3:0abc::1234@5353
+forward-zone:
+    name: "1.3.c.2.b.1.a.d.f.ip6.arpa."
+    forward-addr: fda1:b2c3:0abc::1234@5353
 ```
 
-Add the same routes for exact aliases and fixed suffixes outside the base domain. Use the actual address, port and domains of your instance. Set explicit upstream servers in `dns.nameservers` when the host's only system nameserver points back to yggtail.
+Add a rule for each exact name and each wildcard suffix of `domains`. Use the actual address, port, network id and domains of your instance.
 
 ## Connectivity behind NAT
 

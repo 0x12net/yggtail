@@ -2,7 +2,7 @@
 # Keep the random NAT fixture's four QUIC nodes and enable policy on each.
 configure_nat_node() {
     local config=$2
-    jq '.firewall="nftables" | .dns={enabled:true,systemd_resolved:"off"}' "$config" > "$config.tmp"
+    jq '.firewall="nftables" | .dns={enabled:true,system:"off"}' "$config" > "$config.tmp"
     mv "$config.tmp" "$config"
 }
 source "$(dirname "$0")/nat_fixture.sh"

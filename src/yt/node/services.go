@@ -96,15 +96,11 @@ func (n *runtimeNode) syncServices(m *manifest.Manifest) {
 			err = n.resolver.Update(m)
 		} else {
 			a := netip.AddrFrom16([16]byte(n.rwc.Address()))
-			n.resolver, err = dns.Start(n.cfg.DNS, n.tunName(), a, m)
+			n.resolver, err = dns.Start(n.cfg.DNS, n.tunName(), n.dir, a, m, func(s string) { n.log.Warnln("DNS:", s) })
 		}
 		if err != nil {
 			n.dnsError = err.Error()
 			n.log.Errorln("Configuring DNS:", err)
-		} else if warnings, ok := n.resolver.Status()["warnings"].([]string); ok {
-			for _, warning := range warnings {
-				n.log.Warnln(warning)
-			}
 		}
 	}
 	n.retry = time.Now().Add(time.Minute)

@@ -80,7 +80,7 @@ invite=$(admin invite --bootstrap tls://vpn.test:443 --json | jq -er .invite)
 in_ns cli yggtail join "$invite" --key "$work/cli/node.key" --no-start >/dev/null
 
 # Both nodes listen on loopback only: the proxy is the sole path between them.
-base='"firewall":"none","log_level":"debug","multicast":{"enabled":false},"nat":{"upnp":false,"hole_punching":false},"dns":{"enabled":false,"systemd_resolved":"off"}'
+base='"firewall":"none","log_level":"debug","multicast":{"enabled":false},"nat":{"upnp":false,"hole_punching":false},"dns":{"enabled":false}'
 printf '{%s,"listen":["tls://127.0.0.1:8443"],"advertise":["tls://vpn.test:443"]}\n' "$base" > "$work/srv/etc/yggtail/a1b2c3/config.hjson"
 printf '{%s,"listen":["tls://127.0.0.1:23235"]}\n' "$base" > "$work/cli/etc/yggtail/a1b2c3/config.hjson"
 for n in srv cli; do

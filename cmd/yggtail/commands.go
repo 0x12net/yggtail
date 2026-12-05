@@ -9,15 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/dns"
 )
 
 type cli struct {
-	stdout, stderr           io.Writer
-	state, config, run, init string
+	stdout, stderr                   io.Writer
+	state, config, run, init, resolv string
 }
 
 func systemCLI(out, errout io.Writer) cli {
-	return cli{out, errout, "/var/lib/yggtail", "/etc/yggtail", "/run", "/etc/init.d"}
+	return cli{out, errout, "/var/lib/yggtail", "/etc/yggtail", "/run", "/etc/init.d", dns.ResolvConf}
 }
 
 type cliError struct {
@@ -46,7 +48,7 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	f.BoolVar(&o.json, "json", false, "print JSON")
 	switch command {
-	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "trust reset", "net init", "net publish":
+	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "dns restore", "trust reset", "net init", "net publish":
 		f.StringVar(&o.id, "id", "", "network ID")
 	}
 	if command == "join" || command == "net add-node" || command == "net invite" {
@@ -148,6 +150,8 @@ func (c cli) command(cmd string, args []string) int {
 			err = c.join(o)
 		case "trust reset":
 			err = c.reset(o)
+		case "dns restore":
+			err = c.restoreDNS(o)
 		case "run":
 			err = c.runNode(o)
 		case "status", "peers", "nodes", "connect", "net publish", "acl show", "acl check":
@@ -197,3 +201,20 @@ func readOptional(path string) ([]byte, error) {
 }
 
 func (c cli) configFile(id string) string { return filepath.Join(c.config, id, "config.hjson") }
+
+// restoreDNS puts back /etc/resolv.conf after the node stopped, also after
+// a crash; init scripts call it after every stop.
+func (c cli) restoreDNS(o options) error {
+	id, err := c.instance(o)
+	if err != nil {
+		return err
+	}
+	err = dns.Restore(c.resolv, dns.OriginalPath(filepath.Join(c.state, id)), id)
+	if errors.Is(err, dns.ErrNotOwned) {
+		return c.print(o, c.resolv+" does not carry the marker of network "+id+"; nothing to restore", map[string]any{"id": id, "restored": false})
+	}
+	if err != nil {
+		return err
+	}
+	return c.print(o, "Restored "+c.resolv, map[string]any{"id": id, "restored": true})
+}

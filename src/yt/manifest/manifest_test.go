@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,10 +29,16 @@ func TestValidation(t *testing.T) {
 		"repeated name": func(m *Manifest) { m.Nodes[0].Name = m.Nodes[1].Name }, "repeated key": func(m *Manifest) { m.Nodes[0].Key = m.Nodes[1].Key },
 		"root as node": func(m *Manifest) { m.Nodes[0].Key = m.RootKeys[0] }, "bad key": func(m *Manifest) { m.Nodes[0].Key = "?" }, "many tags": func(m *Manifest) { m.Nodes[0].Tags = make([]string, 33) }, "bad tag": func(m *Manifest) { m.Nodes[0].Tags = []string{"bad!"} },
 		"many domains": func(m *Manifest) { m.Nodes[0].Domains = make([]string, 65) }, "bad domain": func(m *Manifest) { m.Nodes[0].Domains = []string{"-name"} },
-		"bad wildcard": func(m *Manifest) { m.Nodes[0].Domains = []string{"*."} }, "bad regex": func(m *Manifest) { m.Nodes[0].Domains = []string{"re:["} },
-		"long regex":      func(m *Manifest) { m.Nodes[0].Domains = []string{"re:" + strings.Repeat("a", 257)} },
+		"bad wildcard": func(m *Manifest) { m.Nodes[0].Domains = []string{"*."} }, "regex": func(m *Manifest) { m.Nodes[0].Domains = []string{`re:^(wiki|docs)\.corp\.local$`} },
 		"duplicate exact": func(m *Manifest) { m.Nodes[0].Domains = []string{"x.y"}; m.Nodes[1].Domains = []string{"x.y"} },
-		"implicit exact":  func(m *Manifest) { m.Nodes[0].Domains = []string{"pc.home.test"} }, "missing acl": func(m *Manifest) { m.ACL = nil }, "many rules": func(m *Manifest) { m.ACL = make([]Rule, 251) },
+		"duplicate wildcard": func(m *Manifest) {
+			m.Nodes[0].Domains = []string{"*.media.home"}
+			m.Nodes[1].Domains = []string{"*.media.home"}
+		},
+		"implicit exact": func(m *Manifest) { m.Nodes[0].Domains = []string{"pc.home.test"} }, "name in base domain": func(m *Manifest) { m.Nodes[0].Domains = []string{"git.home.test"} },
+		"base domain": func(m *Manifest) { m.Nodes[0].Domains = []string{"home.test"} }, "wildcard base domain": func(m *Manifest) { m.Nodes[0].Domains = []string{"*.home.test"} },
+		"reverse ipv6": func(m *Manifest) { m.Nodes[0].Domains = []string{"*.ip6.arpa"} }, "reverse ipv4": func(m *Manifest) { m.Nodes[0].Domains = []string{"x.in-addr.arpa"} },
+		"reverse zone": func(m *Manifest) { m.Nodes[0].Domains = []string{"ip6.arpa"} }, "missing acl": func(m *Manifest) { m.ACL = nil }, "many rules": func(m *Manifest) { m.ACL = make([]Rule, 251) },
 		"empty from": func(m *Manifest) { m.ACL[0].From = nil }, "many to": func(m *Manifest) { m.ACL[0].To = make([]string, 65) }, "unknown name": func(m *Manifest) { m.ACL[0].From = []string{"ghost"} },
 		"unknown tag": func(m *Manifest) { m.ACL[0].To = []string{"subnet:tag:ghost"} }, "invalid port": func(m *Manifest) { m.ACL[0].Ports = []string{"tcp/65536"} },
 	}
@@ -84,11 +91,17 @@ func TestSignAndVerify(t *testing.T) {
 	if _, err = e.Signers("yggtail-endpoint-v1", m.RootKeys); err == nil {
 		t.Fatal("accepted wrong context")
 	}
-	m.Nodes[0].Domains = make([]string, 64)
-	for i := range m.Nodes[0].Domains {
-		m.Nodes[0].Domains[i] = "re:" + strings.Repeat("ä", 256)
+	m.Nodes = append(m.Nodes, Node{Name: "big", Key: keys.PublicHex(priv(5))}, Node{Name: "huge", Key: keys.PublicHex(priv(6))})
+	long := strings.Repeat(strings.Repeat("a", 63)+".", 3)
+	for i := range m.Nodes {
+		m.Nodes[i].Domains = make([]string, 64)
+		for j := range m.Nodes[i].Domains {
+			m.Nodes[i].Domains[j] = fmt.Sprintf("%s%d.%s", long, j, m.Nodes[i].Name)
+		}
 	}
-	m.Nodes[1].Domains = m.Nodes[0].Domains
+	if _, err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Sign(m, priv(0)); err == nil {
 		t.Fatal("signed oversized payload")
 	}
@@ -173,6 +186,29 @@ func TestAddressCollisions(t *testing.T) {
 	}
 	nodeSubnet = realSubnet
 	if _, err := sample().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDomains(t *testing.T) {
+	m := sample()
+	m.Nodes[0].Domains = []string{"git.example.com", "*.media.home", "x.media.home", "*.lan"}
+	m.Nodes[1].Domains = []string{"*.x.media.home", "media.home", "git.example.com.mirror"}
+	w, err := m.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(w, "\n"), `single-label wildcard "*.lan"`) || len(w) != 1 {
+		t.Fatal(w)
+	}
+	m.Network.BaseDomain = "lan2"
+	m.Network.Nameservers = nil
+	if w, err = m.Validate(); err != nil || len(w) != 3 || !strings.Contains(w[0], "base_domain") || !strings.Contains(w[1], "nameservers is empty") {
+		t.Fatal(w, err)
+	}
+	// The same entry twice on one node is harmless.
+	m.Nodes[0].Domains = []string{"*.media.home", "*.media.home", "a.b", "a.b"}
+	if _, err = m.Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
