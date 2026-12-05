@@ -657,7 +657,7 @@ journalctl -u yggtail@a1b2c3
 systemctl disable --now yggtail@a1b2c3
 ```
 
-The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/etc/yggtail`, `/run/yggtail` and `/etc/resolv.conf`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash.
+The unit runs sandboxed (only `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges, a read-only system except `/var/lib/yggtail`, `/run/yggtail` and `/etc/resolv.conf`, no devices except `/dev/net/tun`; review it with `systemd-analyze security yggtail@a1b2c3`) and restores `/etc/resolv.conf` after any stop, including a crash.
 
 **OpenRC** (Alpine package; it creates the `yggtail` group and installs `/etc/init.d/yggtail`):
 
