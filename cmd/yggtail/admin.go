@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -73,11 +72,11 @@ func (c cli) online(cmd string, o options) error {
 		}
 		args["uri"], args["forget"] = o.args[0], o.forget
 	case "net publish":
-		raw, err := os.ReadFile(signedPath(o))
-		if err != nil {
-			return err
-		}
-		m, _, err := manifest.Decode(raw)
+		// An explicit file other than ./network.signed is not tied to network.hjson.
+		path := signedPath(o)
+		own, _ := filepath.Abs(filepath.Join(o.dir, "network.signed"))
+		given, _ := filepath.Abs(path)
+		m, raw, err := checkSigned(o, path, own == given)
 		if err != nil {
 			return err
 		}

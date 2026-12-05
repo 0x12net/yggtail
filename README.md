@@ -22,6 +22,8 @@ A node whose private key must never leave it runs `yggtail keygen --out node.key
 
 `net add-node` only edits and signs the manifest; `net invite --name N` writes the invite for any node in `network.signed`, and re-issues a lost one. Invites take their bootstrap addresses from `--bootstrap` or from `bootstrap` in `admin.hjson`, which `net init` creates with comments and an empty list, for example `bootstrap: ["quic://gateway.example.net:23235"]`. `net add-node --address A` records where a reachable node can be dialed: a host means quic and tls on the network's default port, `host:port` means both on that port, and a `quic://` or `tls://` URI means exactly that. Each URI is pinned to the node's key with `?key=` and added to `bootstrap` in `admin.hjson`; every other node's invite lists it, the node's own invite does not. `net remove-node` also deletes `keys/<name>.key` and the `bootstrap` entries pinned to the removed key. After removals and other edits, copy `network.signed` to an active member and run `yggtail net publish network.signed --wait` there.
 
+Before using `network.signed`, `net invite` and `net publish` verify it (signed by its own root keys, valid, the network id of `network.hjson`) and refuse while `network.hjson` has edits that are not signed yet; run `yggtail net sign`, or pass `--force` to use the last signed manifest on purpose. Comments and formatting do not count as edits, and `net publish` with a file other than `./network.signed` skips the comparison.
+
 ## Running the service
 
 yggtail never enables, starts, stops or removes services. `join` only prints the start commands for the init system it detects; run them yourself. For a network with the id `a1b2c3`:

@@ -37,7 +37,7 @@ func negative(err error) error   { return cliError{1, err} }
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
 	roots, hints, addresses                               []string
-	json, wait, forget, generate                          bool
+	json, wait, forget, generate, force                   bool
 	args                                                  []string
 }
 
@@ -58,6 +58,9 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	if command == "net add-node" {
 		f.BoolVar(&o.generate, "generate-key", false, "generate the node key into keys/<name>.key")
+	}
+	if command == "net invite" || command == "net publish" {
+		f.BoolVar(&o.force, "force", false, "use network.signed although network.hjson has unsigned edits")
 	}
 	if command == "run" || command == "net invite" {
 		f.Func("bootstrap", "bootstrap URI", func(s string) error { o.hints = append(o.hints, s); return nil })

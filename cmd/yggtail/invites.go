@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -181,11 +182,54 @@ func (c cli) newPassphrase(o options) ([]byte, error) {
 	return pass, nil
 }
 
+// checkSigned verifies a signed manifest before net invite or net publish:
+// signed by its own root keys, valid, and of the network in network.hjson.
+// With source set and without --force, network.hjson must also have no
+// unsigned edits. Without network.hjson in the directory there is nothing
+// to compare with.
+func checkSigned(o options, path string, source bool) (*manifest.Manifest, []byte, error) {
+	m, raw, err := localManifest(path)
+	if err != nil {
+		return nil, nil, negative(fmt.Errorf("%s: %w", path, err))
+	}
+	src, err := readOptional(filepath.Join(o.dir, "network.hjson"))
+	if err != nil || src == nil {
+		return m, raw, err
+	}
+	var head manifest.Manifest
+	if err = hjson.Unmarshal(src, &head); err != nil {
+		return nil, nil, fmt.Errorf("network.hjson: %w", err)
+	}
+	if head.Network.ID != m.Network.ID {
+		return nil, nil, negative(fmt.Errorf("%s belongs to network %s, network.hjson to %s", path, m.Network.ID, head.Network.ID))
+	}
+	if !source || o.force {
+		return m, raw, nil
+	}
+	unsigned := errors.New("network.hjson has changes that are not signed; run `yggtail net sign` (or --force to use the last signed manifest)")
+	edited, _, err := manifest.ParseSource(src)
+	if err != nil {
+		return nil, nil, negative(fmt.Errorf("%w: %v", unsigned, err))
+	}
+	a, err := json.Marshal(edited)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(a, b) {
+		return nil, nil, negative(unsigned)
+	}
+	return m, raw, nil
+}
+
 func (c cli) netInvite(o options) error {
 	if o.name == "" {
 		return usage("--name is required")
 	}
-	m, raw, err := localManifest(filepath.Join(o.dir, "network.signed"))
+	m, raw, err := checkSigned(o, filepath.Join(o.dir, "network.signed"), true)
 	if err != nil {
 		return err
 	}
