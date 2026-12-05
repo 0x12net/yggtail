@@ -73,7 +73,9 @@ poll 10 socket_ready
 node pub1 net publish "$work/admin/network.signed"
 for n in "${nodes[@]}"; do poll 90 active "$n"; done
 for n in "${nodes[@]}"; do
-    poll 10 ready "$n"
+    # Nodes join active with the manifest of their invite, so records can wait
+    # for ironwood to converge and for the next digest round (50-70 s).
+    poll 90 ready "$n"
     addr[$n]=$(node "$n" status --json | jq -er .self.address)
 done
 # Add an address to a live member. Once the member has signed its new

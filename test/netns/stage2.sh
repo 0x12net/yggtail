@@ -221,8 +221,9 @@ acl_state(){
     done
 }
 touch "$work/a2/nft-broken"
-jq '.nodes |= map(if .name=="workstation" then .tags=["spare"] else . end)' "$work/admin/network.hjson" > "$work/admin/next.hjson"
-mv "$work/admin/next.hjson" "$work/admin/network.hjson"
+# network.hjson is HJSON with comments; edit the signed JSON payload instead.
+jq -r '.payload | @base64d' "$work/admin/network.signed" |
+    jq '.nodes |= map(if .name=="workstation" then .tags=["spare"] else . end)' > "$work/admin/network.hjson"
 admin sign
 serial=$(admin verify --json | jq -er .serial)
 cp "$work/admin/network.signed" "$work/a2/update.signed"

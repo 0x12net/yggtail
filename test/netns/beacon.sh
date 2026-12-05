@@ -19,8 +19,8 @@ mkdir "$work/admin"
 "$bin" net init --id a1b2c3 --base-domain test.lab --dir "$work/admin" >/dev/null
 ip netns add "$prefix-sw"
 created+=(sw)
-ip -n "$prefix-sw" link add br type bridge mcast_snooping 0
-ip -n "$prefix-sw" link set br up
+ip -n "$prefix-sw" link add name sw0 type bridge mcast_snooping 0
+ip -n "$prefix-sw" link set sw0 up
 declare -A keys
 printf '%s\n' 'test fixture passphrase' > "$work/pass"
 for n in a b c; do
@@ -31,10 +31,11 @@ for n in a b c; do
     keys[$n]=$(node "$n" keygen --out "$work/$n/key" --json | jq -er .key)
     "$bin" net add-node --dir "$work/admin" --name "$n" --key "${keys[$n]}" >/dev/null
     ip -n "$prefix-$n" link add lan type veth peer name "p$n" netns "$prefix-sw"
-    ip -n "$prefix-sw" link set "p$n" master br up
+    ip -n "$prefix-sw" link set "p$n" master sw0 up
 done
 for n in a b c; do
     ip -n "$prefix-$n" link set lo up
+    ip -n "$prefix-$n" link set lan addrgenmode none
     ip -n "$prefix-$n" link set lan up
     ip -n "$prefix-$n" addr add "fe80::$n/64" dev lan nodad
     "$bin" net invite --dir "$work/admin" --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null 2>&1
@@ -43,8 +44,9 @@ done
 for n in a b; do
     printf '%s\n' '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":true,"include":["lan"]}}' > "$work/$n/etc/yggtail/a1b2c3/config.hjson"
 done
-# Passive Ethernet capture verifies the private multicast wire format and keeps one beacon of a.
-ip netns exec "$prefix-a" python3 - "$work" <<'PY' &
+# Passive Ethernet capture on b verifies the private multicast wire format and
+# keeps one beacon of a (a packet socket does not see a's own multicast).
+ip netns exec "$prefix-b" python3 - "$work" <<'PY' &
 import socket,sys,pathlib,struct,ipaddress,time
 work=pathlib.Path(sys.argv[1])
 sock=socket.socket(socket.AF_PACKET,socket.SOCK_RAW,socket.htons(0x86dd))
@@ -53,15 +55,16 @@ sock.settimeout(12)
 (work/'capture-ready').touch()
 seen=set()
 own=None
+srcs=set()
 until=time.monotonic()+20
 while time.monotonic()<until and (len(seen)<2 or own is None):
     pkt=sock.recv(2048)
     if pkt[20]!=17 or pkt[38:54]!=ipaddress.IPv6Address('ff02::fd5a').packed or pkt[56:58]!=struct.pack('!H',9001):continue
     length=struct.unpack('!H',pkt[58:60])[0]
     if length!=8+76:raise ValueError(f'Unexpected beacon length {length-8}')
-    seen.add(pkt[62:138])
+    seen.add(pkt[62:138]); srcs.add(str(ipaddress.IPv6Address(pkt[22:38])))
     if pkt[22:38]==ipaddress.IPv6Address('fe80::a').packed:own=pkt[62:138]
-if len(seen)<2 or own is None: raise RuntimeError('insufficient unique beacons captured')
+if len(seen)<2 or own is None: raise RuntimeError(f'insufficient unique beacons captured: {len(seen)} own={own is not None} srcs={srcs}')
 (work/'a.beacon').write_bytes(own)
 PY
 sniffer=$!
