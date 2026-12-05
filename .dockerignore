@@ -1,0 +1,10 @@
+# Only what the image build needs: a working copy may hold root.key, keys/,
+# invites and signed manifests, and they must not reach the build context.
+*
+!go.mod
+!go.sum
+!cmd/
+!src/
+**/*.key
+**/*.invite
+**/*.signed
