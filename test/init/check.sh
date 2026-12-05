@@ -31,8 +31,8 @@ for id in a1b2c3 d4e5f6; do
     mkdir -p "/etc/yggtail/$id"
     printf '%s\n' '{"firewall":"none","dns":{"enabled":false}}' > "/etc/yggtail/$id/config.hjson"
     # join only prints the start commands, indented, after its first line.
-    yggtail join "/fixtures/$id/testnode.invite" --key /fixtures/node.key --passphrase-file /fixtures/pass > "/tmp/join-$id"
-    sed -n 's/^  //p' "/tmp/join-$id" > "/tmp/start-$id"
+    yggtail join "/fixtures/$id/testnode.invite" --key /fixtures/node.key --passphrase-file /fixtures/pass > "/root/join-$id"
+    sed -n 's/^  //p' "/root/join-$id" > "/root/start-$id"
 done
 # Nothing is enabled or started until the printed commands run.
 if yggtail status --id a1b2c3 >/dev/null 2>&1; then exit 1; fi
@@ -40,20 +40,20 @@ if yggtail status --id a1b2c3 >/dev/null 2>&1; then exit 1; fi
 case "$kind" in
     systemd)
         for id in a1b2c3 d4e5f6; do
-            grep -qx "systemctl enable --now yggtail@$id" "/tmp/start-$id"
-            sh -e "/tmp/start-$id"
+            grep -qx "systemctl enable --now yggtail@$id" "/root/start-$id"
+            sh -e "/root/start-$id"
             systemctl is-enabled "yggtail@$id.service"
         done ;;
     openrc)
         for id in a1b2c3 d4e5f6; do
-            grep -qx "rc-service yggtail.$id start" "/tmp/start-$id"
-            sh -e "/tmp/start-$id"
+            grep -qx "rc-service yggtail.$id start" "/root/start-$id"
+            sh -e "/root/start-$id"
             test -L "/etc/runlevels/default/yggtail.$id"
         done ;;
     busybox)
         # One script starts every joined network.
-        grep -qx /etc/init.d/S42yggtail' start' /tmp/start-a1b2c3
-        sh -e /tmp/start-a1b2c3 ;;
+        grep -qx /etc/init.d/S42yggtail' start' /root/start-a1b2c3
+        sh -e /root/start-a1b2c3 ;;
 esac
 for id in a1b2c3 d4e5f6; do active "$id"; done
 

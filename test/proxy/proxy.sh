@@ -100,7 +100,11 @@ links=$(in_ns srv yggtail peers --id a1b2c3 --json)
 jq -e '[.. | objects | select(has("remote_addr") and .inbound)] | all(.remote_addr | test("127\\.0\\.0\\.1"))' <<< "$links" >/dev/null || { echo "link bypassed the proxy: $links" >&2; exit 1; }
 in_ns cli yggtail peers --id a1b2c3 --json | jq -e '[.. | objects | select(has("uri") and .up)] | any(.uri | startswith("tls://vpn.test:443"))' >/dev/null
 addr=$(in_ns srv yggtail status --id a1b2c3 --json | jq -er '.self.address')
-ip netns exec cli ping -6 -n -W 2 -c 3 "$addr" >/dev/null
+# The node joins active, so allow ironwood a few seconds to converge after the link comes up.
+deadline=$((SECONDS + 30))
+until ip netns exec cli ping -6 -n -W 1 -c 1 "$addr" >/dev/null; do
+    if ((SECONDS >= deadline)); then echo "no mesh traffic through the SNI proxy" >&2; exit 1; fi
+done
 # The website keeps working on the shared port.
 site=$(ip netns exec cli curl -sS --resolve www.test:443:203.0.113.10 --cacert "$work/site.crt" https://www.test/)
 [[ $site == hello-from-website ]]
