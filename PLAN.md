@@ -834,7 +834,7 @@ Generation rules:
 #### Application
 
 - The script is fed to `nft -f -` as a single transaction: `add table inet yggtail_a1b2c3` + `delete table inet yggtail_a1b2c3` + the table definition. This makes the replacement atomic.
-- An `nft` error → the node keeps the previous table, logs the error, `status` shows `acl: error`.
+- An `nft` error, an ACL compile error or a failed conntrack revocation → the node installs the deny-all table (never keeps a possibly wider previous one), logs the error, retries every minute, `status` shows `acl: error` (task 6.11).
 - **Revoking already open connections.** After each application of a new table, the node iterates over conntrack entries whose original direction came from the network (source in `fd<id>::/32`, destination the node address or its subnet). For each entry the same function as `acl check` computes the decision for (source, destination, protocol, destination port). Forbidden entries are deleted (`netlink.ConntrackDeleteFilter`), allowed ones remain. Such a TCP connection will not come back up: the "new TCP only with SYN" rule prevents creating an entry mid-stream.
 - **Known limitation for UDP.** If, after the entry is deleted, an application on the node itself keeps sending UDP packets to the former peer, a new entry appears in the outgoing direction, and the peer's replies pass as `established`. The flow stops when the application stops sending. This cannot be distinguished from the node's legitimate outgoing UDP traffic.
 - On shutdown the table is deleted (after tun is brought down, section 4.3).
@@ -1316,7 +1316,7 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
    - `typeProtoExt = 0x80`.
    - `Core.SetExtHandler(func(from ed25519.PublicKey, subtype byte, body []byte))` and `Core.SendExt(to ed25519.PublicKey, subtype byte, body []byte) error`.
    - The handler is called outside the core actor (in a separate goroutine or via a channel) so as not to block routing.
-   - Stage 6: `receiveExt` calls `KeyFilter` before the rate-limit map; handlers run in a fixed worker pool with a bounded queue instead of one goroutine per message (section 6.1).
+   - Stage 6: `receiveExt` calls the option `ExtFilter func(key, subtype) bool` (falling back to `KeyFilter`) before the rate-limit map, because the `pending` and grace exceptions of section 7.2 depend on the subtype; handlers run in a fixed worker pool with a bounded queue instead of one goroutine per message (section 6.1).
 4. **ipv6rwc** (`src/ipv6rwc/ipv6rwc.go`).
    - `SetKeyResolver(func(addr address.Address) (ed25519.PublicKey, bool))` and `SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool))`. If the resolver returned a key, the packet is sent directly to that key without `sendKeyLookup`. If the address is within the network prefix but the resolver did not find a key, the packet is dropped.
    - `SetSourceFilter(func(key ed25519.PublicKey) bool)`: incoming packets from keys that do not pass the filter are dropped (`readPC`, next to [ipv6rwc.go:274](src/ipv6rwc/ipv6rwc.go#L274)).
@@ -1339,7 +1339,7 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
    - Stage 6: `Decode` also returns the sender key and a dial decision; `CallPeer` gets `?key=<hex>` (section 6.4, beacon v2).
 9. **`PeerFilter`** — an upstream mechanism; only its value in `cmd/yggtail` changes (section 7.2). Stage 6: link-local and `169.254.0.0/16` are also forbidden after name resolution.
 10. **Authenticated link handshake** (stage 6, `src/core/version.go`, `src/core/link.go`, `src/core/link_*.go`). Option `AuthenticatedHandshake`; without it, upstream behavior is unchanged.
-   - Metadata gains a field `metaNonce` (32 random bytes). With the option, a peer without it is rejected.
+   - Metadata gains a field `metaNonce` (32 random bytes, wire id `0x7974`, away from upstream ids). With the option, a peer without it is rejected, and the node announces minor version `ProtocolVersionMinor | 0x8000`, so builds without item 10 fail the version check before any proof is exchanged.
    - After both metadata blocks are exchanged, each side sends `proof = Sign(priv, "yggtail-link-v1" || 0x00 || role || binding || nonce_dialer || nonce_listener || key_dialer || key_listener)`, `role` = 0 for the dialer and 1 for the listener, and verifies the peer's proof with the peer's key and opposite role.
    - `binding` (32 bytes): `ExportKeyingMaterial("EXPORTER-yggtail-link-v1", nil, 32)` for `tls` and `quic`; 32 zero bytes for upstream transports without TLS (`unix`, `ws`, `tcp`), which yggtail does not use.
    - Pinned keys (`?key=`) and `KeyFilter` are checked against the authenticated key. The handshake stays within the 10 s timeout.
@@ -1696,3 +1696,10 @@ Decisions that were not discussed separately but were made while preparing the s
 76. The SNI passthrough check of task 6.0 runs in a container bench (`test/proxy/run.sh`, two namespaces `srv` and `cli` plus nginx) rather than on `pub1` of `test/netns/`, so the netns bench host does not need nginx (decision made during task 6.0, like `test/router/`). Both nodes listen on loopback only, so the proxy is the only path; the check also requires the accepted link to show the proxy's address and the website to keep answering on the same port.
 77. The netns bench can run inside a privileged Docker container (`test/netns/docker.sh`) when the bench host has Docker but no root (decision made during task 6.15). The container runs only the test binary and the bench scripts; it has its own network namespaces and no systemd.
 78. systemd guests of the container benches run without `--privileged` (incident during task 6.15, 2026-12-05): with `--privileged` the guest sees the host's `/dev/console`, VTs and input devices, and starting its systemd closed the owner's GNOME session three times and once powered the machine off. The guests get only `SYS_ADMIN` (to remount their private cgroup tree), `NET_ADMIN` and `/dev/net/tun`; terminal units are masked as a second barrier.
+79. Ext message handling (task 6.2): 8 workers and a queue of 256 messages; a message dropped on a full queue still counts against the sender's 50/s limit. Membership is checked without `n.mu`, again under it.
+80. The missed rotation record (task 6.7) holds serial, signer fingerprints, the relaying member's name and time; it lives in memory only and is lost on restart.
+81. A stored `manifest.signed` that fails to decode or carries another id is ignored with a warning and the node starts in `pending` (task 6.14); the `.manifest.pending` journal of earlier builds is gone.
+82. UPnP validation (task 6.8): goupnp does not expose the SSDP source address, so the gateway check compares the `Location` host and the SOAP control URL host with the default-route gateway. A mapping is published only while a member observation newer than 11 minutes confirms its IP (any transport, any port).
+83. A non-empty `tun.name` must also not be `.` or `..` (task 6.10). If the kernel returns another interface name, the firewall is rebuilt for it before the link is configured.
+84. Own endpoints are shown with `source` from section 6.5.1 (`advertise`, `upnp`, `observed`, `local`); CGNAT addresses have `scope=lan`; a change of NAT type alone does not log a new block (task 6.17).
+85. The link handshake keeps the upstream 6 s deadline (within the 10 s of section 11 item 10). `MaxInboundPerKey` counts inbound links on all listeners, local ones included (task 6.1).
