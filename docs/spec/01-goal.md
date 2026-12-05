@@ -39,3 +39,53 @@ Linux only (x86_64, arm64). nftables is considered a standard environment; witho
 | invite | a passphrase-encrypted file (`<name>.invite`) with the network id, root keys, bootstrap hints, the signed manifest and optionally the node key; used to join a node (section 5.6) |
 | link | a transport connection between neighbors (quic, tls) |
 | `KeyFilter` | the "key is a manifest member" check for all links |
+
+## 1.5. Overview
+
+The admin machine holds the root key and signs the manifest; nodes trust it
+by the root key from their invite. Membership changes travel as signed
+manifests; addresses travel as signed endpoint records. Non-members never
+get a link (section 13).
+
+```mermaid
+flowchart LR
+    subgraph admin["Admin machine (not a node)"]
+        rk[("root.key")]
+        src["network.hjson"] -->|"net sign"| sig["network.signed"]
+        rk -.-> sig
+        sig -->|"net invite"| inv["name.invite<br/>(encrypted)"]
+    end
+    inv -->|"join (passphrase)"| new["New node"]
+    sig -->|"net publish<br/>(manifest push)"| a
+    new -->|"manifest push,<br/>then link"| a
+    subgraph net["Network: members only, links over quic / tls"]
+        a["Node A"] <-->|"link"| b["Node B (public IP)"]
+        b <-->|"link"| c["Node C (behind NAT)"]
+        a -.-|"direct link after<br/>hole punching"| c
+    end
+    x["Non-member"] -.->|"rejected by KeyFilter"| b
+```
+
+Inside the network every link carries ironwood routing, ext messages
+(manifest gossip, endpoint records, observed addresses, punch offers;
+section 6) and the IPv6 traffic of `fd<id>::/32` (section 5.8).
+
+**Node states** (package node; section 13, items 12, 19, 20):
+
+```mermaid
+stateDiagram-v2
+    [*] --> active: join with an invite
+    [*] --> pending: no manifest lists own key
+    pending --> active: accepted manifest lists own key
+    active --> pending: accepted manifest drops own key
+    note right of pending
+        tun down, deny-all table,
+        no inbound links,
+        only manifest gossip,
+        with a stored manifest: members only
+    end note
+    note right of active
+        links with members only,
+        manifest ACL and DNS applied
+    end note
+```

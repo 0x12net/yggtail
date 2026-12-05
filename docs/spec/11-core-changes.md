@@ -46,6 +46,28 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
    - After both metadata blocks are exchanged, each side sends `proof = Sign(priv, "yggtail-link-v1" || 0x00 || role || binding || nonce_dialer || nonce_listener || key_dialer || key_listener)`, `role` = 0 for the dialer and 1 for the listener, and verifies the peer's proof with the peer's key and opposite role.
    - `binding` (32 bytes): `ExportKeyingMaterial("EXPORTER-yggtail-link-v1", nil, 32)` for `tls` and `quic`; 32 zero bytes for upstream transports without TLS (`unix`, `ws`, `tcp`), which yggtail does not use.
    - Pinned keys (`?key=`) and `KeyFilter` are checked against the authenticated key. The handshake stays within the 10 s timeout.
+
+   ```mermaid
+   sequenceDiagram
+       participant D as Dialer
+       participant L as Listener
+       Note over D,L: TLS or QUIC channel is up (binding = TLS exporter)
+       par metadata
+           D->>L: metadata (key, version | 0x8000, metaNonce)
+       and
+           L->>D: metadata (key, version | 0x8000, metaNonce)
+       end
+       Note over D,L: version check: a peer without item 10 fails here
+       par proofs
+           D->>L: Sign(dialer key, "yggtail-link-v1", 0, role 0, binding, nonces, keys)
+       and
+           L->>D: Sign(listener key, "yggtail-link-v1", 0, role 1, binding, nonces, keys)
+       end
+       Note over D,L: each verifies the peer's proof under the opposite role
+       Note over D: pinned ?key= checked against the proven key
+       Note over D,L: KeyFilter on the proven key, then the inbound limit per key
+   ```
+
 11. **Admin socket** (`src/admin/admin.go`, `src/admin/addpeer.go`).
    - `NewOnListener(core, log, listener, validatePeer, register)` serves a caller-owned listener (the permission-checked unix socket of the admin API (package node)) and registers all handlers before the first request is accepted.
    - `validatePeer` is applied to the URI of the upstream `addPeer` handler, so it obeys the same scheme and host rules as `connect` (package node). The `interface` argument is not checked yet (stage 6 finding I4); from stage 7 (task 7.2) a non-empty `interface` is rejected.

@@ -37,6 +37,25 @@ A new session protocol type on top of ironwood. Changes to core are described in
 - **Publishing:** the admin API `publishManifest` verifies and accepts the manifest locally like a regular `ManifestData`, after which it propagates by itself. A node that joins by an invite pushes its manifest to a member before linking (section 6.7).
 - **Expected propagation time** with tens of nodes: seconds (each hop is Have → Get → Data, about two RTTs); with losses, up to 1–2 min thanks to the periodic `ManifestHave`.
 
+```mermaid
+sequenceDiagram
+    participant A as Node A (new serial)
+    participant B as Node B
+    participant C as B's other neighbors
+    A->>B: ManifestHave {serial, hash}
+    Note over B: serial > own and hash<br/>not in the rejected cache
+    B->>A: ManifestGet
+    A->>B: ManifestData (envelope)
+    Note over B: only as the answer to its own<br/>ManifestGet (10 s), then verified<br/>like any manifest (package trust)
+    alt accepted
+        B->>B: save, apply
+        B->>C: ManifestHave {serial, hash}
+    else rejected
+        B->>B: hash into the rejected cache
+    end
+    Note over A,C: every 60 s ± 10 s each node repeats ManifestHave to all neighbors
+```
+
 ## 6.3. Endpoint record gossip
 
 - **`EndpointDigest`:** every 60 s ± 10 s and when a link is established, the node sends neighbors the list of `(key, seq)` of all known records, including its own.
@@ -135,6 +154,27 @@ The same list is shown by `yggtail status` and returned by `getStatus` (field `e
 - Probe packet: `0x00 || "YTP1" || nonce(8)`. The first byte is `0x00` (QUIC bit `0x40` is cleared), so quic-go hands the packet to `Transport.ReadNonQUICPacket` rather than to the QUIC stack.
 - The side with the smaller public key (byte comparison) is the **client**. 200 ms after hole punching starts, the client calls `CallPeer("quic://<candidate>?key=<hex B>")` in parallel for each candidate; the first successful link wins. The other side only sends probe packets; its QUIC listener accepts the connection the usual way.
 
+```mermaid
+sequenceDiagram
+    participant A as Node A (smaller key: client)
+    participant N as Network (relayed session)
+    participant B as Node B
+    Note over A: direct dials to all of B's endpoints failed
+    A->>N: PunchOffer {n, A's candidates}
+    N->>B: PunchOffer
+    B->>N: PunchAnswer {n, B's candidates}
+    N->>A: PunchAnswer
+    Note over A,B: both filter candidates (host filter, PeerFilter, own prefixes)
+    par for 10 s, every 100 ms, from the shared QUIC socket
+        A-->>B: probe 0x00 "YTP1" nonce
+    and
+        B-->>A: probe 0x00 "YTP1" nonce
+    end
+    Note over A: +200 ms
+    A->>B: CallPeer quic://candidate?key=B (all candidates in parallel)
+    B-->>A: QUIC accepted by the listener: first link wins
+```
+
 **Limits.**
 - At most one hole punching attempt with a given node at a time, and no more often than one attempt per 2 min per pair (backing off up to 30 min on repeated failures).
 - Failure is normal: traffic goes via relaying through the network.
@@ -149,6 +189,22 @@ A node that holds a newer manifest than the network (typically a node that has j
 1. The client opens a TLS or QUIC connection with ALPN `yggtail-manifest-v1` and checks that the server's certificate is self-signed with the expected node key (the upstream certificate is generated from the node key, so the TLS handshake proves key possession).
 2. The client sends `len(u32 BE) || envelope`, the raw manifest envelope (section 5.2), at most 60 KiB.
 3. The server answers one byte and closes: `0` accepted, `1` not newer (its serial is ≥), `2` rejected (signature, id, schema, size).
+
+```mermaid
+sequenceDiagram
+    participant N as Joining node N (no links yet)
+    participant M as Member M (pinned in N's invite)
+    participant O as Other members
+    N->>M: TLS / QUIC, ALPN yggtail-manifest-v1
+    M-->>N: certificate of M's node key
+    Note over N: certificate key = pinned key,<br/>else abort before sending
+    N->>M: len (u32) + manifest envelope
+    Note over M: verified like ManifestData:<br/>trusted root signature, same id, higher serial
+    M-->>N: verdict 0 (accepted) and close
+    M->>O: ManifestHave (gossip)
+    N->>M: link dial (authenticated handshake, section 11 item 10)
+    Note over M: N's key is now a member: KeyFilter accepts
+```
 
 **Server rules.**
 - The envelope is verified and accepted exactly like `ManifestData` (package trust): signed by a currently trusted root key, matching id, higher serial. The signature is checked before the payload is parsed.
