@@ -202,11 +202,6 @@ func Collect(advertise, listeners, mappings, observed []string, local []netip.Ad
 	}
 	for _, s := range advertise {
 		if strings.Contains(s, "://") {
-			u, err := url.Parse(s)
-			if err == nil && u.Scheme == "wss" && u.Port() == "" {
-				u.Host = net.JoinHostPort(u.Hostname(), "443")
-				s = u.String()
-			}
 			add(s)
 			continue
 		}
@@ -234,7 +229,7 @@ func Collect(advertise, listeners, mappings, observed []string, local []netip.Ad
 	var global, priv []string
 	for _, s := range listeners {
 		u, err := url.Parse(s)
-		if err != nil || u.Scheme == "ws" {
+		if err != nil {
 			continue
 		}
 		a, err := netip.ParseAddr(u.Hostname())

@@ -54,12 +54,12 @@ func TestInvalid(t *testing.T) {
 }
 
 func TestEndpointConfig(t *testing.T) {
-	for _, input := range []string{`{listen:["::","ws://127.0.0.1:8080","[::]:443","quic://[::]:23100"]}`, `{advertise:["vpn.example.com","tls://203.0.113.5:443","wss://vpn.example.com/path"]}`, `{dns:{listen:"auto:5353", nameservers:["[2001:db8::1]:53","system"]}}`} {
+	for _, input := range []string{`{listen:["::","[::]:443","quic://[::]:23100","tls://127.0.0.1:8443"]}`, `{advertise:["vpn.example.com","tls://203.0.113.5:443","tls://vpn.example.com:443"]}`, `{dns:{listen:"auto:5353", nameservers:["[2001:db8::1]:53","system"]}}`} {
 		if _, err := Parse([]byte(input)); err != nil {
 			t.Errorf("%s: %v", input, err)
 		}
 	}
-	for _, input := range []string{`{listen:["tcp://localhost:80"]}`, `{listen:["ws://[::]:80"]}`, `{listen:["ws://0.0.0.0:80"]}`, `{advertise:["ws://127.0.0.1:80"]}`, `{advertise:["host:99999"]}`, `{dns:{listen:"auto:0"}}`, `{dns:{nameservers:["dns.example.com"]}}`} {
+	for _, input := range []string{`{listen:["tcp://localhost:80"]}`, `{listen:["ws://127.0.0.1:8080"]}`, `{listen:["wss://[::]:443"]}`, `{advertise:["wss://vpn.example.com/path"]}`, `{advertise:["wss://vpn.example.com:443"]}`, `{advertise:["ws://127.0.0.1:80"]}`, `{advertise:["socks://127.0.0.1:1080"]}`, `{advertise:["tls://vpn.example.com"]}`, `{advertise:["host:99999"]}`, `{dns:{listen:"auto:0"}}`, `{dns:{nameservers:["dns.example.com"]}}`} {
 		if _, err := Parse([]byte(input)); err == nil {
 			t.Errorf("accepted %s", input)
 		}

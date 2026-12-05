@@ -1,30 +1,29 @@
 {
   # ─── Incoming connections ─────────────────────────────────────────────
   # Addresses and ports on which the node accepts connections from other nodes.
-  # Each element is a full URI (quic | tls | ws) or a shorthand:
+  # Each element is a full URI (quic | tls) or a shorthand:
   #   "<address>"         → quic and tls on this address, default port
   #   "<address>:<port>"  → quic and tls on this address and port
   # The default port is 0x5a00 + network id (23100 for "3c").
   # Empty = ["::"] = all IPv4 and IPv6 addresses, default port.
-  # ws only as a full URI with a specific address (not :: and not 0.0.0.0),
-  # behind a reverse proxy with TLS; announced externally via advertise as wss://…
+  # Behind a reverse proxy (nginx, HAProxy): the proxy passes TLS through by SNI
+  # to the tls listener; announce it via advertise as tls://<name>:443.
   # Examples:
   #   ["192.168.1.10"]                    LAN only
   #   ["[::]:443"]                        quic and tls on 443
   #   ["quic://[::]:23100"]               QUIC only, no tls
-  #   ["::", "ws://127.0.0.1:8080"]       default + ws for nginx on this machine
   listen: []
 
   # ─── Advertised addresses ─────────────────────────────────────────────
   # Additional addresses the node announces to other nodes. The node finds its
   # own external addresses by itself (via neighbors and UPnP); this field is
-  # needed when automatic discovery fails: port forwarding, DDNS, wss behind a proxy.
-  # Each element is a full URI (quic | tls | wss) or a shorthand "<host>" / "<host>:<port>"
+  # needed when automatic discovery fails: port forwarding, DDNS, a reverse proxy.
+  # Each element is a full URI (quic | tls) or a shorthand "<host>" / "<host>:<port>"
   # (expands to quic and tls; without a port, the listener's port is used).
   # Examples:
   #   ["vpn.example.com"]                 DDNS name, ports same as the listeners
   #   ["tls://203.0.113.5:443"]           router forwards 443 → 23100
-  #   ["wss://vpn.example.com/yggtail"]   node behind nginx/Caddy
+  #   ["tls://vpn.example.com:443"]       node behind nginx/HAProxy (SNI passthrough)
   advertise: []
 
   # ─── NAT traversal ────────────────────────────────────────────────────

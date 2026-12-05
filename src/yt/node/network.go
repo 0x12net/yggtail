@@ -49,11 +49,7 @@ func hintURI(raw string) (*url.URL, error) {
 	if err := invite.ValidateURI(raw); err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(raw)
-	if err == nil && u.Scheme == "wss" && u.Port() == "" {
-		u.Host = net.JoinHostPort(u.Hostname(), "443")
-	}
-	return u, err
+	return url.Parse(raw)
 }
 
 // Reject another interface's mesh route before changing host network state.

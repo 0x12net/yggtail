@@ -219,25 +219,14 @@ func ValidateEndpoint(entry string, listen bool) error {
 		if err != nil {
 			return err
 		}
-		websocketScheme := "wss"
-		if listen {
-			websocketScheme = "ws"
-		}
-		if u.Scheme != "quic" && u.Scheme != "tls" && u.Scheme != websocketScheme {
-			return fmt.Errorf("unsupported scheme %q", u.Scheme)
+		if u.Scheme != "quic" && u.Scheme != "tls" {
+			return fmt.Errorf("unsupported scheme %q (only quic and tls)", u.Scheme)
 		}
 		if u.User != nil || u.Hostname() == "" {
 			return errors.New("expected a host")
 		}
-		defaultWSSPort := u.Scheme == "wss" && u.Port() == "" && !strings.HasSuffix(u.Host, ":")
-		if !defaultWSSPort && !validPort(u.Port()) {
+		if !validPort(u.Port()) {
 			return errors.New("expected a port from 1 to 65535")
-		}
-		if u.Scheme == "ws" {
-			addr, err := netip.ParseAddr(u.Hostname())
-			if err != nil || addr.Unmap().IsUnspecified() {
-				return errors.New("ws requires a specific listen address")
-			}
 		}
 		return nil
 	}

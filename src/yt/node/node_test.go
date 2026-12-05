@@ -25,8 +25,8 @@ func TestListenExpansion(t *testing.T) {
 	if got := listenerURIs(nil, 0x3c); !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
-	got := listenerURIs([]string{"[::1]:80", "ws://192.168.0.1:89"}, 0)
-	if !reflect.DeepEqual(got, []string{"quic://[::1]:80", "tls://[::1]:80", "ws://192.168.0.1:89"}) {
+	got := listenerURIs([]string{"[::1]:80", "tls://192.168.0.1:89"}, 0)
+	if !reflect.DeepEqual(got, []string{"quic://[::1]:80", "tls://[::1]:80", "tls://192.168.0.1:89"}) {
 		t.Fatal(got)
 	}
 }
@@ -53,7 +53,7 @@ func TestBootstrapCache(t *testing.T) {
 	if err := m.hint(hints[5], true); err != nil || len(m.cache.Bootstrap) != 7 {
 		t.Fatal(err, m.cache)
 	}
-	for _, bad := range []string{"tcp://10.0.0.1:1", "quic://10.0.0.1:1?key=whatever", "ws://127.0.0.1:80", "no-uri"} {
+	for _, bad := range []string{"tcp://10.0.0.1:1", "quic://10.0.0.1:1?key=whatever", "ws://127.0.0.1:80", "wss://example.org:443", "wss://example.org/mesh", "no-uri"} {
 		if err := m.hint(bad, false); err == nil {
 			t.Fatal(bad)
 		}

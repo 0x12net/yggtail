@@ -35,7 +35,7 @@ type Invite struct {
 
 func ValidateURI(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 200 || !strings.Contains(raw, "://") || u.Fragment != "" || u.RawQuery != "" || (u.Scheme != "wss" && u.Path != "") {
+	if err != nil || len(raw) > 200 || !strings.Contains(raw, "://") || u.Fragment != "" || u.RawQuery != "" || u.Path != "" {
 		return errors.New("invalid bootstrap URI")
 	}
 	return config.ValidateEndpoint(raw, false)

@@ -57,6 +57,43 @@ With QUIC listeners, neighbors report the UDP endpoints they observe. Two indepe
 
 For established yggtail QUIC links the keepalive interval is one second and the negotiated idle timeout is at most four seconds, subject to the QUIC probe timeout floor. This lets a standby relay notice a silent neighbor even while application traffic uses another route. An idle link generates keepalive traffic. Application recovery also depends on route convergence and the next retransmission by the application’s transport.
 
+## Sharing port 443 with a website
+
+yggtail does not support WebSocket links. Links use `quic` and `tls` only. To share TCP port 443 with a web server, configure the reverse proxy to route the TLS stream by SNI without terminating it. TLS then ends on the node, so the link handshake stays bound to the node's own TLS session.
+
+With nginx, use the `stream` module with `ssl_preread`:
+
+```nginx
+stream {
+  map $ssl_preread_server_name $backend {
+    vpn.example.com  127.0.0.1:8443;
+    default          127.0.0.1:4443;
+  }
+  server {
+    listen 443;
+    ssl_preread on;
+    proxy_pass $backend;
+  }
+}
+```
+
+The `default` backend is the website, which must listen on `127.0.0.1:4443` instead of 443. With HAProxy, use a TCP frontend:
+
+```text
+frontend tls443
+  mode tcp
+  bind :443
+  tcp-request inspect-delay 5s
+  tcp-request content accept if { req.ssl_hello_type 1 }
+  use_backend yggtail if { req.ssl_sni -i vpn.example.com }
+  default_backend website
+backend yggtail
+  mode tcp
+  server node 127.0.0.1:8443
+```
+
+In the node config, set `listen: ["tls://127.0.0.1:8443"]` and `advertise: ["tls://vpn.example.com:443"]`. The advertised host must be a DNS name, because dialers send it as the SNI. QUIC cannot pass through the proxy. Forward its UDP port directly or leave it unadvertised. Links accepted through the proxy report the proxy's address as their remote address.
+
 ## Upstream Yggdrasil
 
 [![Build status](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml/badge.svg)](https://github.com/yggdrasil-network/yggdrasil-go/actions/workflows/ci.yml)

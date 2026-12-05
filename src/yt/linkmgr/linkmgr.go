@@ -229,9 +229,6 @@ func (m *Manager) Run(ctx context.Context) {
 }
 func dialURI(raw, key string) *url.URL {
 	u, _ := url.Parse(raw)
-	if u.Scheme == "wss" && u.Port() == "" {
-		u.Host = net.JoinHostPort(u.Hostname(), "443")
-	}
 	if key != "" {
 		q := u.Query()
 		q.Set("key", key)
@@ -253,7 +250,7 @@ func (m *Manager) candidates(uris []string) []candidate {
 		u, _ := url.Parse(raw)
 		a, _ := netip.ParseAddr(u.Hostname())
 		local := slices.ContainsFunc(m.local, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
-		return local, map[string]int{"quic": 0, "tls": 1, "wss": 2}[u.Scheme]
+		return local, map[string]int{"quic": 0, "tls": 1}[u.Scheme]
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i].raw, out[j].raw

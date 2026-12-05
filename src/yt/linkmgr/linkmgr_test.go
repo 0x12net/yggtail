@@ -45,9 +45,9 @@ func pub(v byte) (string, ed25519.PublicKey) {
 func TestTimedDialAndCancellation(t *testing.T) {
 	m := &model{}
 	key, b := pub(1)
-	q, tls, wss := "quic://203.0.113.5:80", "tls://203.0.113.5:80", "wss://example.test"
+	q, tls := "quic://203.0.113.5:80", "tls://203.0.113.5:80"
 	mgr := New(m, "", 1, time.Minute, nil)
-	mgr.Update(map[string][]string{key: {tls, wss, q}}, nil, nil)
+	mgr.Update(map[string][]string{key: {tls, q}}, nil, nil)
 	now := time.Unix(100, 0)
 	mgr.step(now)
 	if len(m.calls) != 1 || m.calls[0] != q+"?key="+key {
@@ -61,14 +61,10 @@ func TestTimedDialAndCancellation(t *testing.T) {
 	if len(m.calls) != 2 || m.calls[1] != tls+"?key="+key {
 		t.Fatal(m.calls)
 	}
-	mgr.step(now.Add(time.Second))
-	if len(m.calls) != 3 || m.calls[2] != "wss://example.test:443?key="+key {
-		t.Fatal(m.calls)
-	}
 	m.peers[1].Up = true
 	m.peers[1].Key = b
 	mgr.step(now.Add(2 * time.Second))
-	if len(m.peers) != 1 || m.peers[0].URI != tls || len(m.removed) != 2 {
+	if len(m.peers) != 1 || m.peers[0].URI != tls || len(m.removed) != 1 {
 		t.Fatal(m.peers, m.removed)
 	}
 	cache := mgr.DialCache()

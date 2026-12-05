@@ -216,9 +216,6 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		if err != nil {
 			return err
 		}
-		if u.Scheme == "ws" && !net.ParseIP(u.Hostname()).IsLoopback() {
-			logger.Warnln("WebSocket listener exposes the node key on the reverse proxy segment")
-		}
 		_, err = n.core.Listen(u, "")
 		if u.Hostname() == "::" && (err != nil || ipv6Only()) {
 			u.Host = net.JoinHostPort("0.0.0.0", u.Port())
