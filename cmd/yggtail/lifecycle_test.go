@@ -121,6 +121,26 @@ func TestOfflineLifecycle(t *testing.T) {
 	if m != nil || st.RootKeys[0] != pub {
 		t.Fatal(st, m)
 	}
+	// The file is still verified against its own root_keys.
+	current, _, err := localManifest(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := manifest.Sign(current, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedFile := filepath.Join(d, "forged.signed")
+	if err = os.WriteFile(forgedFile, forged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, 3, "trust reset", "--manifest", forgedFile)
+	if s, err = trust.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if st, m, _ = s.Snapshot(); m != nil || st.RootKeys[0] != pub {
+		t.Fatal("forged manifest changed trust")
+	}
 	f.call(t, 0, "trust reset", "--manifest", signed)
 	s, err = trust.Open(dir)
 	if err != nil {

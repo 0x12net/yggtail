@@ -128,6 +128,9 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if err != nil {
 		return err
 	}
+	if err := store.Ignored(); err != nil {
+		logger.Warnln("Ignoring stored manifest, starting in pending:", err)
+	}
 	st, m, envelope := store.Snapshot()
 	if st.ID != id {
 		return errors.New("trust id differs from instance id")

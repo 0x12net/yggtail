@@ -268,13 +268,12 @@ func (c cli) reset(o options) error {
 	if err = manifest.ValidateRoots(roots); err != nil {
 		return err
 	}
-	// Drop the previous manifest before switching roots. A crash can leave
-	// the node pending but cannot reactivate a manifest approved by old roots.
+	// Drop the previous manifest before switching roots. The stored manifest
+	// is not re-verified at startup, so a crash must leave the node pending
+	// rather than keep a manifest approved by the old roots.
 	path := filepath.Join(dir, "manifest.signed")
-	for _, p := range []string{filepath.Join(dir, ".manifest.pending"), path} {
-		if err = os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err = syncDir(dir); err != nil {
 		return err

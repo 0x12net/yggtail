@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,13 +23,6 @@ type State struct {
 	V        int      `json:"v"`
 	ID       string   `json:"id"`
 	RootKeys []string `json:"root_keys"`
-	// Receipt is needed only when no signature can be verified by the new
-	// roots. Bind the previous signer to the exact already accepted envelope.
-	Receipt *Receipt `json:"receipt,omitempty"`
-}
-type Receipt struct {
-	Hash   string `json:"hash"`
-	Signer string `json:"signer"`
 }
 
 // Missed is the last newer manifest that a member relayed and no trusted root signed.
@@ -53,10 +45,9 @@ type Store struct {
 	raw      []byte
 	rejected []rejection
 	missed   *Missed
+	ignored  error
 	now      func() time.Time
 }
-
-const pending = ".manifest.pending"
 
 func Hash(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
 func AtomicWrite(path string, data []byte, mode fs.FileMode) error {
@@ -113,22 +104,6 @@ func Open(dir string) (*Store, error) {
 	if err := manifest.ValidateRoots(s.state.RootKeys); err != nil {
 		return nil, err
 	}
-	queued, err := os.ReadFile(filepath.Join(dir, pending))
-	if err == nil {
-		// The journal was persisted before the new roots. Either the old
-		// trust still verifies it or the new trust authenticates its receipt.
-		m, err := s.verifyStored(queued)
-		if err != nil {
-			return nil, fmt.Errorf("recover manifest: %w", err)
-		}
-		if err := s.commit(queued, m); err != nil {
-			return nil, err
-		}
-		return s, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.signed"))
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -136,41 +111,29 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := s.verifyStored(raw)
-	if err != nil {
-		return nil, err
+	// The node verified this file when it accepted it, so its signatures are
+	// not checked again: roots may have rotated away from its signer, and a
+	// crash between the two writes of commit leaves the previous manifest.
+	m, _, err := manifest.Decode(raw)
+	if err == nil && m.Network.ID != s.state.ID {
+		err = errors.New("foreign network id")
 	}
-	if !slices.Equal(m.RootKeys, s.state.RootKeys) {
-		return nil, errors.New("cached manifest roots differ from trust state")
+	if err != nil {
+		s.ignored = err
+		return s, nil
 	}
 	s.current, s.raw = m, raw
 	return s, nil
 }
 
-func (s *Store) verifyStored(raw []byte) (*manifest.Manifest, error) {
-	roots := s.state.RootKeys
-	if r := s.state.Receipt; r != nil && Hash(raw) == r.Hash {
-		roots = append(slices.Clone(roots), r.Signer)
-	}
-	m, _, err := manifest.Verify(raw, roots)
-	if err != nil {
-		return nil, err
-	}
-	if m.Network.ID != s.state.ID {
-		return nil, errors.New("foreign network id")
-	}
-	return m, nil
-}
+// Ignored reports why Open discarded the stored manifest, if it did.
+func (s *Store) Ignored() error { return s.ignored }
 
 func (s *Store) Snapshot() (State, *manifest.Manifest, []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.state
 	state.RootKeys = slices.Clone(state.RootKeys)
-	if state.Receipt != nil {
-		r := *state.Receipt
-		state.Receipt = &r
-	}
 	return state, s.current.Clone(), bytes.Clone(s.raw)
 }
 func (s *Store) serial() uint64 {
@@ -239,23 +202,6 @@ func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
 func (s *Store) Accept(raw []byte, from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Finish any previously interrupted publication before evaluating the next
-	// serial. A failed disk operation may have already replaced trust.json.
-	queued, err := os.ReadFile(filepath.Join(s.dir, pending))
-	if err == nil {
-		m, err := s.verifyStored(queued)
-		if err != nil {
-			return err
-		}
-		if err := s.commit(queued, m); err != nil {
-			return err
-		}
-		if bytes.Equal(queued, raw) {
-			return nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	now := s.now()
 	s.prune(now)
 	hash := Hash(raw)
@@ -292,29 +238,11 @@ func (s *Store) Accept(raw []byte, from string) error {
 		}
 		return err
 	}
-	if err := AtomicWrite(filepath.Join(s.dir, pending), raw, 0600); err != nil {
-		return err
-	}
 	return s.commit(raw, m)
 }
 
 func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
 	next := State{V: 1, ID: s.state.ID, RootKeys: m.RootKeys}
-	env, err := manifest.ParseEnvelope(raw)
-	if err != nil {
-		return err
-	}
-	if _, err := env.Signers(manifest.ManifestContext, next.RootKeys); err != nil {
-		if s.state.Receipt != nil && s.state.Receipt.Hash == Hash(raw) {
-			next.Receipt = s.state.Receipt
-		} else {
-			signers, err := env.Signers(manifest.ManifestContext, s.state.RootKeys)
-			if err != nil {
-				return err
-			}
-			next.Receipt = &Receipt{Hash: Hash(raw), Signer: signers[0]}
-		}
-	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -322,15 +250,17 @@ func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
 	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
 		return err
 	}
+	// Keep memory equal to disk if the second write fails: new roots, previous manifest.
+	rotated := !slices.Equal(s.state.RootKeys, next.RootKeys)
+	s.state = next
+	// Signatures rejected under an old trust set may now verify.
+	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknownSerial > 0 && (rotated || r.unknownSerial <= m.Network.Serial) })
 	if err := AtomicWrite(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
 		return err
 	}
-	rotated := !slices.Equal(s.state.RootKeys, next.RootKeys)
-	s.state, s.current, s.raw = next, m, bytes.Clone(raw)
+	s.current, s.raw = m, bytes.Clone(raw)
 	if s.missed != nil && m.Network.Serial >= s.missed.Serial {
 		s.missed = nil
 	}
-	// Signatures rejected under an old trust set may now verify.
-	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknownSerial > 0 && (rotated || r.unknownSerial <= m.Network.Serial) })
-	return os.Remove(filepath.Join(s.dir, pending))
+	return nil
 }

@@ -3,6 +3,7 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -117,33 +118,86 @@ func TestCacheBounds(t *testing.T) {
 		t.Fatal("cache expiry")
 	}
 }
-func TestRecoverInterruptedRotation(t *testing.T) {
+func TestRestartAfterRotation(t *testing.T) {
+	s := store(t)
+	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
+	for n, roots := range [][]string{{a}, {b}} {
+		// The second manifest is signed only by the root it removes.
+		if err := s.Accept(signed(t, "a1b2c3", uint64(n+1), roots, key(0)), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := Open(s.dir)
+	if err != nil || reopened.Ignored() != nil {
+		t.Fatal(err, reopened.Ignored())
+	}
+	state, m, _ := reopened.Snapshot()
+	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 2 || m.Nodes[0].Key != keys.PublicHex(key(10)) {
+		t.Fatal(state, m)
+	}
+}
+func TestCrashBetweenWrites(t *testing.T) {
+	s := store(t)
+	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
+	if err := s.Accept(signed(t, "a1b2c3", 1, []string{a}, key(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	// trust.json of serial 2 is durable, manifest.signed is still serial 1.
+	data, _ := json.Marshal(State{V: 1, ID: "a1b2c3", RootKeys: []string{b}})
+	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, m, _ := reopened.Snapshot()
+	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 1 {
+		t.Fatal(state, m)
+	}
+	if err := reopened.Accept(signed(t, "a1b2c3", 2, []string{b}, key(1)), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestFailedManifestWrite(t *testing.T) {
 	s := store(t)
 	b := keys.PublicHex(key(1))
-	raw := signed(t, "a1b2c3", 2, []string{b}, key(0))
-	// Fail the second replacement after the new trust state is durable.
 	dst := filepath.Join(s.dir, "manifest.signed")
 	if err := os.Mkdir(dst, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Accept(raw, ""); err == nil {
+	if err := s.Accept(signed(t, "a1b2c3", 2, []string{b}, key(0)), ""); err == nil {
 		t.Fatal("write should fail")
+	}
+	// Memory matches disk: new roots, no manifest.
+	if state, m, _ := s.Snapshot(); state.RootKeys[0] != b || m != nil {
+		t.Fatal(state, m)
 	}
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := Open(s.dir)
+	reopened, err := Open(s.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, m, _ := recovered.Snapshot()
-	if state.RootKeys[0] != b || m.Network.Serial != 2 {
+	if state, m, _ := reopened.Snapshot(); state.RootKeys[0] != b || m != nil {
 		t.Fatal(state, m)
 	}
-	if _, err := Open(s.dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := recovered.Accept(signed(t, "a1b2c3", 3, []string{b}, key(0)), ""); err == nil {
-		t.Fatal("receipt trusted a new envelope")
+}
+func TestIgnoredManifest(t *testing.T) {
+	a := keys.PublicHex(key(0))
+	good := signed(t, "a1b2c3", 1, []string{a}, key(0))
+	for _, raw := range [][]byte{good[:len(good)/2], signed(t, "d4e5f6", 1, []string{a}, key(0))} {
+		s := store(t)
+		if err := os.WriteFile(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Open(s.dir)
+		if err != nil || reopened.Ignored() == nil {
+			t.Fatal(err)
+		}
+		if _, m, _ := reopened.Snapshot(); m != nil {
+			t.Fatal("pending node has a manifest")
+		}
 	}
 }
