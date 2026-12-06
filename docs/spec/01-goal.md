@@ -17,7 +17,7 @@ Linux only (x86_64, arm64). nftables is considered a standard environment; witho
 - SSO, MFA, device posture, key expiration, audit logs, SCIM, MDM, webhooks.
 - IPv4 inside the network (subnet router for IPv4, 4via6).
 - DHT and any external rendezvous points, including the public Yggdrasil network.
-- Invite tokens and "temporary members".
+- Self-service join tokens (Tailscale-style auth keys that admit a node not yet in the signed manifest) and members that expire on their own. A yggtail invite only carries a manifest that already lists the node (section 5.6).
 - Signing delegation and threshold signatures (k of n).
 - Compatibility with regular Yggdrasil nodes.
 - Stage 5 (userspace mode, exit node) is not planned.

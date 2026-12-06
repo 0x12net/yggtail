@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -140,19 +139,13 @@ func (c cli) online(cmd string, o options) error {
 	if status, ok := data.(map[string]any); ok && cmd == "status" {
 		if m, ok := status["missed_rotation"].(map[string]any); ok {
 			fmt.Fprintf(c.stderr, "Warning: a newer manifest (serial %v) signed by an unknown key was seen from %v; if a root rotation happened, run yggtail trust reset\n", m["serial"], m["from"])
-		} else {
-			status["missed_rotation"] = "none"
-		}
-		if list, ok := status["endpoints"].([]any); ok {
-			text := "(none)"
-			for _, item := range list {
-				e, _ := item.(map[string]any)
-				text = strings.TrimPrefix(text, "(none)") + fmt.Sprintf("\n  %v  source=%v  scope=%v", e["uri"], e["source"], e["scope"])
-			}
-			status["endpoints"] = text
 		}
 	}
-	return display(c.stdout, data, "")
+	v := views[cmd]
+	if v.prepare != nil {
+		v.prepare(data)
+	}
+	return display(c.stdout, data, v.shape)
 }
 
 func (c cli) waitForManifest(sock string, serial uint64) error {
@@ -177,52 +170,6 @@ func (c cli) waitForManifest(sock string, serial uint64) error {
 		time.Sleep(min(time.Until(deadline), 2*time.Second))
 	}
 	fmt.Fprintln(c.stderr, "Warning: propagation to a public neighbor has not been confirmed within 60 seconds")
-	return nil
-}
-
-// display renders structured admin results without losing newly introduced fields.
-func display(w io.Writer, v any, indent string) error {
-	switch val := v.(type) {
-	case map[string]any:
-		var fields []string
-		for k := range val {
-			fields = append(fields, k)
-		}
-		sort.Strings(fields)
-		for _, k := range fields {
-			label := strings.ReplaceAll(k, "_", " ")
-			if obj, ok := val[k].(map[string]any); ok {
-				if _, err := fmt.Fprintln(w, indent+label); err != nil {
-					return err
-				}
-				if err := display(w, obj, indent+"  "); err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := fmt.Fprintf(w, "%s%s: %v\n", indent, label, val[k]); err != nil {
-				return err
-			}
-		}
-	case []any:
-		if len(val) == 0 {
-			_, err := fmt.Fprintln(w, "(none)")
-			return err
-		}
-		for i, item := range val {
-			if i > 0 {
-				if _, err := fmt.Fprintln(w); err != nil {
-					return err
-				}
-			}
-			if err := display(w, item, indent); err != nil {
-				return err
-			}
-		}
-	default:
-		_, err := fmt.Fprintln(w, v)
-		return err
-	}
 	return nil
 }
 

@@ -67,6 +67,17 @@ for kind in "$@"; do
         if [[ $kind == systemd ]]; then docker exec "$guest" journalctl -b -u 'yggtail@*' -u systemd-resolved --no-pager >&2 || true; fi
         exit 1
     done
+    if [[ $kind == openrc && -n ${YGGTAIL_APK:-} ]]; then
+        # Removing the package stops and disables every instance, state stays.
+        # check.sh stopped both services: start one again so removal must stop it.
+        docker exec "$guest" sh -ec 'rc-service yggtail.a1b2c3 start >/dev/null
+            grep -qx yggtail /proc/[0-9]*/comm
+            apk del --no-network yggtail >/dev/null
+            if grep -qx yggtail /proc/[0-9]*/comm; then echo "yggtail still running" >&2; exit 1; fi
+            if ls /etc/runlevels/*/yggtail.* >/dev/null 2>&1; then echo "still in a runlevel" >&2; exit 1; fi
+            test -e /var/lib/yggtail/a1b2c3/node.key'
+        checks+=(removal)
+    fi
     docker rm -f "$guest" >/dev/null
     guest=
     echo "$kind passed: ${checks[*]}"

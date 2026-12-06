@@ -274,19 +274,26 @@ func TestStatusEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	const raw = `{"state":"active","self":{"key":"` + testKey + `","name":"a"},"endpoints":[{"uri":"quic://203.0.113.5:23235?key=ab","source":"observed","scope":"public"}]}`
 	go func() {
-		c, err := l.Accept()
-		if err != nil {
-			return
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			var req admin.AdminSocketRequest
+			_ = json.NewDecoder(c).Decode(&req)
+			_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(raw)})
+			c.Close()
 		}
-		defer c.Close()
-		var req admin.AdminSocketRequest
-		_ = json.NewDecoder(c).Decode(&req)
-		_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"state":"active","endpoints":[{"uri":"quic://203.0.113.5:23235?key=ab","source":"observed","scope":"public"}]}`)})
 	}()
 	out := f.call(t, 0, "status", "--id", "a1b2c3")
-	if !strings.Contains(out, "\n  quic://203.0.113.5:23235?key=ab  source=observed  scope=public") {
+	if !strings.HasPrefix(out, "state: active\nname: a\nendpoints: [\n  {\n    uri: quic://203.0.113.5:23235?key=ab\n") {
 		t.Fatalf("unexpected status output:\n%s", out)
+	}
+	// --json is the admin response as it came, for scripts.
+	if out = f.call(t, 0, "status", "--id", "a1b2c3", "--json"); out != raw {
+		t.Fatalf("--json output changed:\n%s", out)
 	}
 }
 func TestNetInitRandomID(t *testing.T) {

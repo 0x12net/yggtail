@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/hjson/hjson-go/v4"
@@ -239,35 +240,82 @@ func Decode(raw []byte) (*Manifest, []string, error) {
 	}
 	return parsePayload(e.Payload, false)
 }
+
+// Verify checks the signatures against roots before the payload is parsed,
+// so an envelope nobody trusted signed costs one signature check, not a
+// full validation.
 func Verify(raw []byte, roots []string) (*Manifest, []string, error) {
 	e, err := ParseEnvelope(raw)
 	if err != nil {
 		return nil, nil, err
 	}
-	m, w, err := parsePayload(e.Payload, false)
+	if _, err = e.Signers(ManifestContext, roots); err != nil {
+		return nil, nil, err
+	}
+	return e.Manifest()
+}
+
+// VerifyLocal verifies using roots from a file received locally from an
+// administrator (section 15 item 108). Only root_keys is read before the
+// signature check.
+func VerifyLocal(raw []byte) (*Manifest, []string, error) {
+	e, err := ParseEnvelope(raw)
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = e.Signers(ManifestContext, roots)
+	h, err := e.Header()
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = e.Signers(ManifestContext, h.RootKeys); err != nil {
+		return nil, nil, err
+	}
+	m, w, err := e.Manifest()
+	if err == nil && !slices.Equal(m.RootKeys, h.RootKeys) {
+		err = errors.New("root keys changed while parsing")
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	return m, w, nil
 }
 
-// VerifyLocal verifies using roots from a file received locally from an administrator.
-func VerifyLocal(raw []byte) (*Manifest, []string, error) {
-	m, w, err := Decode(raw)
-	if err != nil {
-		return nil, nil, err
+// Manifest parses and validates the payload without checking signatures.
+func (e *Envelope) Manifest() (*Manifest, []string, error) {
+	return parsePayload(e.Payload, false)
+}
+
+// Header is what can be read from a payload before its signature is
+// accepted: no validation, exact key names only (as inspectFields).
+type Header struct {
+	ID       string
+	Serial   uint64
+	RootKeys []string
+}
+
+// Header reads the network id, serial and root keys of the payload without
+// validating it. Only root_keys must decode; an id or serial that does not is
+// left empty, since they only label a missed rotation.
+func (e *Envelope) Header() (Header, error) {
+	var h Header
+	if len(e.Payload) > MaxPayload {
+		return h, errors.New("manifest payload exceeds 40 KiB")
 	}
-	e, err := ParseEnvelope(raw)
-	if err != nil {
-		return nil, nil, err
+	var fields, network map[string]json.RawMessage
+	if err := json.Unmarshal(e.Payload, &fields); err != nil {
+		return h, err
 	}
-	_, err = e.Signers(ManifestContext, m.RootKeys)
-	if err != nil {
-		return nil, nil, err
+	if raw, ok := fields["root_keys"]; ok {
+		if err := json.Unmarshal(raw, &h.RootKeys); err != nil {
+			return h, err
+		}
 	}
-	return m, w, nil
+	if json.Unmarshal(fields["network"], &network) == nil {
+		var id string
+		var serial uint64
+		if json.Unmarshal(network["id"], &id) == nil && json.Unmarshal(network["serial"], &serial) == nil {
+			h.ID, h.Serial = id, serial
+		}
+	}
+	return h, nil
 }

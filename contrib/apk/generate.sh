@@ -41,6 +41,18 @@ cat > "$stage/yggtail.pre-install" <<'PREINSTALL'
 addgroup -S yggtail 2>/dev/null
 exit 0
 PREINSTALL
+# On removal no instance keeps running a deleted binary; configuration and
+# state stay, as do the admin's /etc/init.d/yggtail.<id> links.
+cat > "$stage/yggtail.pre-deinstall" <<'PREDEINSTALL'
+#!/bin/sh
+for service in /etc/init.d/yggtail.*; do
+    [ -e "$service" ] || [ -L "$service" ] || continue
+    name=${service##*/}
+    rc-service "$name" stop 2>/dev/null
+    rc-update -a del "$name" 2>/dev/null
+done
+exit 0
+PREDEINSTALL
 cat > "$stage/APKBUILD" <<APKBUILD
 # yggtail $version
 pkgname=yggtail
@@ -51,7 +63,7 @@ url="https://github.com/0x12net/yggtail"
 arch="$arch"
 license="LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 depends="nftables"
-install="\$pkgname.pre-install"
+install="\$pkgname.pre-install \$pkgname.pre-deinstall"
 options="!check !strip !tracedeps"
 source="yggtail yggtail.initd config.example.hjson LICENSE"
 

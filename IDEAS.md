@@ -29,6 +29,73 @@ why, keep the entry so it is not proposed again).
 
 ---
 
+## IDEA-04 [ ] Userspace mode (2026-12-06)
+- problem: a node needs root, `/dev/net/tun` and nftables; it cannot run in
+  an unprivileged container or as a plain user. Listed as stage 5 and out of
+  scope in spec 1.3.
+- idea: a mode without tun: the node exposes the network as a local SOCKS5
+  / HTTP CONNECT proxy and forwards listed local ports into the network;
+  incoming traffic reaches only listed local services. Needs a userspace
+  TCP/IP stack or a stream-level protocol between nodes.
+- cost / risk: large. A netstack (gVisor) is a new dependency (spec 3.3).
+  The ACL moves from nft into the process: invariants 6, 16 and 28 are
+  stated for nft and tun and need a userspace equivalent; the proxy port
+  must not be reachable by other local users (invariant 10 puts them in
+  scope).
+- decision:
+
+## IDEA-03 [ ] Exit node (2026-12-06)
+- problem: members cannot send internet traffic through another member, a
+  common Tailscale use case. Listed as stage 5 and out of scope in spec 1.3.
+- idea: the manifest marks nodes allowed to be exit nodes and an ACL target
+  for the internet; a client sets a default route through tun to the chosen
+  node, which forwards and masquerades to its uplink.
+- cost / risk: large. The network is IPv6 only (spec 1.3): IPv4 internet
+  needs IPv4 inside the network or a translator; the exit node turns on host
+  forwarding (in IPv6 it is global and disables RA on the uplink) and must
+  not forward between its other interfaces; the client needs a route
+  exception for its own peer endpoints (otherwise links loop through tun,
+  against invariant 7's intent) and DNS without leaks. New invariants in
+  13.
+- decision:
+
+## IDEA-02 [ ] LAN devices without yggtail (2026-12-06)
+- problem: a LAN behind a node is an admin procedure (spec 15 item 59,
+  usage 8.7); printers, NAS boxes and cameras without yggtail cannot be
+  named in the ACL. Planned as block 14 on 2026-12-06 (subnet router with
+  its own RA, plus a device map with DNAT and stateless IPv4 translation),
+  then moved here after review found:
+  - stateless RFC 7915 with EAM cannot translate arbitrary IPv6 sources to
+    IPv4 (replies of two members with the same source port collide);
+    needs stateful NAT64, a per-member pool or a proxy;
+  - IPv6 forwarding is host-wide (`all.forwarding`; per-interface only via
+    `force_forwarding` on new kernels) and disables RA on the uplink;
+  - RA: router lifetime must be 0, then Linux hosts ignore the RIO by
+    default (`accept_ra_rt_info_max_plen=0`); the RFC 4862 two-hour rule
+    keeps SLAAC addresses after stop;
+  - device addresses inside the SLAAC `/64` are covered by `subnet:<node>`
+    and can be claimed by any LAN host;
+  - IPv4 devices contradict spec 1.3 (no IPv4 inside the network); DNAT
+    contradicts invariant 16; the unit needs `CAP_NET_RAW` and sysctl
+    write access for every install.
+- idea (simplified): devices only, no subnet router mode. The manifest lists
+  `devices` of a node (address = hash of the name inside the node subnet,
+  selector `node/device` only in `to`, concrete ports only); the node puts
+  the device addresses on tun and runs a TCP (later UDP) proxy on the ports
+  the ACL allows, dialing the LAN address from `lan.devices { name: ip }`
+  in the config. No forwarding, NAT, translator, RA or sysctl; IPv4 and IPv6
+  devices alike; "accept only" holds by construction. DNS
+  `<device>.<node>.<base_domain>`. Loses ICMP to the device, the client
+  source address and dynamic-port protocols. Spec: 5.x, 5.3.1, 13, 15 item
+  59, new package `src/yt/lan`.
+- cost / risk: medium (about 6 tasks). The proxy must close flows the new
+  ACL denies (conntrack revoke alone leaves the LAN leg open), cap
+  connections and time out (invariant 9); `lan.devices` targets must not be
+  loopback, the host's own, multicast, link-local, overlay or
+  `169.254.0.0/16` addresses. Reverses the owner's 2026-12-06 choice of
+  both modes and an own RA sender.
+- decision:
+
 ## IDEA-01 [ ] Pin the golangci-lint version in CI (2026-12-05)
 - problem: `.github/workflows/ci.yml` runs golangci-lint-action without
   `version:`, so CI takes the latest release (2.15.0) while

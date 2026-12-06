@@ -212,3 +212,66 @@ func TestDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Audit finding I1: a payload is validated only after a trusted signature.
+func TestSignatureBeforePayload(t *testing.T) {
+	bad := []byte(`{"network":{"id":"a1b2c3","serial":9},"root_keys":["` + keys.PublicHex(priv(0)) + `"],"nodes":"not a list"}`)
+	raw, err := SignEnvelope(ManifestContext, bad, priv(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = Verify(raw, []string{keys.PublicHex(priv(0))}); !errors.Is(err, ErrUnknownSigner) {
+		t.Fatalf("Verify: %v, want the signature error", err)
+	}
+	// VerifyLocal reads root_keys only; the file's own key list decides.
+	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
+		t.Fatalf("VerifyLocal: %v, want the signature error", err)
+	}
+	good, err := SignEnvelope(ManifestContext, bad, priv(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = VerifyLocal(good); err == nil || errors.Is(err, ErrUnknownSigner) || errors.Is(err, ErrBadSignature) {
+		t.Fatalf("VerifyLocal of a signed invalid payload: %v, want a validation error", err)
+	}
+	e, _ := ParseEnvelope(raw)
+	h, err := e.Header()
+	if err != nil || h.ID != "a1b2c3" || h.Serial != 9 || len(h.RootKeys) != 1 {
+		t.Fatalf("header %+v, %v", h, err)
+	}
+}
+
+// Header takes exact key names only, as parsePayload does, so a
+// case-insensitive alias cannot supply the roots VerifyLocal checks against.
+func TestHeaderExactKeys(t *testing.T) {
+	m := sample()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Replace(b, []byte(`{"network":`), []byte(`{"Root_Keys":["`+keys.PublicHex(priv(3))+`"],"NETWORK":{"id":"ffffff","serial":99},"network":`), 1)
+	raw, err := SignEnvelope(ManifestContext, payload, priv(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _ := ParseEnvelope(raw)
+	h, err := e.Header()
+	if err != nil || h.ID != "a1b2c3" || h.Serial != 1 || len(h.RootKeys) != 1 || h.RootKeys[0] != keys.PublicHex(priv(0)) {
+		t.Fatalf("header %+v, %v", h, err)
+	}
+	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
+		t.Fatalf("VerifyLocal with aliased roots: %v", err)
+	}
+}
+
+// VerifyLocal needs only root_keys before the signature check: a malformed
+// network object reports the signature error.
+func TestHeaderIgnoresNetwork(t *testing.T) {
+	raw, err := SignEnvelope(ManifestContext, []byte(`{"network":"x","root_keys":["`+keys.PublicHex(priv(0))+`"]}`), priv(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
+		t.Fatalf("VerifyLocal: %v", err)
+	}
+}

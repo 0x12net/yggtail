@@ -83,9 +83,9 @@ for n in "${nodes[@]}"; do
     ip netns exec "$prefix-$n" "$here/node-exec.sh" "$work/$n" "$bin" run --id a1b2c3 "${hints[@]}" >"$work/$n.log" 2>&1 &
     pids+=("$!")
 done
-# NAT classification requires two independent observer destinations. Pin those
-# fixture links using the upstream admin operation so bootstrap's first winner
-# cannot collapse this two-observer experiment into a one-observer mesh.
+# NAT classification requires two independent observer destinations: wait
+# until linkmgr has links to both (persistent targets), not just the first
+# bootstrap winner.
 observer_links(){
     python3 - "$work/$1/run/yggtail/a1b2c3.sock" <<'PYTHON'
 import json, socket, sys
@@ -99,7 +99,6 @@ try:
     peers=call('getLinks',{})['response']
     for host in ('203.0.113.10','203.0.113.11'):
         if not any(p['up'] and p['remote_addr']==host+':23235' for p in peers):
-            call('addPeer',{'uri':'quic://'+host+':23235'})
             sys.exit(1)
 except (OSError,KeyError):
     sys.exit(1)

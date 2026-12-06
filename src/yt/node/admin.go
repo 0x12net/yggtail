@@ -88,7 +88,7 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 			return nil, err
 		}
 	}
-	a, err := admin.NewOnListener(n.core, n.log, l, func(raw string) error { _, err := hintURI(raw); return err }, n.handlers)
+	a, err := admin.NewOnListener(n.core, n.log, l, n.handlers)
 	if err != nil {
 		l.Close()
 	}

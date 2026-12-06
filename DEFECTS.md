@@ -16,6 +16,14 @@ Format:
 
 ---
 
+## D-02 [x] cmd/yggtail: text output prints `<nil>` and empty fields
+- found: 2026-12-06, owner's review of `status`, `peers`, `nodes` | repro:
+  `yggtail nodes` on a manifest with a node without `domains`
+- expected / actual: an empty list reads as empty / `domains: <nil>` (a nil
+  slice becomes JSON `null`, and `display` prints it with `%v`);
+  `status` always prints `acl error:` with an empty value
+- fix: task 13.3, TestDisplayNilListsAndEmptyFields
+
 ## D-01 [ ] ironwood (upstream): data race in `network.Debug.GetPeers`
 - found: 2026-12-04, block 4 (relay failover timing) | repro: race detector
   on the link ownership regression in `src/core` that reads the public peer

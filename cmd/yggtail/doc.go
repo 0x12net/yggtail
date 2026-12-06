@@ -33,6 +33,19 @@
 // /var/lib/yggtail with a valid network id is used, and zero or several
 // directories are an error (exit 3, but 2 in "config check").
 //
+// # Text output
+//
+// --json prints the admin response unchanged and is the format for scripts.
+// Without it status, peers and nodes print HJSON without root braces, the
+// format of the config and manifest files (display.go): known fields in the
+// order of the command's shape, unknown ones sorted after them, so a field
+// added to the admin API is never hidden. Null and empty-string fields are
+// dropped, a null list prints as []. Text shows a public key as its
+// fingerprint (fp), durations as 32ms or 30m24s and byte counts as 180 KiB;
+// status lifts the node's own name, address, subnet and fp out of "self".
+// The encoder escapes control
+// characters, so strings from other members cannot drive the terminal.
+//
 // # join
 //
 // "join" builds the whole instance directory in a staging directory and

@@ -74,6 +74,9 @@ func (p *protoHandler) handleProto(from phony.Actor, key keyArray, bs []byte) {
 	case typeProtoExt: // yggtail: dispatch extensions outside routing actors.
 		p.receiveExt(key, bs[1:])
 	case typeProtoDebug:
+		if p.core.keyFilter.Load() != nil { // yggtail: members cannot read other nodes' links and routing entries.
+			return
+		}
 		p.handleDebug(from, key, bs[1:])
 	}
 }

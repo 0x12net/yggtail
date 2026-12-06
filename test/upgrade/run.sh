@@ -175,3 +175,10 @@ verify_current
 test "$(running_hash "$a")" = "$new_hash"
 traffic restored-after-boot
 echo "PASS restored key, IPv6 address, rotated roots and manifest serial $serial; service started on boot"
+# Removing the package stops and disables every instance and keeps the state.
+guest "$a" dpkg -r yggtail >/dev/null
+if guest "$a" sh -c 'grep -qx yggtail /proc/[0-9]*/comm'; then echo "yggtail still running after removal" >&2; exit 1; fi
+guest "$a" test ! -L "/$enabled"
+guest "$a" test -e "/$state/node.key"
+guest "$a" test -e "/$config/config.hjson"
+echo "PASS package removal stopped and disabled the instance, state kept"

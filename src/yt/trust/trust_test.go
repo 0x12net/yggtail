@@ -226,3 +226,69 @@ func TestIgnoredManifest(t *testing.T) {
 		}
 	}
 }
+
+// Audit finding I1: a relayed envelope is checked by signature first; an
+// unknown signer still records a missed rotation from the id and serial
+// alone, without validating the payload.
+func TestRelayedSignatureFirst(t *testing.T) {
+	s := store(t)
+	member := keys.PublicHex(key(10))
+	if err := s.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	invalid := []byte(`{"network":{"id":"a1b2c3","serial":5},"nodes":"not a list"}`)
+	raw, err := manifest.SignEnvelope(manifest.ManifestContext, invalid, key(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept(raw, member); !errors.Is(err, manifest.ErrUnknownSigner) {
+		t.Fatalf("unknown signer: %v", err)
+	}
+	if m := s.Missed(); m == nil || m.Serial != 5 || m.From != "nas" {
+		t.Fatalf("missed rotation %+v", m)
+	}
+	// Signed by the trusted root but invalid: a validation error, nothing recorded.
+	other, err := manifest.SignEnvelope(manifest.ManifestContext, []byte(`{"network":{"id":"a1b2c3","serial":6},"nodes":"x"}`), key(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept(other, member); err == nil || errors.Is(err, manifest.ErrUnknownSigner) || s.Missed().Serial != 5 {
+		t.Fatalf("invalid trusted payload: %v, missed %+v", err, s.Missed())
+	}
+	// A foreign network id under an unknown signer records nothing.
+	s2 := store(t)
+	if err := s2.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Accept(signed(t, "ffffff", 9, []string{keys.PublicHex(key(1))}, key(1)), member); !errors.Is(err, manifest.ErrUnknownSigner) || s2.Missed() != nil {
+		t.Fatalf("foreign id: %v, missed %+v", err, s2.Missed())
+	}
+}
+
+// An envelope rejected after a relay stays in the cache: only an entry seen
+// solely by push is judged again when a member relays it.
+func TestRepeatedRelayHitsCache(t *testing.T) {
+	s := store(t)
+	member := keys.PublicHex(key(10))
+	if err := s.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{signed(t, "ffffff", 9, []string{keys.PublicHex(key(1))}, key(1)), signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(1))}, key(1))} {
+		if err := s.Accept(raw, member); !errors.Is(err, manifest.ErrUnknownSigner) {
+			t.Fatalf("first relay: %v", err)
+		}
+		if err := s.Accept(raw, member); err == nil || err.Error() != "previously rejected envelope" {
+			t.Fatalf("second relay bypassed the cache: %v", err)
+		}
+	}
+	rotated := signed(t, "a1b2c3", 3, []string{keys.PublicHex(key(1))}, key(1))
+	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) {
+		t.Fatal(err)
+	}
+	if err := s.Accept(rotated, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() == nil {
+		t.Fatalf("relay after push: %v, %+v", err, s.Missed())
+	}
+	if err := s.Accept(rotated, member); err == nil || err.Error() != "previously rejected envelope" {
+		t.Fatalf("second relay after push bypassed the cache: %v", err)
+	}
+}

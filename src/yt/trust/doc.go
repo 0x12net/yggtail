@@ -17,12 +17,15 @@
 // one (section 13, item 2). The accepted manifest's root_keys then replace the
 // trusted set entirely, so a rotation is two manifests: one signed by the old
 // key that lists old and new, then one signed by the new key alone. The admin
-// procedure is in docs/usage.md.
+// procedure is in docs/usage.md. Signatures are checked before the payload is
+// parsed: an envelope no trusted root signed costs one signature check and is
+// never validated; to record a missed rotation only its network id and serial
+// are read (manifest.Envelope.Header).
 //
 // [Store.AcceptPushed] applies the same rules to an envelope from the push
-// protocol (section 6.7). Its sender is not a member, so the signature is
-// checked before the payload is parsed, and an envelope that is merely not
-// newer stays out of the rejected cache. An unknown-signer envelope seen only
+// protocol (section 6.7). Its sender is not a member, so its rejection never
+// records a missed rotation, and an envelope that is merely not newer stays
+// out of the rejected cache. An unknown-signer envelope seen only
 // by push is judged again when a member relays it, so the push path cannot
 // suppress a missed rotation record.
 //

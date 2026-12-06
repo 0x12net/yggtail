@@ -159,7 +159,7 @@ func (c cli) newPassphrase(o options) ([]byte, error) {
 	var pass []byte
 	var err error
 	if o.passFile != "" {
-		pass, err = passphraseFile(o.passFile)
+		pass, err = c.passphraseFile(o.passFile)
 	} else {
 		pass, err = c.prompt("Invite passphrase: ")
 	}

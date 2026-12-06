@@ -1,4 +1,3 @@
-// Package manifest defines and validates the signed network membership document.
 package manifest
 
 import (

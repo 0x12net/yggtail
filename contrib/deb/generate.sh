@@ -45,4 +45,33 @@ if [ -d /run/systemd/system ]; then
 fi
 POSTINST
 chmod 0755 "$stage/DEBIAN/postinst"
+# On removal (not upgrade) no systemd instance keeps running a deleted binary;
+# the configuration and state under /etc/yggtail and /var/lib/yggtail stay.
+# Names come from systemd and from symlinks an admin may have made: split on
+# newlines only, no globbing, and only valid instance names are used.
+cat > "$stage/DEBIAN/prerm" <<'PRERM'
+#!/bin/sh
+set -eu
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    set -f
+    IFS='
+'
+    for unit in $(systemctl list-units --all --plain --no-legend 'yggtail@*.service' | awk '{print $1}') \
+        $(find /etc/systemd/system -mindepth 2 -maxdepth 2 -name 'yggtail@*.service' -printf '%f\n' 2>/dev/null); do
+        case $unit in yggtail@*.service) ;; *) continue ;; esac
+        case $unit in *[!A-Za-z0-9:_.@\\-]*) continue ;; esac
+        systemctl disable --now "$unit" || true
+    done
+fi
+PRERM
+chmod 0755 "$stage/DEBIAN/prerm"
+cat > "$stage/DEBIAN/postrm" <<'POSTRM'
+#!/bin/sh
+set -eu
+case "$1" in
+    remove|purge)
+        if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi ;;
+esac
+POSTRM
+chmod 0755 "$stage/DEBIAN/postrm"
 dpkg-deb --root-owner-group --build "$stage" "yggtail-$version-$arch.deb"

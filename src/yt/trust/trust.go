@@ -35,7 +35,8 @@ type rejection struct {
 	hash          string
 	at            time.Time
 	unknown       bool   // signed only by untrusted keys: retried after a rotation
-	unknownSerial uint64 // its serial, when the payload was parsed
+	unknownSerial uint64 // its serial, when the header named this network and a newer serial
+	pushed        bool   // seen only over the push protocol so far
 }
 
 // ErrNotNewer rejects a manifest whose serial is not above the accepted one.
@@ -206,9 +207,9 @@ func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
 func (s *Store) Accept(raw []byte, from string) error { return s.accept(raw, from, false) }
 
 // AcceptPushed verifies and stores raw received over the push protocol
-// (section 6.7). The sender is not a member, so the signature is checked
-// before the payload is parsed, a rejection never records a missed rotation,
-// and an envelope that is merely not newer stays out of the rejected cache.
+// (section 6.7). The sender is not a member, so a rejection never records a
+// missed rotation, and an envelope that is merely not newer stays out of the
+// rejected cache.
 func (s *Store) AcceptPushed(raw []byte) error { return s.accept(raw, "", true) }
 
 func (s *Store) accept(raw []byte, from string, pushed bool) error {
@@ -219,7 +220,7 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 	hash := Hash(raw)
 	for i, r := range s.rejected {
 		if r.hash == hash {
-			if r.unknown && r.unknownSerial == 0 && from != "" {
+			if r.pushed && r.unknown && from != "" {
 				// Only pushed so far: a member's relay may record a missed rotation.
 				s.rejected = slices.Delete(s.rejected, i, i+1)
 				break
@@ -230,18 +231,23 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 			return errors.New("previously rejected envelope")
 		}
 	}
+	// Signatures first, for pushes and relays alike: an envelope no trusted
+	// root signed costs one signature check and is never validated; for a
+	// missed rotation only its id and serial are read.
 	var m *manifest.Manifest
-	var err error
-	if pushed {
-		var e *manifest.Envelope
-		if e, err = manifest.ParseEnvelope(raw); err == nil {
-			_, err = e.Signers(manifest.ManifestContext, s.state.RootKeys)
-		}
-	}
-	if err == nil {
-		m, _, err = manifest.Decode(raw)
-	}
 	var unknown uint64
+	e, err := manifest.ParseEnvelope(raw)
+	if err == nil {
+		_, err = e.Signers(manifest.ManifestContext, s.state.RootKeys)
+	}
+	switch {
+	case errors.Is(err, manifest.ErrUnknownSigner):
+		if h, herr := e.Header(); !pushed && herr == nil && h.ID == s.state.ID && h.Serial > s.serial() {
+			unknown = h.Serial
+		}
+	case err == nil:
+		m, _, err = e.Manifest()
+	}
 	if err == nil {
 		switch {
 		case m.Network.ID != s.state.ID:
@@ -251,18 +257,13 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 				return ErrNotNewer
 			}
 			err = ErrNotNewer
-		default:
-			_, _, err = manifest.Verify(raw, s.state.RootKeys)
-			if errors.Is(err, manifest.ErrUnknownSigner) {
-				unknown = m.Network.Serial
-			}
 		}
 	}
 	if err != nil {
 		if len(s.rejected) == 64 {
 			s.rejected = s.rejected[1:]
 		}
-		s.rejected = append(s.rejected, rejection{hash, now, errors.Is(err, manifest.ErrUnknownSigner), unknown})
+		s.rejected = append(s.rejected, rejection{hash, now, errors.Is(err, manifest.ErrUnknownSigner), unknown, pushed})
 		if unknown > 0 {
 			s.record(raw, unknown, from, now)
 		}

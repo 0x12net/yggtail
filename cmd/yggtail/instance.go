@@ -60,7 +60,7 @@ func (c cli) join(o options) error {
 	}
 	var pass []byte
 	if o.passFile != "" {
-		pass, err = passphraseFile(o.passFile)
+		pass, err = c.passphraseFile(o.passFile)
 	} else {
 		pass, err = c.prompt("Invite passphrase: ")
 	}

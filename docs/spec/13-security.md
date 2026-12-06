@@ -29,4 +29,4 @@
 27. A `tls` observed address is used only when two observers with different IPs report it (section 6.5).
 28. After every ACL change, flows the new policy denies are revoked, and a new TCP connection without SYN is never accepted on tun or sent towards it.
 29. Names under `base_domain` and reverse lookups inside `fd<id>::/32` are always answered locally and never forwarded upstream.
-30. The admin API is reachable only by root and the `yggtail` group: `/run/yggtail` `0750`, socket `0660` (`0600` without the group), no TCP listener.
+30. The admin API is reachable only by root and the `yggtail` group: `/run/yggtail` `0750`, socket `0660` (`0600` without the group), no TCP listener. Through it the group can read the node's state, add and forget bootstrap hints under the instance policy (`connect`, invariant 18) and hand over manifests that a trusted root signed; it cannot change membership, the ACL, keys or dials otherwise (the upstream `addPeer` and `removePeer` are not offered, section 15 item 109).

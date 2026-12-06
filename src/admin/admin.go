@@ -26,8 +26,7 @@ type AdminSocket struct {
 	handlers map[string]handler
 	done     chan struct{}
 	config   struct {
-		listenaddr   ListenAddress
-		validatePeer func(string) error // yggtail: enforce instance transport policy for addPeer.
+		listenaddr ListenAddress
 	}
 }
 
@@ -144,11 +143,13 @@ func New(c *core.Core, log core.Logger, opts ...SetupOption) (*AdminSocket, erro
 
 // NewOnListener serves a caller-owned local endpoint. All handlers are installed
 // before clients can dispatch a request.
-// yggtail: use a permission-checked Unix socket and validate outgoing hints.
-func NewOnListener(c *core.Core, log core.Logger, listener net.Listener, validatePeer func(string) error, register func(*AdminSocket) error) (*AdminSocket, error) {
+// yggtail: use a permission-checked Unix socket; dials are added only through
+// the instance's own handlers, so addPeer and removePeer are not offered.
+func NewOnListener(c *core.Core, log core.Logger, listener net.Listener, register func(*AdminSocket) error) (*AdminSocket, error) {
 	a := &AdminSocket{core: c, log: log, listener: listener, handlers: make(map[string]handler)}
-	a.config.validatePeer = validatePeer
 	a.SetupAdminHandlers()
+	delete(a.handlers, "addpeer")    // yggtail: see above.
+	delete(a.handlers, "removepeer") // yggtail: see above.
 	if err := register(a); err != nil {
 		return nil, err
 	}

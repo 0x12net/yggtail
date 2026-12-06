@@ -68,9 +68,10 @@ Complete list. All changes are marked `// yggtail:`, each has a unit test.
        Note over D,L: KeyFilter on the proven key, then the inbound limit per key
    ```
 
-11. **Admin socket** (`src/admin/admin.go`, `src/admin/addpeer.go`).
-   - `NewOnListener(core, log, listener, validatePeer, register)` serves a caller-owned listener (the permission-checked unix socket of the admin API (package node)) and registers all handlers before the first request is accepted.
-   - `validatePeer` is applied to the URI of the upstream `addPeer` handler, so it obeys the same scheme and host rules as `connect` (package node). The `interface` argument is not checked yet (stage 6 finding I4); from stage 7 (task 7.2) a non-empty `interface` is rejected.
+11. **Admin socket** (`src/admin/admin.go`).
+   - `NewOnListener(core, log, listener, register)` serves a caller-owned listener (the permission-checked unix socket of the admin API (package node)) and registers all handlers before the first request is accepted.
+   - It does not offer the upstream `addPeer` and `removePeer` handlers (audit finding I4, section 15 item 109): the instance adds and forgets dials only through `connect` under its own policy. `New` (upstream daemon) keeps both.
 12. **Manifest push protocol on link listeners** (option `ManifestPush`; `src/core/yggtail_push.go` with call sites in `link.go`, `link_tls.go`, `link_quic.go`, `tls.go`, `options.go`, `core.go`; stage 6, task 6.20).
    - The `tls` and `quic` listeners also offer the ALPN protocol `yggtail-manifest-v1`. A connection that negotiates it never enters the link handshake or ironwood; it is handed to `Core.SetManifestPushHandler(func(c net.Conn, remote net.Addr))` (for QUIC, the first bidirectional stream). Without a handler, such connections are closed; without the option, upstream behavior is unchanged.
    - `Core.PushManifest(ctx, u *url.URL, key ed25519.PublicKey, envelope []byte) (byte, error)` dials the URI with this ALPN (through the shared QUIC transport for `quic`), checks the server certificate key and performs the exchange of section 6.7.
+13. **Debug protocol closed** (`src/core/proto.go`; audit finding I5). With a `KeyFilter` (every yggtail instance) `handleProto` drops `typeProtoDebug` packets: a node neither answers `getSelf`, `getPeers` and `getTree` requests nor accepts answers, so a member cannot read the links of other nodes that are not tree edges or their routing entries. The spanning tree itself stays known to every member (section 15 item 110). The admin handlers `debug_remote*` stay registered and time out. Without the option, upstream behavior is unchanged.
