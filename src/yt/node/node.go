@@ -25,6 +25,7 @@ import (
 	upstream "github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/beacon"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
@@ -199,7 +200,6 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		}
 	}()
 	n.sendRecordMessage = n.core.SendExt
-	n.core.SetManifestPushHandler(n.receivePush)
 	n.rwc = ipv6rwc.NewReadWriteCloser(n.core)
 	traffic := &linkmgr.Traffic{}
 	n.rwc.SetKeyResolver(func(a address.Address) (ed25519.PublicKey, bool) {
@@ -240,12 +240,6 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			return fmt.Errorf("listen %s: %w", raw, err)
 		}
 	}
-	if n.view.Load().active {
-		if err := n.startTun(); err != nil {
-			return err
-		}
-	}
-
 	natCtx, cancelNAT := context.WithCancel(ctx)
 	n.initNAT(natCtx)
 	defer func() {
@@ -260,7 +254,9 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			}
 		}
 	}()
-	n.syncServices(m)
+	if err := n.syncServices(m); err != nil {
+		return err
+	}
 	idle, _ := time.ParseDuration(cfg.Links.DirectIdleTimeout)
 	n.manager = linkmgr.New(n.core, n.self, cfg.Links.Persistent, idle, n.cache.Dial)
 	n.manager.UseTraffic(traffic)
@@ -279,6 +275,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			return err
 		}
 	}
+	n.core.SetManifestPushHandler(n.receivePush)
 	n.core.SetExtHandler(n.receive)
 	go func() {
 		p := make([]byte, 65535)
@@ -287,9 +284,11 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			if err != nil {
 				return
 			}
-			if f := n.device.Load(); f != nil {
-				_, _ = f.Write(p[:count])
-			}
+			n.packets.forward(func() {
+				if f := n.device.Load(); f != nil {
+					_, _ = f.Write(p[:count])
+				}
+			})
 		}
 	}()
 	adm, err := n.startAdmin()
@@ -298,6 +297,22 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	}
 	defer func() { _ = adm.Stop() }()
 
+	var firewallChanges chan struct{}
+	var firewallTick <-chan time.Time
+	if n.firewall != nil {
+		firewallChanges = make(chan struct{}, 1)
+		firewallChanges <- struct{}{}
+		watchCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			acl.WatchTables(watchCtx, id, firewallChanges, func(err error) { logger.Warnln("Firewall monitor:", err) })
+		}()
+		defer func() { cancel(); <-done }()
+		poll := time.NewTicker(5 * time.Second)
+		defer poll.Stop()
+		firewallTick = poll.C
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -306,6 +321,10 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			return nil
 		case err := <-n.fatal:
 			return err
+		case <-firewallChanges:
+			n.checkFirewall()
+		case <-firewallTick:
+			n.checkFirewall()
 		case k := <-n.manager.PunchRequests():
 			n.mu.Lock()
 			n.requestPunch(k)
@@ -486,7 +505,9 @@ func (n *runtimeNode) tick(now time.Time) {
 	})
 	if (n.aclError != "" || n.dnsError != "") && !now.Before(n.retry) {
 		_, m, _ := n.store.Snapshot()
-		n.syncServices(m)
+		if err := n.syncServices(m); err != nil {
+			n.fail(err)
+		}
 	}
 	n.refreshRecords(now)
 	n.retryRequests(now)
@@ -495,5 +516,13 @@ func (n *runtimeNode) tick(now time.Time) {
 			n.log.Errorln("Saving peer cache:", err)
 		}
 		n.nextSave = now.Add(30 * time.Second)
+	}
+}
+
+// fail hands a terminal runtime failure to Run without blocking a handler.
+func (n *runtimeNode) fail(err error) {
+	select {
+	case n.fatal <- err:
+	default:
 	}
 }

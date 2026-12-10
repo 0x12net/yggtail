@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/Arceliar/phony"
 	"github.com/quic-go/quic-go"
@@ -27,6 +26,7 @@ type linkQUIC struct {
 type linkQUICStream struct {
 	*quic.Conn
 	*quic.Stream
+	release    func() // yggtail: transfer the pending slot to the link handler.
 	linkID     string
 	socketAddr string // Bound UDP socket, including wildcard binds.
 }
@@ -135,8 +135,8 @@ func (l *linkQUIC) listen(ctx context.Context, url *url.URL, _ string) (net.List
 	var ql *quic.Listener
 	var cleanup func()
 	var err error
-	if l.core.sharedQUIC {
-		ql, cleanup, err = l.sharedListener(url.Host)
+	if l.core.sharedQUIC || l.core.authHandshake { // yggtail: reserve before QUIC TLS.
+		ql, cleanup, err = l.transportListener(url.Host)
 	} else {
 		ql, err = quic.ListenAddr(url.Host, l.tlsconfig, l.quicconfig)
 	}
@@ -157,29 +157,10 @@ func (l *linkQUIC) listen(ctx context.Context, url *url.URL, _ string) (net.List
 			if err != nil {
 				return
 			}
-			go l.waitForStream(ctx, qc, ql.Addr(), ch)
+			l.acceptInboundQUIC(ctx, qc, ql.Addr(), ch) // yggtail: limit pending QUIC work.
 		}
 	}()
 	return lql, nil
-}
-
-func (l *linkQUIC) waitForStream(ctx context.Context, qc *quic.Conn, local net.Addr, ch chan *linkQUICStream) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	qs, err := qc.AcceptStream(ctx)
-	if err != nil {
-		_ = qc.CloseWithError(1, fmt.Sprintf("stream error: %s", err))
-		return
-	}
-	stream := newLinkQUICStream(qc, qs, local)
-	if l.core.divertManifestPush(stream) { // yggtail: a manifest push never becomes a link.
-		return
-	}
-	select {
-	case ch <- stream:
-	case <-ctx.Done():
-		_ = qc.CloseWithError(1, "stream not created")
-	}
 }
 
 // QUICTransports returns a snapshot of the active shared transports.
@@ -191,7 +172,7 @@ func (c *Core) QUICTransports() []*quic.Transport {
 	return slices.Clone(l.transports)
 }
 
-func (l *linkQUIC) sharedListener(host string) (*quic.Listener, func(), error) {
+func (l *linkQUIC) transportListener(host string) (*quic.Listener, func(), error) {
 	addr, err := net.ResolveUDPAddr("udp", host)
 	if err != nil {
 		return nil, nil, err
@@ -207,15 +188,20 @@ func (l *linkQUIC) sharedListener(host string) (*quic.Listener, func(), error) {
 		return nil, nil, err
 	}
 	t := &quic.Transport{Conn: conn}
+	if l.core.authHandshake { // yggtail: cap QUIC handshakes.
+		t.ConnContext = l.admitQUIC
+	}
 	ql, err := t.Listen(l.tlsconfig, l.quicconfig)
 	if err != nil {
 		_ = t.Close()
 		_ = conn.Close()
 		return nil, nil, err
 	}
-	l.transportsMu.Lock()
-	l.transports = append(l.transports, t)
-	l.transportsMu.Unlock()
+	if l.core.sharedQUIC {
+		l.transportsMu.Lock()
+		l.transports = append(l.transports, t)
+		l.transportsMu.Unlock()
+	}
 	cleanup := func() {
 		l.transportsMu.Lock()
 		l.transports = slices.DeleteFunc(l.transports, func(other *quic.Transport) bool { return other == t })

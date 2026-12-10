@@ -51,15 +51,22 @@ func TestStartupWithoutNft(t *testing.T) {
 type fakeFirewall struct {
 	scripts     []string
 	nft, revoke bool
+	all         bool
 }
 
 func (f *fakeFirewall) install(fw *acl.Firewall) {
 	fw.Exec = func(input string, args ...string) (string, error) {
-		if f.nft && strings.Contains(input, "comment \"acl[") {
+		if f.all || f.nft && strings.Contains(input, "comment \"acl[") {
 			return "", errors.New("nft: broken")
 		}
+		name := "yggtail_" + fw.ID
+		table := `{"table":{"family":"inet","name":"` + name + `","handle":2}}`
+		rule := `{"rule":{"family":"inet","table":"` + name + `","chain":"in_ygg","handle":9,"expr":[{"drop":null}]}}`
+		if input == "" {
+			return `{"nftables":[` + table + `,` + rule + `]}`, nil
+		}
 		f.scripts = append(f.scripts, input)
-		return "", nil
+		return `{"nftables":[{"add":` + table + `},{"add":` + rule + `}]}`, nil
 	}
 	fw.Revoke = func(netlink.CustomConntrackFilter) error {
 		if f.revoke {
@@ -88,14 +95,14 @@ func TestFirewallUsesCreatedTun(t *testing.T) {
 		t.Fatalf("startup table: %v", err)
 	}
 	// The kernel created another interface than the configured one.
-	if err := n.tunCreated("mesh1"); err != nil {
+	if err := n.tunCreated("mesh1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := fake.last(); !strings.Contains(s, `iifname "mesh1"`) || strings.Contains(s, "mesh0") || n.tunName() != "mesh1" {
 		t.Fatalf("firewall not rebuilt for the created interface:\n%s", s)
 	}
 	count := len(fake.scripts)
-	if err := n.tunCreated("mesh1"); err != nil || len(fake.scripts) != count {
+	if err := n.tunCreated("mesh1", nil); err != nil || len(fake.scripts) != count {
 		t.Fatalf("unchanged name reapplied: %v", err)
 	}
 }
@@ -113,27 +120,74 @@ func TestACLFailureDenyAll(t *testing.T) {
 	broken := *m
 	broken.ACL = nil // fails to compile
 	for _, tc := range []struct {
-		name        string
-		m           *manifest.Manifest
-		nft, revoke bool
-	}{{"compile", &broken, false, false}, {"nft", m, true, false}, {"conntrack", m, false, true}} {
+		name             string
+		m                *manifest.Manifest
+		nft, revoke, all bool
+	}{{"compile", &broken, false, false, false}, {"nft", m, true, false, false}, {"conntrack", m, false, true, false}, {"all nft writes", m, false, false, true}} {
 		fake := &fakeFirewall{}
 		fake.install(n.firewall)
-		n.syncServices(m)
+		device, err := os.CreateTemp(t.TempDir(), "tun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.device.Store(device)
+		if err := n.syncServices(m); err != nil {
+			t.Fatal(err)
+		}
 		if n.aclError != "" || !strings.Contains(fake.last(), `comment "acl[0]"`) {
 			t.Fatalf("%s: manifest ACL not applied: %s", tc.name, n.aclError)
 		}
-		fake.nft, fake.revoke = tc.nft, tc.revoke
+		fake.nft, fake.revoke, fake.all = tc.nft, tc.revoke, tc.all
 		before := time.Now()
-		n.syncServices(tc.m)
-		if fake.last() != denyAll || n.firewallStatus() != "error" || n.retry.Before(before.Add(59*time.Second)) {
+		if err := n.syncServices(tc.m); err != nil {
+			t.Fatal(err)
+		}
+		if n.device.Load() != nil || !n.packets.blocked {
+			t.Fatalf("%s: data path still open after ACL failure", tc.name)
+		}
+		if !tc.all && fake.last() != denyAll || n.firewallStatus() != "error" || n.retry.Before(before.Add(59*time.Second)) {
 			t.Fatalf("%s: status %s, retry %v, last script:\n%s", tc.name, n.firewallStatus(), n.retry, fake.last())
 		}
 		// The retry after recovery restores the manifest ACL and clears the error.
-		fake.nft, fake.revoke = false, false
-		n.syncServices(m)
+		fake.nft, fake.revoke, fake.all = false, false, false
+		device, err = os.CreateTemp(t.TempDir(), "recovered-tun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.device.Store(device)
+		if err := n.syncServices(m); err != nil {
+			t.Fatal(err)
+		}
+		n.stopTun()
 		if n.firewallStatus() != "nftables" || !strings.Contains(fake.last(), `comment "acl[0]"`) {
 			t.Fatalf("%s: not recovered: %s", tc.name, n.aclError)
 		}
+	}
+}
+
+func TestPacketGateDrainsBeforePolicyChange(t *testing.T) {
+	var g packetGate
+	entered, release, paused := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go g.forward(func() { close(entered); <-release })
+	<-entered
+	attempt := make(chan struct{})
+	go func() { close(attempt); g.setBlocked(true); close(paused) }()
+	<-attempt
+	select {
+	case <-paused:
+		t.Fatal("policy changed with an old writer in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	<-paused
+	called := false
+	g.forward(func() { called = true })
+	if called {
+		t.Fatal("packet forwarded while policy blocked")
+	}
+	g.setBlocked(false)
+	g.forward(func() { called = true })
+	if !called {
+		t.Fatal("packet forwarding did not resume")
 	}
 }

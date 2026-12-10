@@ -16,6 +16,20 @@ Format:
 
 ---
 
+## D-04 [ ] cmd/yggtail: some valid network IDs are read as numbers in HJSON
+- found: 2026-12-09, task 14.2 | repro: `net init --id 31e450` followed by
+  `net add-node --name n1 --generate-key` in the same admin directory
+- expected / actual: the six-digit hexadecimal ID stays a string / the
+  manifest loader rejects the numeric field. Random IDs can hit this in
+  `TestInitCreatesAdminFile`.
+
+## D-03 [ ] linkmgr test: push completion races a direct manager step
+- found: 2026-12-09, task 14.1 | repro: intermittent under
+  `go test -race ./src/yt/linkmgr -run TestPushOnlyWithoutLinks`
+- expected / actual: the test serializes manager steps with push completion /
+  the race detector observed a map read in the test's direct call to
+  `Manager.step` concurrent with `pushFirst` completion.
+
 ## D-02 [x] cmd/yggtail: text output prints `<nil>` and empty fields
 - found: 2026-12-06, owner's review of `status`, `peers`, `nodes` | repro:
   `yggtail nodes` on a manifest with a node without `domains`

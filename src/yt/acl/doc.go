@@ -45,13 +45,16 @@
 // # Fail closed
 //
 // [Firewall.Apply] with a nil policy installs the deny-all table: the same
-// chains without sets and accept lines. The node installs it before tun comes
+// chains with unconditional drops in both directions, including established flows. The node installs it before tun comes
 // up, on `pending`, and whenever compiling or applying the manifest ACL
-// fails, so a failure never leaves a previous, possibly wider table in place
+// fails. The node closes tun before attempting the fallback
 // (section 13). The script starts with `add table` and `delete table` and is
 // fed to `nft -f -` as one transaction, so the replacement is atomic and no
 // packet sees a half-built table. The caller runs [Firewall.Remove] only
-// after tun is down.
+// after tun is down. Apply verifies the rules, sets, hooks and handles against the
+// transaction acknowledgment and saves a digest
+// of the stateless kernel listing. The node verifies it on table events and
+// by polling, then closes tun and reinstalls the policy on a discrepancy.
 //
 // # Revoking open connections
 //

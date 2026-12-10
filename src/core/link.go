@@ -44,6 +44,8 @@ type links struct {
 	// _links can only be modified safely from within the links actor
 	_links     map[linkInfo]*link
 	_listeners map[*Listener]context.CancelFunc
+
+	pending chan struct{} // yggtail: shared pre-authentication budget.
 }
 
 type linkProtocol interface {
@@ -92,6 +94,7 @@ func (l *Listener) Addr() net.Addr {
 
 func (l *links) init(c *Core) error {
 	l.core = c
+	l.pending = make(chan struct{}, maxPendingInbound) // yggtail: shared across listeners.
 	l.tcp = l.newLinkTCP()
 	l.tls = l.newLinkTLS(l.tcp)
 	l.unix = l.newLinkUNIX()
@@ -445,6 +448,8 @@ func (l *links) remove(u *url.URL, sintf string, _ linkType) error {
 }
 
 func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) {
+	uri := *u // yggtail: the caller may reuse its URL after binding.
+	u = &uri
 	var protocol linkProtocol
 	switch strings.ToLower(u.Scheme) {
 	case "tcp":
@@ -482,6 +487,7 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 		ctxcancel()
 		return nil, err
 	}
+	listener = l.recoverListener(ctx, listener, *u, protocol) // yggtail: recover failed encrypted listeners.
 	addr := listener.Addr()
 	cancel := func() {
 		ctxcancel()
@@ -511,8 +517,16 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 			if err != nil {
 				return
 			}
+			release, admitted := l.inboundSlot(conn) // yggtail: reserve before starting the worker.
+			if !admitted {
+				_ = conn.Close()
+				continue
+			}
 			go func(conn net.Conn) {
 				defer conn.Close()
+				if release != nil {
+					defer release()
+				}
 				if l.core.divertManifestPush(conn) { // yggtail: a manifest push never becomes a link.
 					return
 				}
@@ -544,7 +558,7 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 
 				// Give the connection to the handler. The handler will block
 				// for the lifetime of the connection.
-				switch err := l.handler(linkTypeIncoming, options, lc, nil, local); {
+				switch err := l.handler(linkTypeIncoming, options, lc, release, local); {
 				case err == nil:
 				case errors.Is(err, io.EOF):
 				case errors.Is(err, net.ErrClosed):

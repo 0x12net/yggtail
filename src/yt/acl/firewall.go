@@ -2,12 +2,15 @@ package acl
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/vishvananda/netlink"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"golang.org/x/sys/unix"
+	"io"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -16,6 +19,7 @@ import (
 )
 
 type Firewall struct {
+	digest              [sha256.Size]byte
 	ID, Interface, Self string
 	DNSPort             uint16
 	// Test hooks: Exec runs nft and Revoke deletes matching conntrack entries.
@@ -35,7 +39,25 @@ func nft(input string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "nft", args...)
-	cmd.Stdin = strings.NewReader(input)
+	if input != "" {
+		// nft 1.0.x probes JSON input before reading native syntax. Its
+		// second read needs a seekable stdin when JSON echo is enabled.
+		file, err := os.CreateTemp("", "yggtail-nft-*")
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		if err := os.Remove(file.Name()); err != nil {
+			return "", err
+		}
+		if _, err := file.WriteString(input); err != nil {
+			return "", err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		cmd.Stdin = file
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("nft %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -80,14 +102,22 @@ func (f Firewall) Script(p *Policy) (string, error) {
 	// address is reachable only through tun, so the ACL cannot be bypassed from
 	// the LAN or another instance. The subnet may live on the LAN side.
 	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), f.Interface)
-	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; oifname %q %s; }\n", f.Interface, f.Interface, badTCP)
+	egress := badTCP
+	if p == nil {
+		egress = "drop"
+	}
+	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; oifname %q %s; }\n", f.Interface, f.Interface, egress)
 	// A reply sent by the server after deletion must not create a reverse flow.
-	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; oifname %q %s; }\n", f.Interface, badTCP)
+	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; oifname %q %s; }\n", f.Interface, egress)
 	for _, c := range []struct {
 		name string
 		dst  netip.Prefix
 	}{{"in_ygg", self.addr}, {"fwd_ygg", self.subnet}} {
 		fmt.Fprintf(&b, " chain %s {\n", c.name)
+		if p == nil {
+			b.WriteString("  drop\n }\n")
+			continue
+		}
 		if c.dst == self.addr && f.DNSPort != 0 {
 			fmt.Fprintf(&b, "  ip6 daddr %s meta l4proto { tcp, udp } th dport %d drop\n", self.addr.Addr(), f.DNSPort)
 		}
@@ -153,14 +183,23 @@ func (r revoke) MatchConntrackFlow(flow *netlink.ConntrackFlow) bool {
 	}
 	return r.policy.decide(src, dst, proto, t.DstPort) < 0
 }
-func (f Firewall) Apply(p *Policy) error {
+func (f *Firewall) Apply(p *Policy) error {
 	script, err := f.Script(p)
 	if err != nil {
 		return err
 	}
-	if _, err = f.nft(script, "-f", "-"); err != nil {
+	echo, err := f.nft(script, "-s", "-a", "-n", "-j", "-e", "-f", "-")
+	if err != nil {
 		return err
 	}
+	dump, err := f.dump()
+	if err != nil {
+		return err
+	}
+	if err := verifyInstall("yggtail_"+f.ID, echo, dump); err != nil {
+		return err
+	}
+	f.digest = sha256.Sum256([]byte(dump))
 	self, _ := derive(f.ID, f.Self)
 	mesh, _ := manifest.NetworkPrefix(f.ID)
 	filter := revoke{mesh, self, p, f.DNSPort}

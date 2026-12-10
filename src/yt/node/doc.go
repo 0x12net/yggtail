@@ -30,8 +30,8 @@
 // relies on pinned bootstrap keys against eclipse.
 //
 // Active links only with member keys other than its own, at most
-// maxInboundPerKey inbound links per key. Becoming active brings tun up and
-// applies the manifest ACL and DNS. Becoming pending (the node was removed)
+// maxInboundPerKey inbound links per key. Becoming active applies the manifest ACL, brings tun up and starts DNS.
+// A policy error closes tun until installation and revocation succeed. Becoming pending (the node was removed)
 // detaches DNS, brings tun down, falls back to the deny-all table and closes
 // all links; the node then reconnects to members to learn of a later re-add.
 //
@@ -51,8 +51,7 @@
 // change host state are refused before anything is touched: the network
 // prefix routed on another interface, an invalid config. The deny-all table is
 // installed before core and tun and a failure is fatal (section 13, item 6).
-// Then come core with its filters, the listeners, tun when active, NAT, the
-// ACL and DNS, linkmgr, beacons, the ext handler and last the admin API, so
+// Then come core with its filters, the listeners, NAT, the ACL, tun when active and DNS, linkmgr, beacons, the ext handler and last the admin API, so
 // the socket appears only when the node can answer.
 //
 // Shutdown runs the deferred steps in reverse: admin API, linkmgr, NAT

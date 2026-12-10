@@ -110,9 +110,8 @@ for n in "${nodes[@]}"; do
     mkdir -p "$work/$n/bin"
     cat > "$work/$n/bin/nft" <<EOF
 #!/usr/bin/env bash
-input=\$(cat)
-if [[ -e "$work/$n/nft-broken" && \$input == *'comment "acl['* ]]; then echo "nft: simulated failure" >&2; exit 1; fi
-printf '%s\n' "\$input" | exec "$nft" "\$@"
+if [[ -e "$work/$n/nft-broken" && \${!#} == - ]] && grep -q 'comment "acl\[' /proc/self/fd/0; then echo "nft: simulated failure" >&2; exit 1; fi
+exec "$nft" "\$@"
 EOF
     chmod +x "$work/$n/bin/nft"
     hints=()
@@ -229,6 +228,7 @@ serial=$(admin verify --json | jq -er .serial)
 cp "$work/admin/network.signed" "$work/a2/update.signed"
 ctl a2 net publish --local "$work/a2/update.signed"
 acl_state error 30 "$serial"
+if ip -n "$prefix-a2" link show dev yggtail-a1b2c3 >/dev/null 2>&1; then echo "TUN still up after ACL failure" >&2; exit 1; fi
 ctl a2 acl show > "$work/a2-denyall.nft"
 if grep -q 'comment "acl\[' "$work/a2-denyall.nft"; then echo "manifest ACL kept after a failed apply" >&2; exit 1; fi
 grep -q 'iifname "yggtail-a1b2c3" jump in_ygg' "$work/a2-denyall.nft"
@@ -242,6 +242,20 @@ for attempt in {1..5}; do
     sleep .2
 done
 if connect a1; then echo "disallowed TCP connection succeeded after recovery" >&2; exit 1; fi
+
+# Replace the table in a single transaction so a name-only check would miss it.
+ip netns exec "$prefix-a2" nft -f - <<'EOF'
+delete table inet yggtail_a1b2c3
+add table inet yggtail_a1b2c3
+EOF
+end=$((SECONDS+15))
+until ctl a2 acl show >"$work/a2-restored.nft" && grep -q 'comment "acl\[' "$work/a2-restored.nft"; do
+    ((SECONDS<end)) || { echo "instance table was not repaired" >&2; exit 1; }; sleep .2
+done
+acl_state nftables 5 "$serial"
+ctl a2 status --json | jq -e '.acl_last_drift | fromdateiso8601' >/dev/null
+connect pub1
+if connect a1; then echo "disallowed TCP connection succeeded after table replacement" >&2; exit 1; fi
 
 # Reclaim: something (a DHCP client) rewrites the file; within the 30 s check
 # the node saves the new content as the original and takes the file back.

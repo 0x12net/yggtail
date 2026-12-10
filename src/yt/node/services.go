@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
@@ -12,10 +13,33 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
+// packetGate drains writes admitted under the old policy before switching it.
+// Never hold the gate while waiting for a packet from TUN or the overlay.
+type packetGate struct {
+	mu      sync.RWMutex
+	blocked bool
+}
+
+func (g *packetGate) setBlocked(blocked bool) {
+	g.mu.Lock()
+	g.blocked = blocked
+	g.mu.Unlock()
+}
+
+func (g *packetGate) forward(write func()) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.blocked {
+		write()
+	}
+}
+
 type services struct {
+	packets            packetGate
 	firewall           *acl.Firewall
 	resolver           *dns.Server
 	aclError, dnsError string
+	lastACLDrift       string
 	tun                string
 	retry              time.Time
 }
@@ -32,13 +56,13 @@ func (n *runtimeNode) tunName() string {
 }
 
 // Filter the interface the kernel created, which may differ from the requested name.
-func (n *runtimeNode) tunCreated(name string) error {
+func (n *runtimeNode) tunCreated(name string, policy *acl.Policy) error {
 	n.tun = name
 	if n.firewall == nil || n.firewall.Interface == name {
 		return nil
 	}
 	n.firewall.Interface = name
-	return n.firewall.Apply(nil)
+	return n.firewall.Apply(policy)
 }
 func (n *runtimeNode) prepareFirewall() error {
 	if n.cfg.Firewall == "none" {
@@ -62,10 +86,11 @@ func (n *runtimeNode) prepareFirewall() error {
 	}
 	return nil
 }
-func (n *runtimeNode) syncServices(m *manifest.Manifest) {
+func (n *runtimeNode) syncServices(m *manifest.Manifest) error {
+	active := n.view.Load().active
+	var p *acl.Policy
 	if n.firewall != nil {
-		active := n.view.Load().active
-		var p *acl.Policy
+		n.packets.setBlocked(true)
 		var err error
 		if active {
 			p, err = acl.Compile(m)
@@ -75,6 +100,8 @@ func (n *runtimeNode) syncServices(m *manifest.Manifest) {
 		}
 		// Never keep the previous, possibly wider table: close the node until a retry succeeds.
 		if err != nil && active {
+			n.stopTun()
+			n.stopDNS()
 			if denyErr := n.firewall.Apply(nil); denyErr != nil {
 				err = fmt.Errorf("%w; deny-all: %v", err, denyErr)
 			}
@@ -87,10 +114,18 @@ func (n *runtimeNode) syncServices(m *manifest.Manifest) {
 		n.aclError = ""
 		if err != nil {
 			n.aclError = err.Error()
+			n.retry = time.Now().Add(time.Minute)
+			return nil
 		}
 	}
+	if active && n.device.Load() == nil {
+		if err := n.startTun(p); err != nil {
+			return err
+		}
+	}
+	n.packets.setBlocked(false)
 	n.dnsError = ""
-	if n.view.Load().active && n.cfg.DNS.Enabled {
+	if active && n.cfg.DNS.Enabled {
 		var err error
 		if n.resolver != nil {
 			err = n.resolver.Update(m)
@@ -104,6 +139,28 @@ func (n *runtimeNode) syncServices(m *manifest.Manifest) {
 		}
 	}
 	n.retry = time.Now().Add(time.Minute)
+	return nil
+}
+
+// checkFirewall runs on a table event and on the fallback poll.
+func (n *runtimeNode) checkFirewall() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.aclError != "" { // already closed; the service retry owns recovery
+		return
+	}
+	if err := n.firewall.Verify(); err != nil {
+		n.packets.setBlocked(true)
+		n.stopTun()
+		n.stopDNS()
+		n.aclError = err.Error()
+		n.lastACLDrift = time.Now().UTC().Format(time.RFC3339)
+		n.log.Errorln("Verifying instance firewall:", err)
+		_, m, _ := n.store.Snapshot()
+		if err := n.syncServices(m); err != nil {
+			n.fail(err)
+		}
+	}
 }
 func (n *runtimeNode) stopDNS() {
 	if n.resolver != nil {

@@ -162,21 +162,19 @@ func (n *runtimeNode) apply(store func() error) error {
 			return err
 		}
 	}
+	if n.firewall != nil {
+		n.packets.setBlocked(true)
+	}
 	n.setView(m, envelope)
 	v := n.view.Load()
 	if old.active && !v.active {
 		n.stopDNS()
 		n.stopTun()
-	} else if !old.active && v.active {
-		if err := n.startTun(); err != nil {
-			select {
-			case n.fatal <- err:
-			default:
-			}
-			return err
-		}
 	}
-	n.syncServices(m)
+	if err := n.syncServices(m); err != nil {
+		n.fail(err)
+		return err
+	}
 	n.refreshRecords(time.Now())
 	n.updateManager()
 	for _, p := range n.core.GetPeers() {

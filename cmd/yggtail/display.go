@@ -112,7 +112,7 @@ var views = map[string]view{
 		{name: "state"}, {name: "name"}, {name: "address"}, {name: "subnet"}, {name: "fp"},
 		{name: "id"}, {name: "serial"}, {name: "links_count"}, {name: "nat"},
 		{name: "endpoints", list: true, sub: shape{{name: "uri"}, {name: "source"}, {name: "scope"}}},
-		{name: "acl"}, {name: "acl_error"},
+		{name: "acl"}, {name: "acl_error"}, {name: "acl_last_drift"},
 		{name: "dns", sub: shape{{name: "state"}, {name: "error"}, {name: "system"}, {name: "listen"},
 			{name: "upstreams", list: true}, {name: "registered"}, {name: "resolv_conf"}, {name: "warnings", list: true}}},
 		{name: "root_fps", list: true},

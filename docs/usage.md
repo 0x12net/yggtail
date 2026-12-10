@@ -547,6 +547,8 @@ Entries may not lie under `base_domain`, `ip6.arpa` or `in-addr.arpa`, and two n
 
 Rules only allow; their order does not matter; the receiving node enforces them with nftables.
 
+The daemon watches its instance table and checks it every 5 seconds as a fallback. If a firewall reload removes or changes the table, filtering can be absent until detection. The node closes TUN and restores the rules from its current manifest. Status keeps the last detection time in `acl_last_drift` until daemon restart. Configure host firewall reloads to preserve the `inet yggtail_<id>` table to keep filtering continuous.
+
 ```
 selector = "*" | name | "tag:" tag | "subnet:*" | "subnet:" name | "subnet:tag:" tag
 port     = "*" | "icmp" | "tcp/*" | "udp/*" | "tcp/N" | "udp/N" | "tcp/N-M" | "udp/N-M"
@@ -602,6 +604,8 @@ Check a decision before publishing: `yggtail acl check laptop nas tcp/445`.
 | `firewall` | `"nftables"` | `"none"` disables filtering: every member reaches every port |
 | `admin` | `""` = `unix:///run/yggtail/<id>.sock` | admin socket |
 | `log_level` | `"info"` | `error`, `warn`, `info`, `debug` |
+
+TLS and QUIC share 32 slots for pending incoming handshakes and manifest pushes. If an active listener fails, the daemon logs the error and retries on the original address and port.
 
 Examples:
 
@@ -878,7 +882,7 @@ The address, name and access rules stay the same.
 | --- | --- |
 | `status` stays `pending` | The node's key is not in the manifest it has. Check `nodes` at the admin and publish. If the node has no links, check the bootstrap hints (`connect`) and the reachability of the bootstrap node. |
 | `status` reports a missed root rotation | The node skipped the transition manifest. Run `trust reset --manifest network.signed` with the node stopped. |
-| `acl: error` | `nft` failed. The node keeps a deny-all table and retries every minute; see the log. |
+| `acl: error` | Policy installation or conntrack revocation failed. The node closes TUN, stops its resolver and attempts to install the deny-all table. It retries every minute and brings TUN back after a successful apply. |
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
 | `run` exits: prefix conflict | Another interface already routes `fd<id>::/32`. |
 | `run` exits: port in use | Another network on this machine uses the same default port. Set `listen`. |
