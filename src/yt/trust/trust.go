@@ -18,10 +18,13 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 )
 
+// Version identifies persisted trust for ML-DSA-65 root and node IDs.
+const Version = 3
+
 type State struct {
-	V        int      `json:"v"`
-	ID       string   `json:"id"`
-	RootKeys []string `json:"root_keys"`
+	V        int           `json:"v"`
+	ID       string        `json:"id"`
+	RootKeys []keys.RootID `json:"root_keys"`
 }
 
 // Missed is the last newer manifest that a member relayed and no trusted root signed.
@@ -32,11 +35,13 @@ type Missed struct {
 	Time      time.Time `json:"time"`
 }
 type rejection struct {
-	hash          string
-	at            time.Time
-	unknown       bool   // signed only by untrusted keys: retried after a rotation
-	unknownSerial uint64 // its serial, when the header named this network and a newer serial
-	pushed        bool   // seen only over the push protocol so far
+	hash           string
+	at             time.Time
+	unknown        bool   // signed only by untrusted keys: retried after a rotation
+	unknownSerial  uint64 // its serial, when the header named this network and a newer serial
+	pushed         bool   // seen only over the push protocol so far
+	signersChecked bool   // unknown signatures checked once, only for a member relay
+	signerFPs      []string
 }
 
 // ErrNotNewer rejects a manifest whose serial is not above the accepted one.
@@ -59,7 +64,7 @@ func AtomicWrite(path string, data []byte, mode fs.FileMode) error {
 	return statefile.Write(path, data, mode)
 }
 
-func Initialize(dir, id string, roots []string) error {
+func Initialize(dir, id string, roots []keys.RootID) error {
 	if !manifest.ValidID(id) {
 		return errors.New("invalid network id")
 	}
@@ -69,7 +74,7 @@ func Initialize(dir, id string, roots []string) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(State{V: 1, ID: id, RootKeys: roots})
+	data, err := json.Marshal(State{V: Version, ID: id, RootKeys: roots})
 	if err != nil {
 		return err
 	}
@@ -103,7 +108,7 @@ func Open(dir string) (*Store, error) {
 	if err = json.Unmarshal(b, &s.state); err != nil {
 		return nil, err
 	}
-	if s.state.V != 1 || !manifest.ValidID(s.state.ID) {
+	if s.state.V != Version || !manifest.ValidID(s.state.ID) {
 		return nil, errors.New("invalid trust state")
 	}
 	if err := manifest.ValidateRoots(s.state.RootKeys); err != nil {
@@ -156,7 +161,9 @@ func (s *Store) Rejected(hash string) bool {
 	s.prune(s.now())
 	for _, r := range s.rejected {
 		if r.hash == hash {
-			return true
+			// Seen only over the push protocol: a member's relay is still
+			// wanted, it may record a missed rotation (see accept).
+			return !r.pushed || !r.unknown
 		}
 	}
 	return false
@@ -176,7 +183,7 @@ func (s *Store) Missed() *Missed {
 
 // record notes a newer envelope signed only by unknown keys. Only a member of
 // the current manifest can raise it, so a stranger cannot prompt a trust reset.
-func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
+func (s *Store) record(raw []byte, rejected *rejection, from string, now time.Time) {
 	if s.current == nil {
 		return
 	}
@@ -184,22 +191,34 @@ func (s *Store) record(raw []byte, serial uint64, from string, now time.Time) {
 	if i < 0 {
 		return
 	}
-	env, err := manifest.ParseEnvelope(raw)
-	if err != nil {
-		return
-	}
-	var listed []string
-	for _, sig := range env.Sigs {
-		listed = append(listed, sig.Key)
-	}
-	signers, _ := env.Signers(manifest.ManifestContext, listed)
-	fps := []string{}
-	for _, k := range signers {
-		if pub, err := keys.ParsePublic(k); err == nil {
-			fps = append(fps, keys.Fingerprint(pub))
+	// Ordinary trust verification skips untrusted signers. A current
+	// member's relay is the only reason to inspect their signatures, once
+	// per rejected envelope, for the diagnostic missed-rotation record.
+	if !rejected.signersChecked {
+		rejected.signersChecked = true
+		env, err := manifest.ParseManifestEnvelope(raw)
+		if err != nil {
+			return
+		}
+		var listed []keys.RootID
+		for _, sig := range env.Sigs {
+			if id, err := keys.ParseRootID(sig.Key); err == nil {
+				listed = append(listed, id)
+			}
+		}
+		signers, err := env.RootSigners(listed)
+		if err != nil {
+			return
+		}
+		for _, id := range signers {
+			rejected.signerFPs = append(rejected.signerFPs, keys.RootFingerprint(id))
 		}
 	}
-	s.missed = &Missed{Serial: serial, SignerFPs: fps, From: s.current.Nodes[i].Name, Time: now}
+	if len(rejected.signerFPs) == 0 {
+		return
+	}
+	s.missed = &Missed{Serial: rejected.unknownSerial, SignerFPs: slices.Clone(rejected.signerFPs),
+		From: s.current.Nodes[i].Name, Time: now}
 }
 
 // Accept verifies and stores raw. from is the hex key of the member that
@@ -218,7 +237,8 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 	now := s.now()
 	s.prune(now)
 	hash := Hash(raw)
-	for i, r := range s.rejected {
+	for i := range s.rejected {
+		r := &s.rejected[i]
 		if r.hash == hash {
 			if r.pushed && r.unknown && from != "" {
 				// Only pushed so far: a member's relay may record a missed rotation.
@@ -226,19 +246,19 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 				break
 			}
 			if r.unknownSerial > 0 {
-				s.record(raw, r.unknownSerial, from, now)
+				s.record(raw, r, from, now)
 			}
 			return errors.New("previously rejected envelope")
 		}
 	}
-	// Signatures first, for pushes and relays alike: an envelope no trusted
-	// root signed costs one signature check and is never validated; for a
-	// missed rotation only its id and serial are read.
+	// Signatures first, for pushes and relays alike. Skip untrusted root
+	// IDs during acceptance. An unknown signer can trigger the diagnostic
+	// member-only missed-rotation check, never full payload validation.
 	var m *manifest.Manifest
 	var unknown uint64
-	e, err := manifest.ParseEnvelope(raw)
+	e, err := manifest.ParseManifestEnvelope(raw)
 	if err == nil {
-		_, err = e.Signers(manifest.ManifestContext, s.state.RootKeys)
+		_, err = e.RootSigners(s.state.RootKeys)
 	}
 	switch {
 	case errors.Is(err, manifest.ErrUnknownSigner):
@@ -263,9 +283,10 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 		if len(s.rejected) == 64 {
 			s.rejected = s.rejected[1:]
 		}
-		s.rejected = append(s.rejected, rejection{hash, now, errors.Is(err, manifest.ErrUnknownSigner), unknown, pushed})
+		s.rejected = append(s.rejected, rejection{hash: hash, at: now,
+			unknown: errors.Is(err, manifest.ErrUnknownSigner), unknownSerial: unknown, pushed: pushed})
 		if unknown > 0 {
-			s.record(raw, unknown, from, now)
+			s.record(raw, &s.rejected[len(s.rejected)-1], from, now)
 		}
 		return err
 	}
@@ -273,7 +294,7 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 }
 
 func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
-	next := State{V: 1, ID: s.state.ID, RootKeys: m.RootKeys}
+	next := State{V: Version, ID: s.state.ID, RootKeys: m.RootKeys}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err

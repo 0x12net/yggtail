@@ -4,7 +4,7 @@
 // # State on disk
 //
 // Two files live in the state directory: trust.json ([State]: network id and
-// the root keys trusted now) and manifest.signed (the accepted envelope as
+// the ML-DSA-65 root IDs trusted now) and manifest.signed (the accepted envelope as
 // received), formats in section 5.5. trust.json is never created from network input: [Initialize]
 // writes it once, from an invite at join or from trust reset, and publishes it
 // with link(2) so two concurrent initializers cannot overwrite each other.
@@ -18,9 +18,10 @@
 // trusted set entirely, so a rotation is two manifests: one signed by the old
 // key that lists old and new, then one signed by the new key alone. The admin
 // procedure is in docs/usage.md. Signatures are checked before the payload is
-// parsed: an envelope no trusted root signed costs one signature check and is
-// never validated; to record a missed rotation only its network id and serial
-// are read (manifest.Envelope.Header).
+// parsed. Unknown root IDs are skipped; an envelope without a valid trusted
+// signature is never validated. For a member's missed-rotation diagnostic
+// only its network ID and serial are read and the reported untrusted signer
+// fingerprints are verified once per rejected envelope.
 //
 // [Store.AcceptPushed] applies the same rules to an envelope from the push
 // protocol (section 6.7). Its sender is not a member, so its rejection never

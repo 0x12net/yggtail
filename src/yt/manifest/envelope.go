@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,16 +11,19 @@ import (
 
 	"github.com/hjson/hjson-go/v4"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 )
 
-const ManifestContext = "yggtail-manifest-v1"
-const MaxEnvelope = 60 * 1024
+const ManifestContext = "yggtail-manifest-v2"
+const EnvelopeVersion = 2
+const MaxEnvelope = wirelimits.MaxManifestEnvelope
 
 var ErrUnknownSigner = errors.New("manifest has no valid signature from a trusted root")
 var ErrBadSignature = errors.New("invalid signature")
 
 type Signature struct {
 	Key string `json:"key"`
+	Pub []byte `json:"pub,omitempty"`
 	Sig []byte `json:"sig"`
 }
 type Envelope struct {
@@ -30,28 +32,7 @@ type Envelope struct {
 	Sigs    []Signature `json:"sigs"`
 }
 
-func message(context string, payload []byte) []byte {
-	b := make([]byte, 0, len(context)+1+len(payload))
-	b = append(b, context...)
-	b = append(b, 0)
-	return append(b, payload...)
-}
-func SignEnvelope(context string, payload []byte, privateKeys ...ed25519.PrivateKey) ([]byte, error) {
-	if len(privateKeys) < 1 || len(privateKeys) > 8 {
-		return nil, errors.New("expected 1 to 8 signing keys")
-	}
-	e := Envelope{V: 1, Payload: payload}
-	msg := message(context, payload)
-	for _, k := range privateKeys {
-		if len(k) != ed25519.PrivateKeySize {
-			return nil, errors.New("invalid signing key")
-		}
-		e.Sigs = append(e.Sigs, Signature{Key: keys.PublicHex(k), Sig: ed25519.Sign(k, msg)})
-	}
-	return json.Marshal(e)
-}
-
-func Sign(m *Manifest, privateKeys ...ed25519.PrivateKey) ([]byte, error) {
+func Sign(m *Manifest, privateKeys ...*keys.MLDSA65Identity) ([]byte, error) {
 	if _, err := m.Validate(); err != nil {
 		return nil, err
 	}
@@ -62,53 +43,108 @@ func Sign(m *Manifest, privateKeys ...ed25519.PrivateKey) ([]byte, error) {
 	if len(b) > MaxPayload {
 		return nil, errors.New("manifest payload exceeds 40 KiB")
 	}
-	return SignEnvelope(ManifestContext, b, privateKeys...)
+	return SignRootEnvelope(b, privateKeys...)
 }
+
+// SignRootEnvelope signs the original payload with ML-DSA-65 and embeds
+// the public keys used to derive the signer IDs.
+func SignRootEnvelope(payload []byte, privateKeys ...*keys.MLDSA65Identity) ([]byte, error) {
+	return SignEnvelope(ManifestContext, payload, privateKeys...)
+}
+
+// SignEnvelope embeds ML-DSA-65 public keys and context-bound signatures.
+func SignEnvelope(context string, payload []byte, privateKeys ...*keys.MLDSA65Identity) ([]byte, error) {
+	if len(payload) > MaxPayload {
+		return nil, errors.New("manifest payload exceeds 40 KiB")
+	}
+	if len(privateKeys) < 1 || len(privateKeys) > wirelimits.MaxSignatures {
+		return nil, errors.New("expected 1 to 8 signing keys")
+	}
+	e := Envelope{V: EnvelopeVersion, Payload: payload}
+	for _, key := range privateKeys {
+		sig, err := key.SignContext(context, payload)
+		if err != nil {
+			return nil, err
+		}
+		e.Sigs = append(e.Sigs, Signature{Key: key.IDHex(), Pub: key.PublicBytes(), Sig: sig})
+	}
+	return json.Marshal(e)
+}
+
 func ParseEnvelope(raw []byte) (*Envelope, error) {
 	if len(raw) > MaxEnvelope {
-		return nil, errors.New("envelope exceeds 60 KiB")
+		return nil, fmt.Errorf("envelope exceeds %d bytes", MaxEnvelope)
 	}
 	var e Envelope
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return nil, err
 	}
-	if e.V != 1 || e.Payload == nil || len(e.Sigs) < 1 || len(e.Sigs) > 8 {
+	if e.V != EnvelopeVersion || e.Payload == nil || len(e.Sigs) < 1 || len(e.Sigs) > wirelimits.MaxSignatures {
 		return nil, errors.New("invalid envelope version, payload, or signature count")
+	}
+	if len(e.Payload) > MaxPayload {
+		return nil, errors.New("manifest payload exceeds 40 KiB")
 	}
 	return &e, nil
 }
 
-// Signers verifies the original payload bytes and returns the trusted keys that signed it.
-func (e *Envelope) Signers(context string, roots []string) ([]string, error) {
-	trusted := map[string]bool{}
-	for _, s := range roots {
-		trusted[s] = true
+// ParseManifestEnvelope parses the ML-DSA-65 envelope shared by signed records.
+func ParseManifestEnvelope(raw []byte) (*Envelope, error) { return ParseEnvelope(raw) }
+
+// Signers verifies only signatures whose claimed IDs occur in the supplied
+// list. Unknown IDs are classified structurally without signature verification.
+func (e *Envelope) Signers(context string, ids []string) ([]string, error) {
+	if e.V != EnvelopeVersion {
+		return nil, errors.New("unsupported envelope version")
 	}
-	msg := message(context, e.Payload)
+	trusted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		trusted[id] = true
+	}
 	var signers []string
-	known, validUnknown := false, false
-	for _, s := range e.Sigs {
-		pub, err := keys.ParsePublic(s.Key)
+	seen := make(map[string]bool)
+	known, unknown := false, false
+	suite := keys.MLDSA65Suite{}
+	for _, signature := range e.Sigs {
+		id, err := keys.ParseNodeID(signature.Key)
 		if err != nil {
 			continue
 		}
-		known = known || trusted[s.Key]
-		if !ed25519.Verify(pub, msg, s.Sig) {
+		if !trusted[signature.Key] {
+			actual, ok := suite.ID(signature.Pub)
+			unknown = unknown || ok && actual == id && len(signature.Sig) == suite.SignatureSize()
 			continue
 		}
-		if trusted[s.Key] {
-			signers = append(signers, s.Key)
-		} else {
-			validUnknown = true
+		known = true
+		if !seen[signature.Key] && suite.Verify(id, signature.Pub, context, e.Payload, signature.Sig) {
+			signers = append(signers, signature.Key)
+			seen[signature.Key] = true
 		}
 	}
 	if len(signers) > 0 {
 		return signers, nil
 	}
-	if validUnknown && !known {
+	if unknown && !known {
 		return nil, ErrUnknownSigner
 	}
 	return nil, ErrBadSignature
+}
+
+// RootSigners checks the manifest context against the typed trust roots.
+func (e *Envelope) RootSigners(roots []keys.RootID) ([]keys.RootID, error) {
+	ids := make([]string, len(roots))
+	for i, id := range roots {
+		ids[i] = id.String()
+	}
+	signers, err := e.Signers(ManifestContext, ids)
+	if err != nil {
+		return nil, err
+	}
+	verified := make([]keys.RootID, len(signers))
+	for i, id := range signers {
+		verified[i] = keys.RootID(id)
+	}
+	return verified, nil
 }
 
 func parsePayload(data []byte, strict bool) (*Manifest, []string, error) {
@@ -228,6 +264,10 @@ func SourceDocument(source []byte) (*hjson.Node, error) {
 	if err := hjson.UnmarshalWithOptions(source, &doc, opts); err != nil {
 		return nil, err
 	}
+	version := doc.NK("v")
+	if version == nil || version.Value != json.Number(fmt.Sprint(Version)) {
+		return nil, errors.New("unsupported manifest version")
+	}
 	if id := doc.NK("network").NK("id"); id != nil {
 		if number, ok := id.Value.(json.Number); ok && ValidID(number.String()) {
 			id.Value = number.String()
@@ -249,22 +289,21 @@ func ParseSource(source []byte) (*Manifest, []string, error) {
 	return parsePayload(data, true)
 }
 func Decode(raw []byte) (*Manifest, []string, error) {
-	e, err := ParseEnvelope(raw)
+	e, err := ParseManifestEnvelope(raw)
 	if err != nil {
 		return nil, nil, err
 	}
 	return parsePayload(e.Payload, false)
 }
 
-// Verify checks the signatures against roots before the payload is parsed,
-// so an envelope nobody trusted signed costs one signature check, not a
-// full validation.
-func Verify(raw []byte, roots []string) (*Manifest, []string, error) {
-	e, err := ParseEnvelope(raw)
+// Verify checks signatures claiming trusted root IDs before parsing the
+// payload. Untrusted signatures cannot cause full manifest validation.
+func Verify(raw []byte, roots []keys.RootID) (*Manifest, []string, error) {
+	e, err := ParseManifestEnvelope(raw)
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err = e.Signers(ManifestContext, roots); err != nil {
+	if _, err = e.RootSigners(roots); err != nil {
 		return nil, nil, err
 	}
 	return e.Manifest()
@@ -274,7 +313,7 @@ func Verify(raw []byte, roots []string) (*Manifest, []string, error) {
 // administrator (section 15 item 108). Only root_keys is read before the
 // signature check.
 func VerifyLocal(raw []byte) (*Manifest, []string, error) {
-	e, err := ParseEnvelope(raw)
+	e, err := ParseManifestEnvelope(raw)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -282,7 +321,7 @@ func VerifyLocal(raw []byte) (*Manifest, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err = e.Signers(ManifestContext, h.RootKeys); err != nil {
+	if _, err = e.RootSigners(h.RootKeys); err != nil {
 		return nil, nil, err
 	}
 	m, w, err := e.Manifest()
@@ -297,6 +336,9 @@ func VerifyLocal(raw []byte) (*Manifest, []string, error) {
 
 // Manifest parses and validates the payload without checking signatures.
 func (e *Envelope) Manifest() (*Manifest, []string, error) {
+	if e.V != EnvelopeVersion {
+		return nil, nil, errors.New("unsupported manifest envelope version")
+	}
 	return parsePayload(e.Payload, false)
 }
 
@@ -305,7 +347,7 @@ func (e *Envelope) Manifest() (*Manifest, []string, error) {
 type Header struct {
 	ID       string
 	Serial   uint64
-	RootKeys []string
+	RootKeys []keys.RootID
 }
 
 // Header reads the network id, serial and root keys of the payload without
@@ -313,12 +355,19 @@ type Header struct {
 // left empty, since they only label a missed rotation.
 func (e *Envelope) Header() (Header, error) {
 	var h Header
+	if e.V != EnvelopeVersion {
+		return h, errors.New("unsupported manifest envelope version")
+	}
 	if len(e.Payload) > MaxPayload {
 		return h, errors.New("manifest payload exceeds 40 KiB")
 	}
 	var fields, network map[string]json.RawMessage
 	if err := json.Unmarshal(e.Payload, &fields); err != nil {
 		return h, err
+	}
+	var version int
+	if json.Unmarshal(fields["v"], &version) != nil || version != Version {
+		return h, errors.New("unsupported manifest version")
 	}
 	if raw, ok := fields["root_keys"]; ok {
 		if err := json.Unmarshal(raw, &h.RootKeys); err != nil {

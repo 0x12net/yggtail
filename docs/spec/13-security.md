@@ -30,3 +30,11 @@
 28. After every ACL change, flows the new policy denies are revoked, and a new TCP connection without SYN is never accepted on tun or sent towards it.
 29. Names under `base_domain` and reverse lookups inside `fd<id>::/32` are always answered locally and never forwarded upstream.
 30. The admin API is reachable only by root and the `yggtail` group: `/run/yggtail` `0750`, socket `0660` (`0600` without the group), no TCP listener. Through it the group can read the node's state, add and forget bootstrap hints under the instance policy (`connect`, invariant 18) and hand over manifests that a trusted root signed; it cannot change membership, the ACL, keys or dials otherwise (the upstream `addPeer` and `removePeer` are not offered, section 15 item 109).
+
+Overlay TLS and QUIC connections, including manifest push and publish, require TLS 1.3 and X25519MLKEM768 to protect captured link traffic against later decryption.
+
+Hybrid endpoint sessions (section 6.8) check membership before creating per-peer state or scheduling expensive cryptographic work and again before accepting work results or delivering application data. Pending and removal grace authorize only their respective manifest exchanges over authenticated neighboring links. Router announcements remain independent of manifest membership.
+
+For inline-key identities the router bounds signed frames, signing and verification work, and nonmember routing entries per authenticated neighbor. A neighbor may exhaust its own budget; other neighbors retain their allocations. Messages relayed for remote nodes never spend the budget of the relay's own tree messages.
+
+Yggtail fixes the ML-DSA-65 identity suite and hybrid endpoint session protocol at construction. Root and node signature verification binds the SHA-256 ID to the full public key and the message context. Neighbor TLS/QUIC and manifest push require X25519MLKEM768. Endpoint session setup and rekey authenticate both peers and combine fresh X25519 and ML-KEM shared secrets with the transcript. Traffic keys are endpoint-local; a relay never derives them. Sequence allocation, replay windows, hard limits, admission checks and key expiry follow section 6.8.

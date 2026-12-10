@@ -121,3 +121,5 @@ for docs, packaging, CLI text and test fixtures.
 Not a block: on `yggtail`, `git merge upstream/develop` (merge commit), walk
 `docs/spec/11-core-changes.md` as a checklist, `scripts/check.sh --full`. An
 open block then rebases or merges `yggtail` into `block/N` before closing.
+
+For Ironwood, compare the revision in src/ironwood/ORIGIN with the incoming revision, copy the packages and license notices, rewrite internal import paths, and regenerate upstream.sha256 from those pristine production Go files before reapplying fork changes. Review the Ironwood entries in spec 11 and update ORIGIN.

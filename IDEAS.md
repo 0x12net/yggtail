@@ -29,6 +29,26 @@ why, keep the entry so it is not proposed again).
 
 ---
 
+## IDEA-05 [ ] Manifest exchange at the link level (2026-12-10)
+- problem: manifest gossip between two neighbors uses ext messages over
+  ironwood (spec 6.2), and ironwood looks up the path along the spanning tree
+  (`_sendMulticast` in its `network/bloomfilter.go`), not over the direct
+  link. When the neighbors are not adjacent in the tree, a malicious member
+  between them can drop the lookup and hold back the manifest that removes
+  it, by reading the code for up to about 5 min (`routerTimeout`); not
+  reproduced. Ext messages are also lost for about 9 s after a link comes up
+  while ironwood converges (spec 15 item 86).
+- idea: carry `ManifestHave`, `ManifestGet` and `ManifestData` between
+  neighbors in their own message type on the authenticated link, outside
+  routing and sessions. Routing stays unfiltered by membership (block 16
+  design rules). Spec 6.1, 6.2, 11, 13.
+- cost / risk: medium. Possible only with ironwood in the tree (task 16.1);
+  a new wire message and a larger difference from upstream. The rules for
+  `pending`, the 10 s grace, "only on request" and size and rate limits
+  (invariants 1, 5, 12, 13) must hold on the new path. Overlaps with the
+  chunked transfer of task 16.7. Reproduce the delay on the bench first.
+- decision:
+
 ## IDEA-04 [ ] Userspace mode (2026-12-06)
 - problem: a node needs root, `/dev/net/tun` and nftables; it cannot run in
   an unprivileged container or as a plain user. Listed as stage 5 and out of

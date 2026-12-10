@@ -28,7 +28,7 @@ import (
 func nodeKeyPath(dir, name string) string { return filepath.Join(dir, "keys", name+".key") }
 
 // generateNodeKey stores a new node key in keys/<name>.key without replacing
-// an existing file and returns the path and the public key.
+// an existing file and returns the path and node ID.
 func generateNodeKey(dir, name string) (string, string, error) {
 	if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return "", "", fmt.Errorf("invalid node name %q", name)
@@ -36,12 +36,11 @@ func generateNodeKey(dir, name string) (string, string, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "keys"), 0700); err != nil {
 		return "", "", err
 	}
-	priv, err := keys.Generate()
+	priv, err := keys.GenerateMLDSA65()
 	if err != nil {
 		return "", "", err
 	}
-	defer clear(priv)
-	pem, err := keys.Marshal(priv)
+	pem, err := keys.MarshalMLDSA65(priv)
 	if err != nil {
 		return "", "", err
 	}
@@ -50,7 +49,7 @@ func generateNodeKey(dir, name string) (string, string, error) {
 	if err = createFile(path, pem, 0600); err != nil {
 		return "", "", err
 	}
-	return path, keys.PublicHex(priv), nil
+	return path, priv.IDHex(), nil
 }
 
 type adminSettings struct {
@@ -196,9 +195,17 @@ func checkSigned(o options, path string, source bool) (*manifest.Manifest, []byt
 	if err != nil || src == nil {
 		return m, raw, err
 	}
-	var head manifest.Manifest
+	var head struct {
+		V       int `json:"v"`
+		Network struct {
+			ID string `json:"id"`
+		} `json:"network"`
+	}
 	if err = hjson.Unmarshal(src, &head); err != nil {
 		return nil, nil, fmt.Errorf("network.hjson: %w", err)
+	}
+	if head.V != manifest.Version {
+		return nil, nil, negative(errors.New("unsupported network.hjson version"))
 	}
 	if head.Network.ID != m.Network.ID {
 		return nil, nil, negative(fmt.Errorf("%s belongs to network %s, network.hjson to %s", path, m.Network.ID, head.Network.ID))
@@ -238,7 +245,7 @@ func (c cli) netInvite(o options) error {
 	if !ok {
 		return fmt.Errorf("node %q is not in network.signed; add it with yggtail net add-node or run yggtail net sign", name)
 	}
-	i := invite.Invite{V: 1, ID: m.Network.ID, Name: name, RootKeys: m.RootKeys, Manifest: raw}
+	i := invite.Invite{V: invite.Version, ID: m.Network.ID, Name: name, RootKeys: m.RootKeys, Manifest: raw}
 	hints := o.hints
 	if len(hints) == 0 {
 		a, err := readAdmin(o.dir)
@@ -260,9 +267,10 @@ func (c cli) netInvite(o options) error {
 	priv, err := c.loadKey(nodeKeyPath(o.dir, name))
 	switch {
 	case err == nil:
-		same := keys.PublicHex(priv) == pub
-		i.Key = hex.EncodeToString(priv.Seed())
-		clear(priv)
+		same := priv.IDHex() == pub
+		seed := priv.Seed()
+		i.Key = hex.EncodeToString(seed)
+		clear(seed)
 		if !same {
 			return fmt.Errorf("keys/%s.key differs from the key of %s in network.signed", name, name)
 		}

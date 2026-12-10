@@ -2,8 +2,8 @@
 
 ## 5.1. Keys and fingerprints
 
-- **Public key** ed25519 in text formats: 64 lowercase hex characters (as in Yggdrasil).
-- **Private key** on disk: PEM `PRIVATE KEY` (PKCS#8), permissions `0600`. Root keys and node keys are stored in the same format.
+- **Root and node ID** is SHA-256 of the raw 1,952-byte ML-DSA-65 public key, encoded as 64 lowercase hex characters.
+- **Private key** on disk: PEM `PRIVATE KEY` (PKCS#8), permissions `0600`. Both root and node keys are seed-only ML-DSA-65 PKCS#8 keys.
 - **Key fingerprint:**
 
   ```
@@ -12,19 +12,18 @@
   example: k3fq-x2qa-7mde-pp6l-czta
   ```
 
-  The fingerprint is printed in `status`, `keygen`, `join` and `net` commands. Fingerprints are for human verification. Commands that establish trust (`trust reset --root`) accept only full keys; a fingerprint is allowed where it merely selects an already known key (`net root remove`).
+  The fingerprint is printed in `status`, `keygen`, `join` and `net` commands. Fingerprints are for human verification. For both root and node this formula uses the ID directly as the digest. Commands that establish trust (`trust reset --root`) accept only full root IDs; a fingerprint is allowed where it merely selects an already known key (`net root remove`).
 
 ## 5.2. Signed envelope
 
-One format for the manifest and endpoint records:
+Manifest envelope v2:
 
 ```json
-{"v":1,"payload":"<base64 std>","sigs":[{"key":"<hex pub>","sig":"<base64 std>"}]}
+{"v":2,"payload":"<base64 std>","sigs":[{"key":"<root ID hex>","pub":"<base64 std>","sig":"<base64 std>"}]}
 ```
 
-- Signature: `ed25519.Sign(priv, context || 0x00 || payload_bytes)`.
-  - For the manifest, `context = "yggtail-manifest-v1"`.
-  - For an endpoint record, `context = "yggtail-endpoint-v1"`.
+- Each root signature is ML-DSA-65 over the original payload with context `yggtail-manifest-v2`. Validate the 32-byte root ID against SHA-256 of the 1,952-byte public key and verify the 3,309-byte signature. Unknown root IDs are skipped before signature verification during acceptance. The authenticated-member missed-rotation diagnostic may verify a signature against the signer IDs listed in the rejected envelope.
+- Endpoint records use the same ML-DSA-65 envelope v2 with context `yggtail-endpoint-v2` and exactly one node signature.
 - The `payload` bytes are verified as is. JSON canonicalization is not needed and is not done.
 - `sigs`: 1 to 8 signatures. The envelope is valid if at least one signature is made by a trusted key and is correct. Signatures by unknown keys are ignored.
 - Multiple signatures are applied in a single call: `net sign --root-key a.key --root-key b.key`. Adding a signature to an already signed envelope is not needed and not supported.
@@ -35,6 +34,7 @@ One format for the manifest and endpoint records:
 
 ```hjson
 {
+  v: 3
   network: {
     # network id: 6 hex digits (24 bits), random; set in `net init`, never changes
     id: "a1b2c3"
@@ -46,7 +46,7 @@ One format for the manifest and endpoint records:
     # set by `net sign`, do not edit by hand
     serial: 1796292000
   }
-  root_keys: ["<hex pub>", "<hex pub>"]
+  root_keys: ["<root ID hex>", "<root ID hex>"]
   nodes: [
     {
       name: "nas"
@@ -78,14 +78,15 @@ The payload is the same document in JSON, as produced by `encoding/json` from a 
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
+| `v` | int | yes | 3 |
 | `network.id` | string | yes | `^[0-9a-f]{6}$` |
 | `network.base_domain` | string | yes | valid DNS name, 1–10 labels, no trailing dot, lowercase |
 | `network.nameservers` | []string | no | 0–4 elements; each is an IP or `IP:port`, or `[IPv6]:port` |
 | `network.serial` | uint64 | yes | > 0 |
-| `root_keys` | []string | yes | 1–8 unique hex keys |
+| `root_keys` | []string | yes | 1–8 unique root IDs |
 | `nodes` | []object | yes | 1–250 elements (`net init` writes an empty list; `net sign` fails until a node is added) |
 | `nodes[].name` | string | yes | `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, unique |
-| `nodes[].key` | string | yes | hex key, unique, does not match any of `root_keys` |
+| `nodes[].key` | string | yes | node ID, unique, does not match any of `root_keys` |
 | `nodes[].tags` | []string | no | 0–32, each matching the same regexp as the name |
 | `nodes[].domains` | []string | no | 0–64, see below |
 | `acl` | []object | yes | 0–250 rules; an empty array is allowed and means "deny-all" (warning at `net sign`) |
@@ -101,7 +102,7 @@ Regular expressions (`re:`) are not supported (stage 6, task 6.13); an entry sta
 All names are converted to lowercase.
 
 Overall limits:
-- Payload is at most 40 KiB; this is checked at `net sign`. After base64 (×4/3) this is ~54 KiB plus up to 8 signatures (~1.3 KiB), so the envelope fits into a single ext message (60 KiB). In practice this is 150–250 nodes depending on the number of domains and ACL rules. Size is what is considered limiting; the limits on element counts are an upper bound.
+- Payload is at most 40 KiB; this is checked at `net sign`. The compact ML-DSA-65 envelope with eight signatures is at most 111,517 bytes including JSON syntax and base64. Gossip splits it into chunks (section 6.2). In practice this is 150–250 nodes depending on the number of domains and ACL rules. Size is what is considered limiting; the limits on element counts are an upper bound.
 - Unknown fields are an error at `net sign` and a warning when received on a node (for compatibility with future versions).
 
 Errors at `net sign`:
@@ -166,13 +167,13 @@ acl: [
 Payload (JSON):
 
 ```json
-{"v":1,"id":"a1b2c3","key":"<hex pub of the node>","seq":1796292000123,"endpoints":["quic://203.0.113.5:23235","tls://203.0.113.5:23235","quic://192.168.1.10:23235"],"nat":"cone","punch":true}
+{"v":2,"id":"a1b2c3","key":"<node ID hex>","seq":1796292000123,"endpoints":["quic://203.0.113.5:23235","tls://203.0.113.5:23235","quic://192.168.1.10:23235"],"nat":"cone","punch":true}
 ```
 
 | Field | Rules |
 | --- | --- |
 | `seq` | uint64; the node sets `max(prev_seq + 1, unix_ms)` and saves `prev_seq` in its state |
-| `endpoints` | 0–16 URIs up to 200 characters long; schemes `quic`, `tls`; host is an IP or DNS name; port is required; no path, query or fragment |
+| `endpoints` | 0–16 URIs up to 270 bytes long; schemes `quic`, `tls`; host is an IP or DNS name; port is required; no path, query or fragment |
 | `nat` | `none` (external address equals local), `cone`, `symmetric` or `unknown` |
 | `punch` | bool; `true` if the node accepts hole punching (`nat.hole_punching = true` in the config and hole punching is not disabled). Missing field = `false` |
 
@@ -180,7 +181,7 @@ Forbidden hosts in `endpoints`:
 - loopback, unspecified, multicast, link-local (`fe80::/10`, `169.254.0.0/16`);
 - the prefixes of the networks of this machine (section 5.8) and `200::/7`.
 
-The envelope is signed with the node key, `context = "yggtail-endpoint-v1"`, exactly one signature. The whole record envelope is at most 6 KiB; larger ones are rejected.
+The envelope is signed with the node key, `context = "yggtail-endpoint-v2"`, exactly one signature. The whole record envelope is at most 13,186 bytes; larger ones are rejected.
 
 A node accepts a record if:
 - the envelope is valid and signed by the key from the `key` field;
@@ -196,7 +197,7 @@ Directory permissions `0700`.
 | File | Format | Contents |
 | --- | --- | --- |
 | `node.key` | PEM | node private key, `0600` |
-| `trust.json` | JSON | `{"v":1,"id":"a1b2c3","root_keys":["<hex>"]}` |
+| `trust.json` | JSON | `{"v":3,"id":"a1b2c3","root_keys":["<hex>"]}` |
 | `manifest.signed` | envelope | last accepted manifest |
 | `peers.cache` | JSON | see below |
 | `seq` | text | last `seq` of its own endpoint record |
@@ -207,7 +208,7 @@ Backup: only `node.key` identifies the node (its address and subnet derive from 
 `peers.cache`:
 
 ```json
-{"v":1,"records":{"<hex key>":<endpoint record envelope>},"dial":{"quic://203.0.113.5:23235":{"last_ok":1796292000,"fails":0}},"bootstrap":["quic://203.0.113.5:23235"]}
+{"v":2,"records":{"<hex key>":<endpoint record envelope>},"dial":{"quic://203.0.113.5:23235":{"last_ok":1796292000,"fails":0}},"bootstrap":["quic://203.0.113.5:23235"]}
 ```
 
 - `bootstrap`: address hints, pinned to a key with `?key=` or not: from the invite, `run --bootstrap`, `connect`. Up to 8 are kept (new ones evict old ones), they survive restarts. Used when the node has no links at all (in `pending` and in `active`, package linkmgr). `yggtail connect --forget <URI>` removes a hint.
@@ -221,21 +222,21 @@ Write rules:
 
 An invite is a file (stage 6, task 6.5; section 15, item 68), always encrypted with a passphrase. `net invite --name` writes it as `<name>.invite` with permissions `0600` (docs/usage.md); `join` reads it from a path or from stdin (`-`). There are no invite strings or URIs.
 
-File (JSON, at most 128 KiB):
+File (JSON, at most 216,723 bytes):
 
 ```json
-{"v":1,"kdf":{"alg":"scrypt","log2n":16,"r":8,"p":1},"salt":"<base64 std, 16 bytes>","nonce":"<base64 std, 24 bytes>","ct":"<base64 std>"}
+{"v":3,"kdf":{"alg":"scrypt","log2n":16,"r":8,"p":1},"salt":"<base64 std, 16 bytes>","nonce":"<base64 std, 24 bytes>","ct":"<base64 std>"}
 ```
 
 - key: `scrypt(passphrase, salt, N=2^log2n, r, p, len=32)`; generated with `log2n = 16, r = 8, p = 1`; the decoder accepts `log2n` 15–18, `r` 8, `p` 1 and `alg` only `scrypt`;
 - cipher: XChaCha20-Poly1305;
-- AD: `yggtail-invite-v1` followed by the bytes `log2n`, `r`, `p`;
+- AD: `yggtail-invite-v3` followed by the bytes `log2n`, `r`, `p`;
 - the passphrase is at least 8 characters (checked when generating; section 15, item 67).
 
 Plaintext (JSON):
 
 ```json
-{"v":1,"id":"a1b2c3","name":"laptop","root_keys":["<hex>"],"bootstrap":["quic://203.0.113.5:23235?key=<hex>","tls://vpn.example.com:443"],"manifest":"<base64 std of the manifest envelope>","key":"<hex of the 32-byte ed25519 seed>"}
+{"v":3,"id":"a1b2c3","name":"laptop","root_keys":["<hex>"],"bootstrap":["quic://203.0.113.5:23235?key=<hex>","tls://vpn.example.com:443"],"manifest":"<base64 std of the manifest envelope>","key":"<hex of the 32-byte ML-DSA-65 seed>"}
 ```
 
 | Field | Rules |
@@ -244,7 +245,7 @@ Plaintext (JSON):
 | `name` | the node this invite is for; must be in `manifest.nodes` |
 | `root_keys` | 1–8 keys; the manifest must be signed by one of them |
 | `bootstrap` | 0–8 URIs with schemes `quic`, `tls`; they may carry `?key=<hex>` (no other query parameters), which is dialed with key pinning (package linkmgr) |
-| `manifest` | the signed manifest envelope (section 5.2), at most 60 KiB; `manifest.network.id == id` |
+| `manifest` | the signed manifest envelope (section 5.2), at most 111,517 bytes; `manifest.network.id == id` |
 | `key` | optional: the node's private key seed. Present when the admin holds it (`keys/<name>.key` from `net add-node --generate-key`); absent for a node added with `--key HEX`, which supplies its key with `join --key` |
 
 The manifest makes the joining node `active` at once and limits its links to member keys from the first start; a newer manifest reaches it by gossip. The whole plaintext, including the member list, is protected by the passphrase.
@@ -270,7 +271,7 @@ through the manifest; the hash bits give uniqueness, not security.
 ```
 
 - **Network id:** 24 random bits (`net init`), 6 lowercase hex characters.
-- **Hash bits:** `h = BLAKE2b-256("yggtail-addr-v1" || public key)`; the node
+- **Hash bits:** `h = BLAKE2b-256("yggtail-addr-v1" || node ID)`; the node
   address takes the first 92 bits of `h` after the type nibble, the subnet
   the first 28. Example (network `a1b2c3`): address
   `fda1:b2c3:0f3e:91c4:7a2d:5b18:c6e0:4d97`, subnet `fda1:b2c3:1f3e:91c4::/64`.

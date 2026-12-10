@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"sync/atomic"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
+
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -59,8 +61,8 @@ func NetworkPrefix(id [3]byte) [4]byte {
 	return [4]byte{0xfd, id[0], id[1], id[2]}
 }
 
-func keyHash(publicKey ed25519.PublicKey) [32]byte {
-	return blake2b.Sum256(append([]byte(addrContext), publicKey...))
+func keyHash(id types.NodeID) [32]byte {
+	return blake2b.Sum256(append([]byte(addrContext), id[:]...))
 }
 
 // NodeAddr derives the scheme v2 node address: fd, the network id, type 0 and 92 hash bits.
@@ -68,7 +70,13 @@ func NodeAddr(id [3]byte, publicKey ed25519.PublicKey) *Address {
 	if len(publicKey) != ed25519.PublicKeySize {
 		return nil
 	}
-	h := keyHash(publicKey)
+	return NodeAddrForID(id, types.NodeID(publicKey))
+}
+
+// NodeAddrForID derives the scheme v2 address from the full routing ID.
+// yggtail: ML-DSA public keys are hashed to IDs before this address hash.
+func NodeAddrForID(id [3]byte, nodeID types.NodeID) *Address {
+	h := keyHash(nodeID)
 	var a Address
 	p := NetworkPrefix(id)
 	copy(a[:], p[:])
@@ -81,10 +89,15 @@ func NodeAddr(id [3]byte, publicKey ed25519.PublicKey) *Address {
 
 // NodeSubnet derives the scheme v2 node /64: fd, the network id, type 1 and 28 hash bits.
 func NodeSubnet(id [3]byte, publicKey ed25519.PublicKey) *Subnet {
-	a := NodeAddr(id, publicKey)
-	if a == nil {
+	if len(publicKey) != ed25519.PublicKeySize {
 		return nil
 	}
+	return NodeSubnetForID(id, types.NodeID(publicKey))
+}
+
+// NodeSubnetForID derives the scheme v2 subnet from the full routing ID.
+func NodeSubnetForID(id [3]byte, nodeID types.NodeID) *Subnet {
+	a := NodeAddrForID(id, nodeID)
 	var s Subnet
 	copy(s[:], a[:])
 	s[4] |= 0x10

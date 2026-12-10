@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"testing"
 
 	"golang.org/x/crypto/blake2b"
@@ -176,4 +177,26 @@ func TestNetworkScheme(t *testing.T) {
 		}
 	}()
 	SetNetwork(id)
+}
+
+// yggtail: the ID is the digest from the NIST ML-DSA-65 key-generation
+// vector (ACVP tcId 26). The address hash consumes that 32-byte digest.
+func TestMLDSAIDAddressVector(t *testing.T) {
+	raw, err := hex.DecodeString("2e1ce7bf4fa9e8fe95222ee73e72656b3fda0c15b5f0fc0f5906f4a20254c9e7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := types.NodeID(raw)
+	netID := [3]byte{0xa1, 0xb2, 0xc3}
+	a := NodeAddrForID(netID, id)
+	s := NodeSubnetForID(netID, id)
+	if got := hex.EncodeToString(a[:]); got != "fda1b2c304b426a125e6d7218534cd2e" {
+		t.Fatalf("address %s", got)
+	}
+	if got := hex.EncodeToString(s[:]); got != "fda1b2c314b426a1" {
+		t.Fatalf("subnet %s", got)
+	}
+	if *NodeAddr(netID, ed25519.PublicKey(raw)) != *a || *NodeSubnet(netID, ed25519.PublicKey(raw)) != *s {
+		t.Fatal("compatibility wrappers differ from typed ID derivation")
+	}
 }

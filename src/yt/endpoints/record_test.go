@@ -52,7 +52,7 @@ func TestForeignULAIsNotOverlay(t *testing.T) {
 }
 func TestSignedRecord(t *testing.T) {
 	dir := t.TempDir()
-	priv, err := keys.Generate()
+	priv, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestSignedRecord(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(valid.Endpoints, []string{"quic://192.168.0.2:10"}) {
 		t.Fatal(valid, err)
 	}
-	wrong, _ := keys.Generate()
+	wrong, _ := keys.GenerateMLDSA65()
 	raw, _ = manifest.SignEnvelope(Context, b, wrong)
 	if _, err = Verify(raw, "a1b2c3", isMember); err == nil {
 		t.Fatal("forged signature accepted")
@@ -89,5 +89,65 @@ func TestSignedRecord(t *testing.T) {
 	raw, _ = manifest.SignEnvelope(manifest.ManifestContext, b, priv)
 	if _, err = Verify(raw, "a1b2c3", isMember); err == nil {
 		t.Fatal("wrong context accepted")
+	}
+}
+
+func TestEndpointRecordSerializedLimit(t *testing.T) {
+	key, err := keys.GenerateMLDSA65()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Record{V: Version, ID: "a1b2c3", Key: key.IDHex(), Seq: ^uint64(0), NAT: "symmetric", Punch: true}
+	// The conservative raw URI bound is 270 ASCII bytes. The shape fixture
+	// reaches the full serialized cap even though real host names are shorter.
+	for range 16 {
+		r.Endpoints = append(r.Endpoints, strings.Repeat("a", 270))
+	}
+	body, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := manifest.SignEnvelope(Context, body, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != MaxRecord || MaxRecord != 13186 {
+		t.Fatalf("record bytes %d, cap %d", len(raw), MaxRecord)
+	}
+	if _, err := Verify(append(raw, ' '), r.ID, func(string) bool { return true }); err == nil {
+		t.Fatal("oversize accepted")
+	}
+
+	// A full list of longest valid DNS endpoints still fits the cap.
+	host := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	for i := range r.Endpoints {
+		r.Endpoints[i] = "quic://" + host + ":65535"
+	}
+	body, err = json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = manifest.SignEnvelope(Context, body, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Verify(raw, r.ID, func(id string) bool { return id == key.IDHex() })
+	if err != nil || len(got.Endpoints) != 16 {
+		t.Fatalf("maximum valid record %d: %v", len(got.Endpoints), err)
+	}
+
+	// An old record payload cannot be interpreted as a digest node ID,
+	// even when signed with the current envelope and signature context.
+	r.V = 1
+	body, err = json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = manifest.SignEnvelope(Context, body, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Verify(raw, r.ID, func(string) bool { return true }); err == nil {
+		t.Fatal("legacy record payload accepted")
 	}
 }

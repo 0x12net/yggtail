@@ -10,12 +10,29 @@ import (
 	"testing"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
 func priv(b byte) ed25519.PrivateKey { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{b}, 32)) }
+func node(b byte) *keys.MLDSA65Identity {
+	seed := bytes.Repeat([]byte{b}, 32)
+	seed[31] ^= 0x80
+	key, err := keys.NewMLDSA65Identity(seed)
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+func root(b byte) *keys.MLDSA65Identity {
+	key, err := keys.NewMLDSA65Identity(bytes.Repeat([]byte{b}, 32))
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
 func sample() *Manifest {
-	return &Manifest{Network: Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1, Nameservers: []string{"1.1.1.1", "[::1]:53"}}, RootKeys: []string{keys.PublicHex(priv(0))}, Nodes: []Node{{Name: "nas", Key: keys.PublicHex(priv(1)), Tags: []string{"storage"}}, {Name: "pc", Key: keys.PublicHex(priv(2))}}, ACL: []Rule{{From: []string{"tag:storage"}, To: []string{"subnet:pc", "subnet:tag:storage", "subnet:*", "*"}, Ports: []string{"tcp/22", "udp/1-65535", "udp/*", "icmp", "*"}}}}
+	return &Manifest{V: Version, Network: Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1, Nameservers: []string{"1.1.1.1", "[::1]:53"}}, RootKeys: []keys.RootID{root(0).RootID()}, Nodes: []Node{{Name: "nas", Key: node(1).IDHex(), Tags: []string{"storage"}}, {Name: "pc", Key: node(2).IDHex()}}, ACL: []Rule{{From: []string{"tag:storage"}, To: []string{"subnet:pc", "subnet:tag:storage", "subnet:*", "*"}, Ports: []string{"tcp/22", "udp/1-65535", "udp/*", "icmp", "*"}}}}
 }
 func TestValidation(t *testing.T) {
 	tests := map[string]func(*Manifest){
@@ -23,11 +40,11 @@ func TestValidation(t *testing.T) {
 		"mesh nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"fda1:b2c3::53"} }, "mesh nameserver with port": func(m *Manifest) { m.Network.Nameservers = []string{"[fda1:b2c3:1abc::1]:5353"} },
 		"too many labels": func(m *Manifest) { m.Network.BaseDomain = strings.Repeat("a.", 10) + "a" }, "empty dns label": func(m *Manifest) { m.Network.BaseDomain = "x..y" }, "trailing dot": func(m *Manifest) { m.Network.BaseDomain = "x." },
 		"bad nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"example.test"} }, "many nameservers": func(m *Manifest) { m.Network.Nameservers = make([]string, 5) },
-		"zero serial": func(m *Manifest) { m.Network.Serial = 0 }, "no roots": func(m *Manifest) { m.RootKeys = nil }, "many roots": func(m *Manifest) { m.RootKeys = make([]string, 9) },
+		"zero serial": func(m *Manifest) { m.Network.Serial = 0 }, "no roots": func(m *Manifest) { m.RootKeys = nil }, "many roots": func(m *Manifest) { m.RootKeys = make([]keys.RootID, 9) },
 		"invalid root": func(m *Manifest) { m.RootKeys[0] = "x" }, "repeated root": func(m *Manifest) { m.RootKeys = append(m.RootKeys, m.RootKeys[0]) },
 		"no nodes": func(m *Manifest) { m.Nodes = nil }, "many nodes": func(m *Manifest) { m.Nodes = make([]Node, 251) }, "bad name": func(m *Manifest) { m.Nodes[0].Name = "foo-" },
 		"repeated name": func(m *Manifest) { m.Nodes[0].Name = m.Nodes[1].Name }, "repeated key": func(m *Manifest) { m.Nodes[0].Key = m.Nodes[1].Key },
-		"root as node": func(m *Manifest) { m.Nodes[0].Key = m.RootKeys[0] }, "bad key": func(m *Manifest) { m.Nodes[0].Key = "?" }, "many tags": func(m *Manifest) { m.Nodes[0].Tags = make([]string, 33) }, "bad tag": func(m *Manifest) { m.Nodes[0].Tags = []string{"bad!"} },
+		"root as node": func(m *Manifest) { m.Nodes[0].Key = m.RootKeys[0].String() }, "bad key": func(m *Manifest) { m.Nodes[0].Key = "?" }, "many tags": func(m *Manifest) { m.Nodes[0].Tags = make([]string, 33) }, "bad tag": func(m *Manifest) { m.Nodes[0].Tags = []string{"bad!"} },
 		"many domains": func(m *Manifest) { m.Nodes[0].Domains = make([]string, 65) }, "bad domain": func(m *Manifest) { m.Nodes[0].Domains = []string{"-name"} },
 		"bad wildcard": func(m *Manifest) { m.Nodes[0].Domains = []string{"*."} }, "regex": func(m *Manifest) { m.Nodes[0].Domains = []string{`re:^(wiki|docs)\.corp\.local$`} },
 		"duplicate exact": func(m *Manifest) { m.Nodes[0].Domains = []string{"x.y"}; m.Nodes[1].Domains = []string{"x.y"} },
@@ -59,14 +76,14 @@ func TestValidation(t *testing.T) {
 }
 func TestSignAndVerify(t *testing.T) {
 	m := sample()
-	data, err := Sign(m, priv(4), priv(0))
+	data, err := Sign(m, root(4), root(0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = VerifyLocal(data); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = Verify(data, []string{keys.PublicHex(priv(3))}); !errors.Is(err, ErrUnknownSigner) {
+	if _, _, err = Verify(data, []keys.RootID{root(3).RootID()}); !errors.Is(err, ErrUnknownSigner) {
 		t.Fatal(err)
 	}
 	e, _ := ParseEnvelope(data)
@@ -88,10 +105,11 @@ func TestSignAndVerify(t *testing.T) {
 		t.Fatal("missing signatures")
 	}
 	e, _ = ParseEnvelope(data)
-	if _, err = e.Signers("yggtail-endpoint-v1", m.RootKeys); err == nil {
+	e.Sigs[1].Sig = root(0).Sign("yggtail-endpoint-v2", e.Payload)
+	if _, err = e.RootSigners(m.RootKeys); err == nil {
 		t.Fatal("accepted wrong context")
 	}
-	m.Nodes = append(m.Nodes, Node{Name: "big", Key: keys.PublicHex(priv(5))}, Node{Name: "huge", Key: keys.PublicHex(priv(6))})
+	m.Nodes = append(m.Nodes, Node{Name: "big", Key: node(5).IDHex()}, Node{Name: "huge", Key: node(6).IDHex()})
 	long := strings.Repeat(strings.Repeat("a", 63)+".", 3)
 	for i := range m.Nodes {
 		m.Nodes[i].Domains = make([]string, 64)
@@ -102,7 +120,7 @@ func TestSignAndVerify(t *testing.T) {
 	if _, err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Sign(m, priv(0)); err == nil {
+	if _, err := Sign(m, root(0)); err == nil {
 		t.Fatal("signed oversized payload")
 	}
 }
@@ -117,7 +135,7 @@ func TestNumericIDOnlyInEditableSource(t *testing.T) {
 	if err != nil || got.Network.ID != "31e450" {
 		t.Fatalf("editable ID: %v, %v", got, err)
 	}
-	signed, err := SignEnvelope(ManifestContext, body, priv(0))
+	signed, err := SignRootEnvelope(body, root(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +159,7 @@ func TestSourceAndUnknownFields(t *testing.T) {
 	if _, _, err := ParseSource(raw); err == nil {
 		t.Fatal("source accepted unknown field")
 	}
-	env, err := SignEnvelope(ManifestContext, raw, priv(0))
+	env, err := SignRootEnvelope(raw, root(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +196,7 @@ func TestNetworkID(t *testing.T) {
 		t.Fatal("default port")
 	}
 	// A key in another network has the same hash bits under another prefix.
-	pub := priv(1).Public().(ed25519.PublicKey)
+	pub := node(1).NodeBytes()
 	a, _ := NodeAddr("a1b2c3", pub)
 	b, _ := NodeAddr("d4e5f6", pub)
 	s, _ := NodeSubnet("a1b2c3", pub)
@@ -191,15 +209,15 @@ func TestAddressCollisions(t *testing.T) {
 	realAddr, realSubnet := nodeAddr, nodeSubnet
 	t.Cleanup(func() { nodeAddr, nodeSubnet = realAddr, realSubnet })
 	// Every key maps to one address: the second node collides.
-	nodeAddr = func(id [3]byte, _ ed25519.PublicKey) *address.Address {
-		return realAddr(id, priv(9).Public().(ed25519.PublicKey))
+	nodeAddr = func(id [3]byte, _ types.NodeID) *address.Address {
+		return realAddr(id, node(9).ID())
 	}
 	if _, err := sample().Validate(); err == nil || !strings.Contains(err.Error(), "same address") {
 		t.Fatal(err)
 	}
 	nodeAddr = realAddr
-	nodeSubnet = func(id [3]byte, _ ed25519.PublicKey) *address.Subnet {
-		return realSubnet(id, priv(9).Public().(ed25519.PublicKey))
+	nodeSubnet = func(id [3]byte, _ types.NodeID) *address.Subnet {
+		return realSubnet(id, node(9).ID())
 	}
 	if _, err := sample().Validate(); err == nil || !strings.Contains(err.Error(), "same subnet") {
 		t.Fatal(err)
@@ -235,19 +253,19 @@ func TestDomains(t *testing.T) {
 
 // Audit finding I1: a payload is validated only after a trusted signature.
 func TestSignatureBeforePayload(t *testing.T) {
-	bad := []byte(`{"network":{"id":"a1b2c3","serial":9},"root_keys":["` + keys.PublicHex(priv(0)) + `"],"nodes":"not a list"}`)
-	raw, err := SignEnvelope(ManifestContext, bad, priv(3))
+	bad := []byte(`{"v":3,"network":{"id":"a1b2c3","serial":9},"root_keys":["` + root(0).RootID().String() + `"],"nodes":"not a list"}`)
+	raw, err := SignRootEnvelope(bad, root(3))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = Verify(raw, []string{keys.PublicHex(priv(0))}); !errors.Is(err, ErrUnknownSigner) {
+	if _, _, err = Verify(raw, []keys.RootID{root(0).RootID()}); !errors.Is(err, ErrUnknownSigner) {
 		t.Fatalf("Verify: %v, want the signature error", err)
 	}
 	// VerifyLocal reads root_keys only; the file's own key list decides.
 	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
 		t.Fatalf("VerifyLocal: %v, want the signature error", err)
 	}
-	good, err := SignEnvelope(ManifestContext, bad, priv(0))
+	good, err := SignRootEnvelope(bad, root(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,14 +287,14 @@ func TestHeaderExactKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := bytes.Replace(b, []byte(`{"network":`), []byte(`{"Root_Keys":["`+keys.PublicHex(priv(3))+`"],"NETWORK":{"id":"ffffff","serial":99},"network":`), 1)
-	raw, err := SignEnvelope(ManifestContext, payload, priv(3))
+	payload := bytes.Replace(b, []byte(`{"network":`), []byte(`{"Root_Keys":["`+root(3).RootID().String()+`"],"NETWORK":{"id":"ffffff","serial":99},"network":`), 1)
+	raw, err := SignRootEnvelope(payload, root(3))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e, _ := ParseEnvelope(raw)
 	h, err := e.Header()
-	if err != nil || h.ID != "a1b2c3" || h.Serial != 1 || len(h.RootKeys) != 1 || h.RootKeys[0] != keys.PublicHex(priv(0)) {
+	if err != nil || h.ID != "a1b2c3" || h.Serial != 1 || len(h.RootKeys) != 1 || h.RootKeys[0] != root(0).RootID() {
 		t.Fatalf("header %+v, %v", h, err)
 	}
 	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
@@ -287,11 +305,27 @@ func TestHeaderExactKeys(t *testing.T) {
 // VerifyLocal needs only root_keys before the signature check: a malformed
 // network object reports the signature error.
 func TestHeaderIgnoresNetwork(t *testing.T) {
-	raw, err := SignEnvelope(ManifestContext, []byte(`{"network":"x","root_keys":["`+keys.PublicHex(priv(0))+`"]}`), priv(3))
+	raw, err := SignRootEnvelope([]byte(`{"v":3,"network":"x","root_keys":["`+root(0).RootID().String()+`"]}`), root(3))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = VerifyLocal(raw); !errors.Is(err, ErrUnknownSigner) {
 		t.Fatalf("VerifyLocal: %v", err)
+	}
+}
+
+func TestMLDSANodeAddressVector(t *testing.T) {
+	key := node(1)
+	const wantID = "bc8a42220900343271a3bdfc0dc39bc0f9a9055fed025fdcb44e4ad4b9a41029"
+	if key.IDHex() != wantID {
+		t.Fatalf("node ID %s", key.IDHex())
+	}
+	addr, ok := NodeAddr("a1b2c3", key.NodeBytes())
+	if !ok || addr.String() != "fda1:b2c3:555:9c70:dd13:76cf:5b18:b82f" {
+		t.Fatalf("address %v", addr)
+	}
+	subnet, ok := NodeSubnet("a1b2c3", key.NodeBytes())
+	if !ok || subnet.String() != "fda1:b2c3:1555:9c70::/64" {
+		t.Fatalf("subnet %v", subnet)
 	}
 }

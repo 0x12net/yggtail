@@ -11,7 +11,7 @@ import (
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv6"
 
-	iwt "github.com/Arceliar/ironwood/types"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
@@ -67,9 +67,10 @@ func (k *keyStore) init(c *core.Core) {
 		err = fmt.Errorf("tun.core.SetOutOfBandHander: %w", err)
 		panic(err)
 	}*/
-	k.core.SetPathNotify(func(key ed25519.PublicKey) {
-		k.update(key)
-	})
+	// yggtail: only upstream reverses addresses through path notifications.
+	if !address.NetworkSet() {
+		k.core.SetPathNotify(func(key ed25519.PublicKey) { k.update(key) })
+	}
 	k.keyToInfo = make(map[keyArray]*keyInfo)
 	k.addrToInfo = make(map[address.Address]*keyInfo)
 	k.addrBuffer = make(map[address.Address]*buffer)
@@ -86,6 +87,11 @@ func (k *keyStore) sendToAddress(addr address.Address, bs []byte) {
 		if key, ok := resolve(addr); ok && len(key) == ed25519.PublicKeySize {
 			_, _ = k.core.WriteTo(bs, iwt.Addr(key))
 		}
+		return
+	}
+	// yggtail: scheme v2 cannot fall back to a partial-key address lookup.
+	if address.NetworkSet() {
+		k.mutex.Unlock()
 		return
 	}
 	if info := k.addrToInfo[addr]; info != nil {
@@ -125,6 +131,10 @@ func (k *keyStore) sendToSubnet(subnet address.Subnet, bs []byte) {
 		}
 		return
 	}
+	if address.NetworkSet() {
+		k.mutex.Unlock()
+		return
+	}
 	if info := k.subnetToInfo[subnet]; info != nil {
 		k.resetTimeout(info)
 		k.mutex.Unlock()
@@ -153,6 +163,15 @@ func (k *keyStore) sendToSubnet(subnet address.Subnet, bs []byte) {
 }
 
 func (k *keyStore) update(key ed25519.PublicKey) *keyInfo {
+	// yggtail: routes in scheme v2 come exclusively from the manifest;
+	// path notifications never populate an alternative address cache.
+	if address.NetworkSet() {
+		var info keyInfo
+		copy(info.key[:], key)
+		info.address = *address.AddrForKey(key)
+		info.subnet = *address.SubnetForKey(key)
+		return &info
+	}
 	k.mutex.Lock()
 	var kArray keyArray
 	copy(kArray[:], key)
@@ -270,7 +289,7 @@ func (k *keyStore) readPC(p []byte) (int, error) {
 		mtu := int(k.mtu)
 		filter := k.sourceFilter // yggtail: enforce membership before sending ICMP or learning routes.
 		k.mutex.Unlock()
-		if filter != nil && !filter(ed25519.PublicKey(from.(iwt.Addr))) {
+		if address.NetworkSet() && filter == nil || filter != nil && !filter(ed25519.PublicKey(from.(iwt.Addr))) {
 			continue
 		}
 		if len(bs) > mtu {

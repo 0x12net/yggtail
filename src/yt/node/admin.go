@@ -182,8 +182,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 		}
 		var fps []string
 		for _, key := range st.RootKeys {
-			k, _ := keys.ParsePublic(key)
-			fps = append(fps, keys.Fingerprint(k))
+			fps = append(fps, keys.RootFingerprint(key))
 		}
 		count := 0
 		for _, p := range n.core.GetPeers() {
@@ -192,7 +191,7 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 		}
 		subnet := n.core.Subnet()
-		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "acl_last_drift": n.lastACLDrift, "dns": n.dnsStatus(), "endpoints": append([]endpoints.Endpoint{}, n.shown...), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.Fingerprint(n.core.PublicKey()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "acl_last_drift": n.lastACLDrift, "dns": n.dnsStatus(), "endpoints": append([]endpoints.Endpoint{}, n.shown...), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.NodeFingerprint(n.core.NodeID()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
 	case "getLinks":
 		return n.links(n.core.GetPeers()), nil
 	case "getNodes":
@@ -204,8 +203,8 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 				online[hex.EncodeToString(p.Key)] = true
 			}
 			for _, node := range m.Nodes {
-				k, _ := keys.ParsePublic(node.Key)
-				list = append(list, map[string]any{"address": net.IP(address.NodeAddr(n.raw, k)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": n.records[node.Key].Seq > 0, "online": online[node.Key]})
+				id, _ := keys.ParseNodeID(node.Key)
+				list = append(list, map[string]any{"address": net.IP(address.NodeAddrForID(n.raw, id)[:]).String(), "key": node.Key, "name": node.Name, "tags": node.Tags, "domains": node.Domains, "has_record": n.records[node.Key].Seq > 0, "online": online[node.Key]})
 			}
 		}
 		return list, nil

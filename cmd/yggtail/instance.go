@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -51,9 +50,9 @@ func (c cli) join(o options) error {
 	var data []byte
 	var err error
 	if o.args[0] == "-" {
-		data, err = io.ReadAll(io.LimitReader(c.stdin, invite.MaxFile+1))
+		data, err = io.ReadAll(io.LimitReader(c.stdin, int64(invite.MaxFile+1)))
 	} else {
-		data, err = readLimited(o.args[0], invite.MaxFile+1)
+		data, err = readLimited(o.args[0], int64(invite.MaxFile+1))
 	}
 	if err != nil {
 		return err
@@ -79,14 +78,20 @@ func (c cli) join(o options) error {
 		}
 		return err
 	}
-	var key ed25519.PrivateKey
+	var key *keys.MLDSA65Identity
 	switch {
 	case i.Key != "" && o.key != "":
 		return usage("--key cannot be combined with an invite containing a key")
 	case i.Key != "":
-		seed, _ := hex.DecodeString(i.Key)
-		key = ed25519.NewKeyFromSeed(seed)
+		seed, err := hex.DecodeString(i.Key)
+		if err != nil {
+			return err
+		}
+		key, err = keys.NewMLDSA65Identity(seed)
 		clear(seed)
+		if err != nil {
+			return err
+		}
 	case o.key == "":
 		return usage("the invite has no node key: supply the node's key with --key")
 	default:
@@ -94,11 +99,13 @@ func (c cli) join(o options) error {
 			return err
 		}
 	}
-	defer clear(key)
 	want, _ := invite.NodeKey(m, i.Name)
-	if pub := keys.PublicHex(key); pub != want {
-		wantKey, _ := keys.ParsePublic(want)
-		return fmt.Errorf("the node key %s does not belong to %s: the manifest expects %s", keys.Fingerprint(key.Public().(ed25519.PublicKey)), i.Name, keys.Fingerprint(wantKey))
+	wantID, err := keys.ParseNodeID(want)
+	if err != nil {
+		return err
+	}
+	if key.ID() != wantID {
+		return fmt.Errorf("the node ID %s does not belong to %s: the manifest expects %s", keys.NodeFingerprint(key.ID()), i.Name, keys.NodeFingerprint(wantID))
 	}
 	if err = os.MkdirAll(c.state, 0700); err != nil {
 		return err
@@ -111,14 +118,14 @@ func (c cli) join(o options) error {
 	if err = trust.Initialize(stage, i.ID, m.RootKeys); err != nil {
 		return err
 	}
-	if err = keys.Save(filepath.Join(stage, "node.key"), key); err != nil {
+	if err = keys.SaveMLDSA65(filepath.Join(stage, "node.key"), key); err != nil {
 		return err
 	}
 	if err = statefile.Write(filepath.Join(stage, "manifest.signed"), i.Manifest, 0600); err != nil {
 		return err
 	}
 	if len(i.Bootstrap) > 0 {
-		cache, err := json.Marshal(map[string]any{"v": 1, "bootstrap": i.Bootstrap, "records": map[string]any{}, "dial": map[string]any{}})
+		cache, err := json.Marshal(map[string]any{"v": node.PeerCacheVersion, "bootstrap": i.Bootstrap, "records": map[string]any{}, "dial": map[string]any{}})
 		if err != nil {
 			return err
 		}
@@ -135,7 +142,7 @@ func (c cli) join(o options) error {
 	if err = syncDir(c.state); err != nil {
 		return err
 	}
-	pub, fp := keys.PublicHex(key), keys.Fingerprint(key.Public().(ed25519.PublicKey))
+	pub, fp := key.IDHex(), keys.NodeFingerprint(key.ID())
 	start := c.startCommands(i.ID)
 	text := "Joined network " + i.ID + " as " + i.Name + ". Start the node with:\n  " + strings.Join(start, "\n  ")
 	return c.print(o, text, map[string]any{"id": i.ID, "name": i.Name, "key": pub, "fp": fp, "start": start})
@@ -190,7 +197,7 @@ func (c cli) startCommands(id string) []string {
 
 func (c cli) reset(o options) error {
 	if (o.file == "") == (len(o.roots) == 0) {
-		return usage("supply --manifest or one or more --root public keys")
+		return usage("supply --manifest or one or more --root IDs")
 	}
 	id, err := c.instance(o)
 	if err != nil {
@@ -205,10 +212,17 @@ func (c cli) reset(o options) error {
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return fmt.Errorf("stop the node before resetting trust: %w", err)
 	}
-	if _, err = os.Stat(filepath.Join(dir, "node.key")); err != nil {
+	if _, err = c.loadKey(filepath.Join(dir, "node.key")); err != nil {
 		return err
 	}
-	roots := o.roots
+	var roots []keys.RootID
+	for _, s := range o.roots {
+		id, err := keys.ParseRootID(s)
+		if err != nil {
+			return err
+		}
+		roots = append(roots, id)
+	}
 	var raw []byte
 	if o.file != "" {
 		var m *manifest.Manifest
@@ -234,7 +248,7 @@ func (c cli) reset(o options) error {
 	if err = syncDir(dir); err != nil {
 		return err
 	}
-	b, err := json.Marshal(trust.State{V: 1, ID: id, RootKeys: roots})
+	b, err := json.Marshal(trust.State{V: trust.Version, ID: id, RootKeys: roots})
 	if err != nil {
 		return err
 	}

@@ -189,7 +189,7 @@ ip netns exec "$prefix-a1" ping -6 -n -i .3 "${addr[b1]}" > "$work/rotation.log"
 ping_pid=$!
 pids+=("$ping_pid")
 oldroot=$(jq -er '.sigs[0].key' "$work/admin/network.signed")
-newroot=$("$bin" keygen --out "$work/admin/new.key" --json | jq -er .key)
+newroot=$("$bin" keygen --root --out "$work/admin/new.key" --json | jq -er .key)
 admin root add "$newroot"
 admin sign
 publish a2

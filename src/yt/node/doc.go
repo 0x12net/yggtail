@@ -8,15 +8,22 @@
 // The node holds one membership view (built from the accepted manifest by
 // setView and swapped atomically) and every filter reads that view without
 // locks: core asks allowKey for each link (KeyFilter, multicast included),
-// allowExt for each ext message (ExtFilter) and peerAllowed for each dial
+// allowSession for hybrid session admission and traffic, allowExt for each ext
+// message (ExtFilter) and peerAllowed for each dial
 // address (PeerFilter); ipv6rwc resolves destination addresses and subnets
-// through the same view and drops sources that are not members. Around core
+// through the same view and drops sources that are not members. Node identities
+// use ML-DSA-65; links require hybrid TLS/QUIC and endpoint sessions use the
+// hybrid protocol in spec 6.8. Routing membership only limits per-neighbor
+// unknown-ID entries and does not gate routing announcements. Around core
 // the node runs the trust store (package trust), manifest gossip and endpoint
 // records (gossip.go, discovery.go), the manifest push server (push.go),
 // NAT traversal (nat.go: UPnP, observed addresses, hole punching), linkmgr,
 // multicast beacons, tun, the firewall (package acl), the resolver (package
 // dns) and the admin API socket. A one-second tick drives gossip refresh,
-// grace expiry, retries and the peer cache.
+// grace expiry, retries and the peer cache. Manifest gossip requests one
+// bounded chunk reassembly per authenticated neighbor; missing chunks are
+// retried within the original deadline and the full envelope hash is checked
+// before passing it to trust.
 //
 // # States
 //

@@ -16,6 +16,11 @@ Format:
 
 ---
 
+## D-05 [x] core test: global DNS resolver override races background dials
+- found: 2026-12-10, task 16.9 | repro: full core race run with TestPeerFilterAfterResolution
+- expected / actual: a test's DNS override affects only its instance / a background dial reads the global function concurrently with the test assignment
+- fix: task 16.9, TestPeerFilterAfterResolution uses a per-instance immutable resolver override.
+
 ## D-04 [x] cmd/yggtail: some valid network IDs are read as numbers in HJSON
 - found: 2026-12-09, task 14.2 | repro: `net init --id 31e450` followed by
   `net add-node --name n1 --generate-key` in the same admin directory
@@ -41,10 +46,9 @@ Format:
   `status` always prints `acl error:` with an empty value
 - fix: task 13.3, TestDisplayNilListsAndEmptyFields
 
-## D-01 [ ] ironwood (upstream): data race in `network.Debug.GetPeers`
+## D-01 [x] ironwood (upstream): data race in `network.Debug.GetPeers`
 - found: 2026-12-04, block 4 (relay failover timing) | repro: race detector
   on the link ownership regression in `src/core` that reads the public peer
   snapshot while a peer updates its timing fields
 - expected / actual: no race / concurrent read of the latency fields
-- fix: not ours; Ironwood is not forked (section 3.2). A local patch was tried
-  (`a15f8ce`) and reverted (`ecee774`). To be reported upstream.
+- fix: task 16.1, TestGetPeersDuringQUICChurn.

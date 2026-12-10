@@ -10,6 +10,15 @@ import (
 
 func (c *Core) _applyOption(opt SetupOption) (err error) {
 	switch v := opt.(type) {
+	case SessionPolicy: // yggtail: hybrid session admission.
+		c.sessionPolicy = v
+	case RoutingMembership: // yggtail: advisory route accounting, not a routing membership filter.
+		c.routingMembership = v
+	case Identity:
+		if v.NodeIdentity == nil {
+			return fmt.Errorf("missing node identity")
+		}
+		c.identity = v.NodeIdentity
 	case QUICLiveness:
 		if v.KeepAlive <= 0 || v.IdleTimeout <= v.KeepAlive {
 			return fmt.Errorf("QUIC liveness requires a positive keepalive interval shorter than the idle timeout")

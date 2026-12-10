@@ -11,14 +11,14 @@ import (
 // yggtail: PeerFilter applies to resolved names; interface-bound link-local
 // dials (multicast beacons) bypass it.
 func TestPeerFilterAfterResolution(t *testing.T) {
-	lookupIP = func(host string) ([]net.IP, error) {
+	c := Core{log: GetLoggerWithPrefix("", false)}
+	c.config.lookupIP = func(host string) ([]net.IP, error) {
 		if host == "evil.example" {
 			return []net.IP{net.ParseIP("fe80::1"), net.ParseIP("169.254.1.1"), net.ParseIP("203.0.113.1")}, nil
 		}
 		return net.LookupIP(host)
 	}
-	t.Cleanup(func() { lookupIP = net.LookupIP })
-	c := Core{log: GetLoggerWithPrefix("", false)}
+
 	c.links.core = &c
 	c.config.peerFilter = func(ip net.IP) bool { return !ip.IsLinkLocalUnicast() }
 	dial := func(raw, sintf string) []string {

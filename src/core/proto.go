@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	iwt "github.com/Arceliar/ironwood/types"
 	"github.com/Arceliar/phony"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 )

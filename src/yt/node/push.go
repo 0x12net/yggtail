@@ -126,7 +126,7 @@ func (n *runtimeNode) pushDue(key string) bool {
 // and does not block dialing.
 func (n *runtimeNode) push(ctx context.Context, u *url.URL, key string) {
 	v := n.view.Load()
-	k, err := keys.ParsePublic(key)
+	k, err := keys.ParseNodeBytes(key)
 	if err != nil {
 		return
 	}

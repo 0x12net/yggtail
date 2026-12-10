@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"github.com/vishvananda/netlink"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"net"
 	"os"
@@ -18,7 +19,7 @@ func example() *manifest.Manifest {
 		seed[0] = v
 		return hex.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
 	}
-	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1}, RootKeys: []string{key(0)}, ACL: []manifest.Rule{}}
+	m := &manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1}, RootKeys: []keys.RootID{keys.RootID(key(0))}, ACL: []manifest.Rule{}}
 	for i, n := range []struct{ name, tags string }{{"nas", "server"}, {"laptop", "family"}, {"ops", "admin"}, {"monitor", ""}, {"kube-one", "k8s"}, {"kube-two", "k8s"}, {"phone", "guest"}, {"media", ""}, {"work", "dev"}, {"builder", "devbox"}, {"router", ""}} {
 		tags := strings.Fields(n.tags)
 		m.Nodes = append(m.Nodes, manifest.Node{Name: n.name, Tags: tags, Key: key(byte(i + 1))})

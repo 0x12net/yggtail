@@ -23,35 +23,6 @@ func (n *runtimeNode) sendHave(to ed25519.PublicKey) {
 	raw, _ := json.Marshal(offer{v.serial, hash})
 	_ = n.core.SendExt(to, ext.ManifestHave, raw)
 }
-func (n *runtimeNode) requestFrom(key string, o offer, now time.Time) {
-	if o.Serial <= n.view.Load().serial || n.store.Rejected(o.Hash) {
-		return
-	}
-	if p, ok := n.requests[o.Serial]; ok && now.Before(p.expires) {
-		return
-	}
-	k, _ := keys.ParsePublic(key)
-	if err := n.core.SendExt(k, ext.ManifestGet, []byte("{}")); err == nil {
-		n.requests[o.Serial] = request{o, key, now.Add(10 * time.Second)}
-	}
-}
-func (n *runtimeNode) retryRequests(now time.Time) {
-	for serial, r := range n.requests {
-		if now.Before(r.expires) {
-			continue
-		}
-		delete(n.requests, serial)
-		for key, o := range n.offers {
-			if o.Serial == serial && key != r.key {
-				n.requestFrom(key, o, now)
-				break
-			}
-		}
-	}
-	for key, o := range n.offers {
-		n.requestFrom(key, o, now)
-	}
-}
 
 // allowExt is the membership check for ext messages. It takes no locks, so
 // core runs it before any per-sender state and receive runs it before GetPeers
@@ -111,6 +82,7 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		if err != nil || len(hash) != sha256.Size {
 			return
 		}
+		o.Hash = hex.EncodeToString(hash)
 		previous, known := n.offers[key]
 		n.offers[key] = o
 		if o.Serial < v.serial {
@@ -121,19 +93,12 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		}
 		n.requestFrom(key, o, now)
 	case ext.ManifestGet:
-		if v.serial != 0 {
-			_ = n.core.SendExt(from, ext.ManifestData, v.raw)
-		}
+		n.sendManifestChunks(from, data)
 	case ext.ManifestData:
-		sum := sha256.Sum256(data)
-		hash := hex.EncodeToString(sum[:])
-		for serial, r := range n.requests {
-			if r.key == key && now.Before(r.expires) && r.Hash == hash {
-				delete(n.requests, serial)
-				if err := n.accept(data, key); err != nil {
-					n.log.Debugln("Rejected manifest:", err)
-				}
-				return
+		if raw := n.takeManifestChunk(key, now, data); raw != nil {
+			if err := n.accept(raw, key); err != nil {
+				n.requestFailed(key, now)
+				n.log.Debugln("Rejected manifest:", err)
 			}
 		}
 	default:
@@ -165,8 +130,35 @@ func (n *runtimeNode) apply(store func() error) error {
 	if n.firewall != nil {
 		n.packets.setBlocked(true)
 	}
+	// Publish removal grace before the new membership view so sessions never
+	// observe a removal without its authorized fetch window.
+	peers := n.core.GetPeers()
+	nextMembers := make(map[string]bool, len(m.Nodes))
+	for _, member := range m.Nodes {
+		nextMembers[member.Key] = true
+	}
+	now := time.Now()
+	for _, p := range peers {
+		if !p.Up || len(p.Key) != ed25519.PublicKeySize {
+			continue
+		}
+		key := hex.EncodeToString(p.Key)
+		_, wasMember := old.members[key]
+		if nextMembers[n.self] && !nextMembers[key] && wasMember {
+			n.grace.Store(key, now.Add(10*time.Second))
+		}
+		if !nextMembers[n.self] || nextMembers[key] {
+			n.grace.Delete(key)
+		}
+	}
 	n.setView(m, envelope)
 	v := n.view.Load()
+	for key, r := range n.requests {
+		k, _ := keys.ParseNodeBytes(key)
+		if r.Serial <= v.serial || !n.allowExt(k, ext.ManifestData) {
+			delete(n.requests, key)
+		}
+	}
 	if old.active && !v.active {
 		n.stopDNS()
 		n.stopTun()
@@ -180,12 +172,6 @@ func (n *runtimeNode) apply(store func() error) error {
 	for _, p := range n.core.GetPeers() {
 		if !p.Up || len(p.Key) != ed25519.PublicKeySize {
 			continue
-		}
-		key := hex.EncodeToString(p.Key)
-		if _, ok := v.members[key]; v.active && !ok {
-			n.grace.Store(key, time.Now().Add(10*time.Second))
-		} else {
-			n.grace.Delete(key)
 		}
 		n.sendDigest(p.Key)
 		n.sendHave(p.Key)

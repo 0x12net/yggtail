@@ -35,13 +35,15 @@ func (l *linkTLS) dial(ctx context.Context, url *url.URL, info linkInfo, options
 	tlsconfig := l.config.Clone()
 	return l.findSuitableIP(url, info.sintf, func(hostname string, ip net.IP, port int) (net.Conn, error) { // yggtail: pass the dial interface
 		tlsconfig.ServerName = hostname
-		tlsconfig.MinVersion = tls.VersionTLS12
+		if !l.core.authHandshake && !l.core.manifestPush { // yggtail: retain the overlay TLS minimum.
+			tlsconfig.MinVersion = tls.VersionTLS12
+		}
 		tlsconfig.MaxVersion = tls.VersionTLS13
 		if sni := options.tlsSNI; sni != "" {
 			tlsconfig.ServerName = sni
 		}
 		if options.pushKey != nil { // yggtail: the server must prove the key before anything is sent.
-			setPushClient(tlsconfig, options.pushKey)
+			setPushClient(tlsconfig, options.pushKey, l.core.identity.Suite())
 		}
 		addr := &net.TCPAddr{
 			IP:   ip,

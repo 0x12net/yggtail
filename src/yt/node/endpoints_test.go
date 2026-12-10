@@ -14,12 +14,12 @@ import (
 )
 
 func TestShowEndpoints(t *testing.T) {
-	k, _ := keys.Generate()
+	k, _ := keys.GenerateMLDSA65()
 	var out bytes.Buffer
 	l := log.New(&out, "", 0)
 	l.EnableLevel("info")
 	l.EnableLevel("warn")
-	n := &runtimeNode{self: keys.PublicHex(k), log: l}
+	n := &runtimeNode{self: k.IDHex(), log: l}
 	n.natType = "cone"
 	n.showEndpoints(endpoints.Collect(nil, nil, nil, nil, nil, 23235), 1)
 	if !strings.Contains(out.String(), "no endpoints yet") {

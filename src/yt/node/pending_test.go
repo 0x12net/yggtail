@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -33,7 +35,7 @@ func TestPendingWithManifest(t *testing.T) {
 		}
 	}
 	// n.core is nil: answering would panic, so returning proves no ManifestData is sent.
-	n.receive(stranger, ext.ManifestGet, []byte("{}"))
+	n.receive(stranger, ext.ManifestGet, append(make([]byte, manifestGetSize-1), allManifestChunks))
 }
 
 type dialRecorder struct {
@@ -91,5 +93,16 @@ func TestPendingBootstrapDial(t *testing.T) {
 			t.Fatal("bootstrap hints not dialed:", calls)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestLegacyPeerCacheRejected(t *testing.T) {
+	n := runtimeNode{dir: t.TempDir()}
+	raw := []byte(`{"v":1,"bootstrap":["tls://203.0.113.11:443?key=` + hex.EncodeToString(testKey(2)) + `"],"records":{},"dial":{}}`)
+	if err := os.WriteFile(filepath.Join(n.dir, "peers.cache"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.loadCache(nil); err == nil {
+		t.Fatal("legacy Ed25519 peer cache accepted as node IDs")
 	}
 }

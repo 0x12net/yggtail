@@ -1,4 +1,4 @@
-// Package keys handles node and root Ed25519 identities.
+// Package keys handles yggtail ML-DSA-65 root and node identities and legacy Ed25519 key formats.
 package keys
 
 import (

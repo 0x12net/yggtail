@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Arceliar/ironwood/network"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/network" // yggtail: use the local Ironwood fork.
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 )

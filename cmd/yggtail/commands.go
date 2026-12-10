@@ -37,7 +37,7 @@ func negative(err error) error   { return cliError{1, err} }
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
 	roots, hints, addresses, to                           []string
-	json, wait, forget, generate, force, local            bool
+	json, wait, forget, generate, force, local, root      bool
 	args                                                  []string
 }
 
@@ -69,7 +69,8 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	case "net init":
 		f.StringVar(&o.domain, "base-domain", "", "network DNS domain")
 	case "keygen":
-		f.StringVar(&o.out, "out", "node.key", "private key file")
+		f.StringVar(&o.out, "out", "node.key", "private key file (default root.key with --root)")
+		f.BoolVar(&o.root, "root", false, "generate an ML-DSA-65 root identity (default root.key)")
 	case "net invite":
 		f.StringVar(&o.out, "out", "", "invite file (default <name>.invite)")
 	case "net sign", "net add-node", "net remove-node":
@@ -80,14 +81,14 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		f.StringVar(&o.name, "name", "", "node name")
 		if command == "net add-node" {
 			f.Func("address", "where the node can be dialed: host, host:port or a quic:// or tls:// URI", func(s string) error { o.addresses = append(o.addresses, s); return nil })
-			f.StringVar(&o.key, "key", "", "public key")
+			f.StringVar(&o.key, "key", "", "node ID")
 			f.StringVar(&o.tags, "tags", "", "comma-separated tags")
 		}
 	case "join":
 		f.StringVar(&o.key, "key", "", "existing private key file")
 	case "trust reset":
 		f.StringVar(&o.file, "manifest", "", "local signed manifest")
-		f.Func("root", "full trusted root public key", func(s string) error { o.roots = append(o.roots, s); return nil })
+		f.Func("root", "full trusted root ID", func(s string) error { o.roots = append(o.roots, s); return nil })
 	case "net publish":
 		f.BoolVar(&o.local, "local", false, "publish through the node running on this machine")
 		f.BoolVar(&o.wait, "wait", false, "with --local, wait for propagation")
@@ -123,6 +124,17 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	if err := f.Parse(flags); err != nil {
 		return o, cliError{2, err}
+	}
+	if command == "keygen" && o.root {
+		outSpecified := false
+		f.Visit(func(flag *flag.Flag) {
+			if flag.Name == "out" {
+				outSpecified = true
+			}
+		})
+		if !outSpecified {
+			o.out = "root.key"
+		}
 	}
 	if o.id != "" && !validID(o.id) {
 		return o, usage("invalid network ID")

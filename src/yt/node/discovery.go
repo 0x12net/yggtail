@@ -13,12 +13,13 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
 type discovery struct {
 	sendRecordMessage func(ed25519.PublicKey, byte, []byte) error
-	key               ed25519.PrivateKey
+	key               *keys.MLDSA65Identity
 	records           map[string]endpoints.Record
 	forward           map[string]string
 	flush             *time.Timer
@@ -26,7 +27,7 @@ type discovery struct {
 	shown             []endpoints.Endpoint
 }
 
-func (n *runtimeNode) initRecords(key ed25519.PrivateKey) {
+func (n *runtimeNode) initRecords(key *keys.MLDSA65Identity) {
 	n.key = key
 	n.records = map[string]endpoints.Record{}
 	n.forward = map[string]string{}
@@ -155,12 +156,17 @@ func (n *runtimeNode) sendRecords(to ed25519.PublicKey, entries []json.RawMessag
 		if end == 0 {
 			return
 		}
-		raw, err := json.Marshal(struct {
-			R []json.RawMessage `json:"r"`
-		}{entries[:end]})
-		if err == nil {
-			_ = n.sendRecordMessage(to, ext.EndpointRecords, raw)
+		// Joined as they are: json.Marshal would escape <, > and & inside a
+		// member's record and push the batch over the limit.
+		raw := []byte(`{"r":[`)
+		for i, entry := range entries[:end] {
+			if i > 0 {
+				raw = append(raw, ',')
+			}
+			raw = append(raw, entry...)
 		}
+		raw = append(raw, "]}"...)
+		_ = n.sendRecordMessage(to, ext.EndpointRecords, raw)
 		entries = entries[end:]
 	}
 }

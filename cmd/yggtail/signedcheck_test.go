@@ -70,6 +70,29 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 	}
 	both(0)
 
+	// A stale source format is rejected even when a valid v2 envelope is
+	// available and the operator bypasses unsigned edits.
+	alternate := filepath.Join(t.TempDir(), "legacy-source-check.signed")
+	validRaw, err := os.ReadFile(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alternate, validRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"", `"v":1,`, `"v":2,`} {
+		legacySource := []byte("{" + prefix + `"network":{"id":"a1b2c3"},"root_keys":["` + strings.Repeat("ab", 32) + `"]}`)
+		if err := os.WriteFile(source, legacySource, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f.call(t, 3, "net invite", "--dir", d, "--name", "n1", "--passphrase-file", pass, "--force")
+		f.call(t, 1, "net publish", "--local", "--dir", d, "--id", "a1b2c3", "--force")
+		f.call(t, 1, "net publish", "--local", alternate, "--dir", d, "--id", "a1b2c3")
+	}
+	if err := os.WriteFile(source, reformatted, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	// An unsigned ACL edit is refused with the hint until net sign.
 	edited := bytes.Replace(reformatted, []byte("*"), []byte("n1"), 1)
 	if bytes.Equal(edited, reformatted) {
@@ -107,7 +130,7 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 	}
 	e.Sigs[0].Sig[0] ^= 1
 	corrupt, _ := json.Marshal(e)
-	root, err := keys.Load(filepath.Join(d, "root.key"))
+	root, err := keys.LoadMLDSA65(filepath.Join(d, "root.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +140,7 @@ func TestChecksBeforeInviteAndPublish(t *testing.T) {
 	}
 	payload["nodes"] = []any{}
 	badPayload, _ := json.Marshal(payload)
-	invalid, err := manifest.SignEnvelope(manifest.ManifestContext, badPayload, root)
+	invalid, err := manifest.SignRootEnvelope(badPayload, root)
 	if err != nil {
 		t.Fatal(err)
 	}

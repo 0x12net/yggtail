@@ -25,6 +25,7 @@ import (
 	upstream "github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/ipv6rwc"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/beacon"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
@@ -49,6 +50,9 @@ type membership struct {
 	raw       []byte
 }
 
+// PeerCacheVersion identifies cached endpoint records and pins by digest node IDs.
+const PeerCacheVersion = 2
+
 type peerCache struct {
 	Version   int                          `json:"v"`
 	Bootstrap []string                     `json:"bootstrap"`
@@ -58,11 +62,6 @@ type peerCache struct {
 type offer struct {
 	Serial uint64 `json:"serial"`
 	Hash   string `json:"hash"`
-}
-type request struct {
-	offer
-	key     string
-	expires time.Time
 }
 type runtimeNode struct {
 	natState
@@ -85,8 +84,9 @@ type runtimeNode struct {
 	dirty              bool
 	peers              map[string]bool
 	offers             map[string]offer
-	requests           map[uint64]request
-	grace              sync.Map // hex key -> time.Time; read without n.mu by allowExt
+	requests           map[string]*request
+	failed             map[string]time.Time // neighbor -> its last failed manifest request
+	grace              sync.Map             // hex key -> time.Time; read without n.mu by allowExt
 	nextHave, nextSave time.Time
 	nextOverlay        time.Time
 	manager            *linkmgr.Manager
@@ -116,7 +116,7 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if info, err := os.Stat(keyPath); err == nil && info.Mode().Perm()&0077 != 0 {
 		logger.Warnln("Private key permissions should be 0600:", keyPath)
 	}
-	key, err := keys.Load(keyPath)
+	key, err := keys.LoadMLDSA65(keyPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("node is not joined, use yggtail join")
 	}
@@ -137,12 +137,12 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	if st.ID != id {
 		return errors.New("trust id differs from instance id")
 	}
-	local := &upstream.NodeConfig{PrivateKey: upstream.KeyBytes(key)}
-	if err := local.GenerateSelfSignedCertificate(); err != nil {
+	cert, err := upstream.NewIdentityCertificate(key.PrivateKey(), key.ID())
+	if err != nil {
 		return err
 	}
 	address.SetNetwork(rawID)
-	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: keys.PublicHex(key), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}, fatal: make(chan error, 1)}
+	n := &runtimeNode{id: id, dir: stateDir, cfg: cfg, self: key.IDHex(), store: store, log: logger, peers: map[string]bool{}, offers: map[string]offer{}, requests: map[string]*request{}, fatal: make(chan error, 1)}
 	n.raw = rawID
 	// Every network of this machine is an overlay range, never an underlay address.
 	overlay.Set(overlay.Scan(filepath.Dir(stateDir), id))
@@ -163,9 +163,10 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	// crossing their QUIC link. Allow one keepalive interval plus the three
 	// seconds Ironwood allows an active peer to respond. QUIC extends the idle
 	// deadline to at least three probe timeouts on high-latency paths.
-	n.core, err = core.New(local.Certificate, logger, core.SharedQUIC(true),
+	n.core, err = core.New(cert, logger, core.Identity{NodeIdentity: key}, core.SharedQUIC(true),
 		core.QUICLiveness{IdleTimeout: 4 * time.Second, KeepAlive: time.Second},
-		core.KeyFilter(n.allowKey), core.ExtFilter(n.allowExt), core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
+		core.KeyFilter(n.allowKey), core.ExtFilter(n.allowExt), core.SessionPolicy(n.allowSession),
+		core.RoutingMembership{Member: func(id types.NodeID) bool { return n.member(hex.EncodeToString(id[:])) }, NonmemberLimit: 256}, core.PeerFilter(peerAllowed), core.NodeInfoPrivacy(true),
 		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey), core.ManifestPush(true))
 	if err != nil {
 		if n.firewall != nil {
@@ -352,10 +353,11 @@ func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
 		v.hash = hex.EncodeToString(sum[:])
 		v.serial = m.Network.Serial
 		for _, node := range m.Nodes {
-			k, _ := keys.ParsePublic(node.Key)
+			id, _ := keys.ParseNodeID(node.Key)
+			k := ed25519.PublicKey(id[:])
 			v.members[node.Key] = node
-			v.addresses[*address.NodeAddr(n.raw, k)] = k
-			v.subnets[*address.NodeSubnet(n.raw, k)] = k
+			v.addresses[*address.NodeAddrForID(n.raw, id)] = k
+			v.subnets[*address.NodeSubnetForID(n.raw, id)] = k
 		}
 		_, v.active = v.members[n.self]
 	}
@@ -389,13 +391,13 @@ func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 }
 
 func (n *runtimeNode) loadCache(hints []string) error {
-	n.cache = peerCache{Version: 1, Records: map[string]json.RawMessage{}, Dial: map[string]linkmgr.DialState{}}
+	n.cache = peerCache{Version: PeerCacheVersion, Records: map[string]json.RawMessage{}, Dial: map[string]linkmgr.DialState{}}
 	data, err := os.ReadFile(filepath.Join(n.dir, "peers.cache"))
 	if err == nil {
 		if err = json.Unmarshal(data, &n.cache); err != nil {
 			return err
 		}
-		if n.cache.Version != 1 {
+		if n.cache.Version != PeerCacheVersion {
 			return errors.New("unknown peer cache version")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -488,6 +490,11 @@ func (n *runtimeNode) tick(now time.Time) {
 			delete(n.offers, k)
 		}
 	}
+	for k, at := range n.failed {
+		if now.Sub(at) > failedRetention {
+			delete(n.failed, k)
+		}
+	}
 	for key := range n.warmup {
 		if !peers[key] {
 			delete(n.warmup, key)
@@ -497,7 +504,7 @@ func (n *runtimeNode) tick(now time.Time) {
 	n.peers = peers
 	n.grace.Range(func(key, until any) bool {
 		if !now.Before(until.(time.Time)) {
-			k, _ := keys.ParsePublic(key.(string))
+			k, _ := keys.ParseNodeBytes(key.(string))
 			n.core.CloseLinksTo(k)
 			n.grace.Delete(key)
 		}

@@ -20,11 +20,11 @@ import (
 func TestStartupWithoutNft(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	private, err := keys.Generate()
+	private, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := runtimeNode{id: "a1b2c3", self: keys.PublicHex(private), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
+	n := runtimeNode{id: "a1b2c3", self: private.IDHex(), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
 	if err := n.prepareFirewall(); err == nil || !strings.Contains(err.Error(), "startup firewall") {
 		t.Fatalf("missing nft: %v", err)
 	}
@@ -78,11 +78,11 @@ func (f *fakeFirewall) install(fw *acl.Firewall) {
 func (f *fakeFirewall) last() string { return f.scripts[len(f.scripts)-1] }
 
 func testNode(t *testing.T) *runtimeNode {
-	private, err := keys.Generate()
+	private, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &runtimeNode{id: "a1b2c3", self: keys.PublicHex(private), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
+	return &runtimeNode{id: "a1b2c3", self: private.IDHex(), cfg: config.Default(), log: log.New(io.Discard, "", 0)}
 }
 
 func TestFirewallUsesCreatedTun(t *testing.T) {
@@ -115,7 +115,7 @@ func TestACLFailureDenyAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &manifest.Manifest{Network: manifest.Network{ID: n.id, BaseDomain: "home.test", Serial: 1}, RootKeys: []string{testNode(t).self}, Nodes: []manifest.Node{{Name: "nas", Key: n.self}}, ACL: []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}}}
+	m := &manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: n.id, BaseDomain: "home.test", Serial: 1}, RootKeys: []keys.RootID{keys.RootID(testNode(t).self)}, Nodes: []manifest.Node{{Name: "nas", Key: n.self}}, ACL: []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}}}
 	n.setView(m, nil)
 	broken := *m
 	broken.ACL = nil // fails to compile

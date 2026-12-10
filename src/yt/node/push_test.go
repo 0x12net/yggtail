@@ -15,6 +15,7 @@ import (
 	"github.com/gologme/log"
 	upstream "github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
@@ -22,13 +23,15 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
 )
 
-func testCore(t *testing.T, key ed25519.PrivateKey, opts ...core.SetupOption) *core.Core {
+func testCore(t *testing.T, key *keys.MLDSA65Identity, opts ...core.SetupOption) *core.Core {
 	t.Helper()
-	cfg := &upstream.NodeConfig{PrivateKey: upstream.KeyBytes(key)}
-	if err := cfg.GenerateSelfSignedCertificate(); err != nil {
+	cert, err := upstream.NewIdentityCertificate(key.PrivateKey(), key.ID())
+	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := core.New(cfg.Certificate, nil, opts...)
+	defaults := []core.SetupOption{core.Identity{NodeIdentity: key}, core.AuthenticatedHandshake(true),
+		core.SessionPolicy(func(types.NodeID, bool, *byte, bool, bool, bool) bool { return true })}
+	c, err := core.New(cert, nil, append(defaults, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +39,18 @@ func testCore(t *testing.T, key ed25519.PrivateKey, opts ...core.SetupOption) *c
 	return c
 }
 
-func generate(t *testing.T) ed25519.PrivateKey {
+func generateRoot(t *testing.T) *keys.MLDSA65Identity {
 	t.Helper()
-	k, err := keys.Generate()
+	k, err := keys.GenerateMLDSA65()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func generate(t *testing.T) *keys.MLDSA65Identity {
+	t.Helper()
+	k, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +60,15 @@ func generate(t *testing.T) ed25519.PrivateKey {
 // pushFixture is a pending node that stores manifest serial 1 listing only
 // member, as on a node that missed a manifest which adds it.
 type pushFixture struct {
-	n            *runtimeNode
-	root, member ed25519.PrivateKey
+	n      *runtimeNode
+	root   *keys.MLDSA65Identity
+	member *keys.MLDSA65Identity
 }
 
-func (f *pushFixture) sign(t *testing.T, id string, serial uint64, signer ed25519.PrivateKey) []byte {
+func (f *pushFixture) sign(t *testing.T, id string, serial uint64, signer *keys.MLDSA65Identity) []byte {
 	t.Helper()
-	m := manifest.Manifest{Network: manifest.Network{ID: id, Serial: serial, BaseDomain: "home"}, RootKeys: []string{keys.PublicHex(f.root)},
-		Nodes: []manifest.Node{{Name: "member", Key: keys.PublicHex(f.member)}}, ACL: []manifest.Rule{}}
+	m := manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: id, Serial: serial, BaseDomain: "home"}, RootKeys: []keys.RootID{f.root.RootID()},
+		Nodes: []manifest.Node{{Name: "member", Key: f.member.IDHex()}}, ACL: []manifest.Rule{}}
 	raw, err := manifest.Sign(&m, signer)
 	if err != nil {
 		t.Fatal(err)
@@ -64,9 +77,9 @@ func (f *pushFixture) sign(t *testing.T, id string, serial uint64, signer ed2551
 }
 
 func newPushFixture(t *testing.T) *pushFixture {
-	f := &pushFixture{root: generate(t), member: generate(t)}
+	f := &pushFixture{root: generateRoot(t), member: generate(t)}
 	dir := t.TempDir()
-	if err := trust.Initialize(dir, "a1b2c3", []string{keys.PublicHex(f.root)}); err != nil {
+	if err := trust.Initialize(dir, "a1b2c3", []keys.RootID{f.root.RootID()}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := trust.Open(dir)
@@ -80,12 +93,12 @@ func newPushFixture(t *testing.T) *pushFixture {
 	self := generate(t)
 	cfg := config.Default()
 	cfg.DNS.Enabled = false
-	f.n = &runtimeNode{id: "a1b2c3", dir: dir, raw: [3]byte{0xa1, 0xb2, 0xc3}, self: keys.PublicHex(self), cfg: cfg, store: store,
-		log: log.New(io.Discard, "", 0), peers: map[string]bool{}, offers: map[string]offer{}, requests: map[uint64]request{}}
+	f.n = &runtimeNode{id: "a1b2c3", dir: dir, raw: [3]byte{0xa1, 0xb2, 0xc3}, self: self.IDHex(), cfg: cfg, store: store,
+		log: log.New(io.Discard, "", 0), peers: map[string]bool{}, offers: map[string]offer{}, requests: map[string]*request{}}
 	_, m, envelope := store.Snapshot()
 	f.n.setView(m, envelope)
 	f.n.initRecords(self)
-	f.n.core = testCore(t, self, core.KeyFilter(f.n.allowKey), core.ManifestPush(true))
+	f.n.core = testCore(t, self, core.KeyFilter(f.n.allowKey), core.SessionPolicy(f.n.allowSession), core.ManifestPush(true))
 	f.n.core.SetManifestPushHandler(f.n.receivePush)
 	return f
 }
@@ -157,7 +170,7 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 			}
 		}()
 	}
-	if err := n.core.CallPeer(&url.URL{Scheme: "tls", Host: ml.Addr().String(), RawQuery: "key=" + keys.PublicHex(f.member)}, ""); err != nil {
+	if err := n.core.CallPeer(&url.URL{Scheme: "tls", Host: ml.Addr().String(), RawQuery: "key=" + f.member.IDHex()}, ""); err != nil {
 		t.Fatal(err)
 	}
 	// Wait until the link routes ext messages: probes carry serial 0.
@@ -165,7 +178,7 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("no route to the member")
 		}
-		_ = n.core.SendExt(f.member.Public().(ed25519.PublicKey), ext.ManifestHave, []byte(`{"serial":0,"hash":"probe"}`))
+		_ = n.core.SendExt(f.member.NodeBytes(), ext.ManifestHave, []byte(`{"serial":0,"hash":"probe"}`))
 	}
 	for len(haves) > 0 {
 		<-haves
@@ -203,7 +216,12 @@ func TestPushVerdicts(t *testing.T) {
 	f := newPushFixture(t)
 	n := f.n
 	pad := strings.Repeat("x", manifest.MaxPayload)
-	oversized, err := manifest.SignEnvelope(manifest.ManifestContext, []byte(`{"pad":"`+pad+`"}`), f.root)
+	payload := []byte(`{"pad":"` + pad + `"}`)
+	signature, err := f.root.SignContext(manifest.ManifestContext, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized, err := json.Marshal(manifest.Envelope{V: manifest.EnvelopeVersion, Payload: payload, Sigs: []manifest.Signature{{Key: f.root.RootID().String(), Pub: f.root.PublicBytes(), Sig: signature}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +233,7 @@ func TestPushVerdicts(t *testing.T) {
 	}{
 		{"newer", f.sign(t, "a1b2c3", 3, f.root), pushAccepted, false},
 		{"older", f.sign(t, "a1b2c3", 2, f.root), pushNotNewer, false},
-		{"foreign signature", f.sign(t, "a1b2c3", 4, generate(t)), pushRejected, true},
+		{"foreign signature", f.sign(t, "a1b2c3", 4, generateRoot(t)), pushRejected, false},
 		{"wrong id", f.sign(t, "d4e5f6", 5, f.root), pushRejected, true},
 		{"oversized", oversized, pushRejected, true},
 	} {
@@ -227,13 +245,13 @@ func TestPushVerdicts(t *testing.T) {
 	if n.view.Load().serial != 3 || n.store.Missed() != nil {
 		t.Fatal("serial or missed rotation", n.view.Load().serial, n.store.Missed())
 	}
-	// A declared length above 60 KiB is rejected without reading the body.
+	// A declared length above MaxPushedEnvelope is rejected without reading the body.
 	tooLong := func(c net.Conn) error {
-		_, err := c.Write(binary.BigEndian.AppendUint32(nil, core.MaxPushedEnvelope+1))
+		_, err := c.Write(binary.BigEndian.AppendUint32(nil, uint32(core.MaxPushedEnvelope+1)))
 		return err
 	}
 	if verdict, err := pipePush(n, "192.0.2.100", tooLong); err != nil || verdict != pushRejected {
-		t.Fatal("over 60 KiB:", verdict, err)
+		t.Fatal("over push size limit:", verdict, err)
 	}
 }
 
@@ -273,8 +291,8 @@ func TestPushRateLimit(t *testing.T) {
 // Only members of the stored manifest get a push, once per serial.
 func TestPushDue(t *testing.T) {
 	f := newPushFixture(t)
-	member := keys.PublicHex(f.member)
-	if !f.n.pushDue(member) || f.n.pushDue(keys.PublicHex(generate(t))) || f.n.pushDue(f.n.self) {
+	member := f.member.IDHex()
+	if !f.n.pushDue(member) || f.n.pushDue(generate(t).IDHex()) || f.n.pushDue(f.n.self) {
 		t.Fatal("push targets")
 	}
 	f.n.pushed.Store(member, uint64(1))

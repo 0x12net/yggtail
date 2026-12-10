@@ -4,7 +4,6 @@ package invite
 import (
 	"bytes"
 	"crypto/cipher"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -18,30 +17,33 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/scrypt"
 )
 
 const (
 	// MaxFile is the largest invite file accepted.
-	MaxFile = 128 * 1024
+	MaxFile = wirelimits.MaxInviteFile
 	// MinPassphrase is the minimum passphrase length in characters.
 	MinPassphrase = 8
 	saltLen       = 16
 	log2N         = 16
 )
 
-const additional = "yggtail-invite-v1"
+// Version distinguishes invites containing ML-DSA-65 root IDs and node seeds.
+const Version = 3
+const additional = "yggtail-invite-v3"
 
 // Invite is the decrypted content of an invite file.
 type Invite struct {
-	V         int      `json:"v"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	RootKeys  []string `json:"root_keys"`
-	Bootstrap []string `json:"bootstrap"`
-	Manifest  []byte   `json:"manifest"`
-	Key       string   `json:"key,omitempty"`
+	V         int           `json:"v"`
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	RootKeys  []keys.RootID `json:"root_keys"`
+	Bootstrap []string      `json:"bootstrap"`
+	Manifest  []byte        `json:"manifest"`
+	Key       string        `json:"key,omitempty"`
 }
 
 type kdf struct {
@@ -63,7 +65,7 @@ type file struct {
 // ?key=<64 lowercase hex> pin and no other query (section 5.6, package linkmgr).
 func ValidateURI(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 270 || !strings.Contains(raw, "://") || u.Fragment != "" || u.Path != "" || u.ForceQuery || !validPin(u.RawQuery) {
+	if err != nil || len(raw) > wirelimits.MaxBootstrapURI || !strings.Contains(raw, "://") || u.Fragment != "" || u.Path != "" || u.ForceQuery || !validPin(u.RawQuery) {
 		return errors.New("invalid bootstrap URI")
 	}
 	return config.ValidateEndpoint(raw, false)
@@ -74,8 +76,8 @@ func validPin(query string) bool {
 		return true
 	}
 	key, ok := strings.CutPrefix(query, "key=")
-	b, err := hex.DecodeString(key)
-	return ok && err == nil && len(b) == ed25519.PublicKeySize && key == strings.ToLower(key)
+	_, err := keys.ParseNodeID(key)
+	return ok && err == nil
 }
 
 // PinnedKey returns the key of a ?key= query, or "".
@@ -99,13 +101,13 @@ func NodeKey(m *manifest.Manifest, name string) (string, bool) {
 
 // Check validates the invite and verifies its manifest against its root keys.
 func (i Invite) Check() (*manifest.Manifest, error) {
-	if i.V != 1 || !manifest.ValidID(i.ID) {
+	if i.V != Version || !manifest.ValidID(i.ID) {
 		return nil, errors.New("invalid invite version or network id")
 	}
 	if err := manifest.ValidateRoots(i.RootKeys); err != nil {
 		return nil, err
 	}
-	if len(i.Bootstrap) > 8 {
+	if len(i.Bootstrap) > wirelimits.MaxBootstrap {
 		return nil, errors.New("too many bootstrap URIs")
 	}
 	for _, u := range i.Bootstrap {
@@ -126,13 +128,12 @@ func (i Invite) Check() (*manifest.Manifest, error) {
 	}
 	if i.Key != "" {
 		seed, err := hex.DecodeString(i.Key)
-		if err != nil || len(seed) != ed25519.SeedSize || i.Key != strings.ToLower(i.Key) {
+		if err != nil || len(seed) != keys.MLDSA65SeedSize || i.Key != strings.ToLower(i.Key) {
 			return nil, errors.New("invalid invite node key")
 		}
-		priv := ed25519.NewKeyFromSeed(seed)
+		priv, err := keys.NewMLDSA65Identity(seed)
 		clear(seed)
-		defer clear(priv)
-		if keys.PublicHex(priv) != pub {
+		if err != nil || priv.IDHex() != pub {
 			return nil, fmt.Errorf("invite key differs from the key of %s in the manifest", i.Name)
 		}
 	}
@@ -155,7 +156,7 @@ func (i Invite) Seal(pass []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer clear(plain)
-	f := file{V: 1, KDF: kdf{"scrypt", log2N, 8, 1}, Salt: make([]byte, saltLen), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
+	f := file{V: Version, KDF: kdf{"scrypt", log2N, 8, 1}, Salt: make([]byte, saltLen), Nonce: make([]byte, chacha20poly1305.NonceSizeX)}
 	if _, err := rand.Read(f.Salt); err != nil {
 		return nil, err
 	}
@@ -171,8 +172,8 @@ func (i Invite) Seal(pass []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(out) > MaxFile {
-		return nil, errors.New("invite file exceeds 128 KiB")
+	if len(out)+1 > MaxFile {
+		return nil, fmt.Errorf("invite file exceeds %d bytes", MaxFile)
 	}
 	return append(out, '\n'), nil
 }
@@ -206,14 +207,14 @@ func strict(data []byte, v any) error {
 func Open(data, pass []byte) (Invite, *manifest.Manifest, error) {
 	var i Invite
 	if len(data) > MaxFile {
-		return i, nil, errors.New("invite file exceeds 128 KiB")
+		return i, nil, fmt.Errorf("invite file exceeds %d bytes", MaxFile)
 	}
 	var f file
 	if err := strict(data, &f); err != nil {
 		return i, nil, fmt.Errorf("invalid invite file: %w", err)
 	}
 	k := f.KDF
-	if f.V != 1 || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 18 || k.R != 8 || k.P != 1 {
+	if f.V != Version || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 18 || k.R != 8 || k.P != 1 {
 		return i, nil, errors.New("unsupported invite file version or KDF parameters")
 	}
 	if len(f.Salt) != saltLen || len(f.Nonce) != chacha20poly1305.NonceSizeX || len(f.CT) < chacha20poly1305.Overhead {

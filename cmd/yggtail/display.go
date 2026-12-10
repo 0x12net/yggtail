@@ -165,15 +165,14 @@ func eachRecord(f func(map[string]any)) func(any) {
 	}
 }
 
-// keyToFP replaces a 64-hex public key by its fingerprint, the form used by
-// status and the root keys; a value that is not a key stays as it is.
+// keyToFP replaces a 64-hex node ID by its fingerprint in text output.
 func keyToFP(record map[string]any) {
 	s, _ := record["key"].(string)
-	k, err := keys.ParsePublic(s)
+	id, err := keys.ParseNodeID(s)
 	if _, taken := record["fp"]; err != nil || taken {
 		return
 	}
-	record["fp"] = keys.Fingerprint(k)
+	record["fp"] = keys.NodeFingerprint(id)
 	delete(record, "key")
 }
 

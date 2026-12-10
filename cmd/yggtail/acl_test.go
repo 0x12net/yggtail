@@ -12,18 +12,19 @@ import (
 
 func TestACLCheckOutput(t *testing.T) {
 	f := testCLI(t)
-	root, err := keys.Generate()
+	root, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
-	node, err := keys.Generate()
+	node, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := manifest.Manifest{
+		V:        manifest.Version,
 		Network:  manifest.Network{ID: "a1b2c3", BaseDomain: "unit.test", Serial: 1},
-		RootKeys: []string{keys.PublicHex(root)},
-		Nodes:    []manifest.Node{{Name: "nas", Key: keys.PublicHex(node)}},
+		RootKeys: []keys.RootID{root.RootID()},
+		Nodes:    []manifest.Node{{Name: "nas", Key: node.IDHex()}},
 		ACL:      []manifest.Rule{{From: []string{"*"}, To: []string{"*"}, Ports: []string{"tcp/22"}}},
 	}
 	raw, err := manifest.Sign(&m, root)

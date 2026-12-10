@@ -14,6 +14,12 @@ This guide covers yggtail as specified after stage 6 of the [specification](spec
 
 ---
 
+Root and node credentials use ML-DSA-65. The 64-character values shown by the
+CLI and used in manifest entries and pins are SHA-256 IDs of the raw public
+keys. Links and pushes require hybrid TLS 1.3 key exchange, and end-to-end
+sessions use hybrid X25519 + ML-KEM-768 exchange. Formats from pre-cutover
+development builds require creating new credentials and joining a new network.
+
 ## 1. Quick start
 
 This builds a network with three nodes. `pub1` is a server that other nodes can reach from the internet; `laptop` and `nas` sit behind NAT in different places. They find each other through `pub1` and then link directly where their NATs allow it. The admin works on another machine, which does not have to be a node.
@@ -56,8 +62,8 @@ yggtail status
 ```hjson
 {
   bootstrap: [
-    "quic://203.0.113.5:23235?key=<public key of pub1>"
-    "tls://203.0.113.5:23235?key=<public key of pub1>"
+    "quic://203.0.113.5:23235?key=<node ID of pub1>"
+    "tls://203.0.113.5:23235?key=<node ID of pub1>"
   ]
 }
 ```
@@ -284,10 +290,10 @@ The node starts `active`. `join` does not start anything; it prints the start co
 ### `keygen`
 
 ```
-yggtail keygen [--out F]
+yggtail keygen [--root] [--out F]
 ```
 
-Generates a node key (PEM, `0600`) into `F` (default `node.key`; an existing file is never overwritten) and prints its public key and fingerprint.
+Generates an ML-DSA-65 node key (PEM, `0600`) into `F` (default `node.key`; an existing file is never overwritten) and prints its node ID and fingerprint. With `--root`, it generates an ML-DSA-65 root key (default `root.key`) and prints the 64-character root ID and its fingerprint.
 
 ### `status`
 
@@ -302,7 +308,7 @@ state: active
 name: laptop
 address: fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97
 subnet: fda1:b2c3:1f3e:91c4::/64
-fp: alke-tiy7-xmth-zdzv-f2mw
+fp: ceir-ceir-ceir-ceir-ceir
 id: a1b2c3
 serial: 4
 links_count: 2
@@ -353,7 +359,7 @@ The links of this node, one record each. `uri` is the link address (its scheme i
 [
   {
     name: pub1
-    fp: t5zo-udhu-su3o-hrtm-pb7x
+    fp: eirc-eirc-eirc-eirc-eirc
     uri: quic://203.0.113.5:23235?key=2222222222222222222222222222222222222222222222222222222222222222
     up: true
     inbound: false
@@ -365,7 +371,7 @@ The links of this node, one record each. `uri` is the link address (its scheme i
   }
   {
     name: nas
-    fp: 32yo-hdhn-dza5-434s-44hi
+    fp: gmzt-gmzt-gmzt-gmzt-gmzt
     uri: quic://198.51.100.20:41532
     up: true
     inbound: true
@@ -390,7 +396,7 @@ The members of the manifest. `has_record`: the node knows the member's current a
 [
   {
     name: laptop
-    fp: alke-tiy7-xmth-zdzv-f2mw
+    fp: ceir-ceir-ceir-ceir-ceir
     address: fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97
     online: true
     has_record: true
@@ -401,7 +407,7 @@ The members of the manifest. `has_record`: the node knows the member's current a
   }
   {
     name: nas
-    fp: 32yo-hdhn-dza5-434s-44hi
+    fp: gmzt-gmzt-gmzt-gmzt-gmzt
     address: fda1:b2c3:a91:5c2e:4b7f:e013:28d6:91aa
     online: true
     has_record: true
@@ -414,7 +420,7 @@ The members of the manifest. `has_record`: the node knows the member's current a
   }
   {
     name: pub1
-    fp: t5zo-udhu-su3o-hrtm-pb7x
+    fp: eirc-eirc-eirc-eirc-eirc
     address: fda1:b2c3:3c7:d218:9e45:a6b0:1f72:c3e8
     online: false
     has_record: false
@@ -464,7 +470,7 @@ yggtail trust reset (--root <hex>... | --manifest network.signed) [--id ID]
 ```
 
 Run it with the node stopped. It replaces the trusted root keys:
-- with `--root`: full keys only (a fingerprint is not enough); the stored manifest is deleted;
+- with `--root`: full root IDs only (a fingerprint is not enough); the stored manifest is deleted;
 - with `--manifest`: the keys and the manifest from the file.
 
 Use it when `status` reports a missed root rotation.
@@ -491,13 +497,14 @@ The daemon, started by the init system. `--bootstrap` adds hints like `connect`.
 
 ```hjson
 {
+  v: 3
   network: {
     id: "a1b2c3"
     base_domain: "home.lan"
     nameservers: ["9.9.9.9", "1.1.1.1"]
     serial: 1796292000
   }
-  root_keys: ["<hex>"]
+  root_keys: ["<root ID hex>"]
   nodes: [
     {
       name: "nas"
@@ -525,10 +532,10 @@ The daemon, started by the init system. `--bootstrap` adds hints like `connect`.
 | `network.base_domain` | DNS name for node names, lowercase, no trailing dot |
 | `network.nameservers` | 0–4 upstream DNS servers for the whole network: `IP`, `IP:port`, `[IPv6]:port` |
 | `network.serial` | set by `net sign`; do not edit |
-| `root_keys` | 1–8 root public keys |
+| `root_keys` | 1–8 ML-DSA-65 root IDs (SHA-256 of raw public keys) |
 | `nodes` | 1–250 nodes; `net init` writes an empty list, the first `net add-node` fills it |
 | `nodes[].name` | `a-z`, `0-9`, `-`; unique |
-| `nodes[].key` | node public key, 64 hex digits; unique |
+| `nodes[].key` | node ID, SHA-256 of raw ML-DSA-65 public key, 64 hex digits; unique |
 | `nodes[].tags` | 0–32 tags, same syntax as names |
 | `nodes[].domains` | 0–64 extra names, see below |
 | `acl` | 0–250 allow rules, 1–64 entries per field; required; `[]` denies everything |
@@ -737,10 +744,10 @@ Each network has its own service, directory, interface and port. If two network 
 
 ```sh
 # new node
-yggtail keygen --out node.key               # send the public key to the admin
+yggtail keygen --out node.key               # send the node ID to the admin
 
 # admin machine
-yggtail net add-node --name nas --tags server --key <public key>
+yggtail net add-node --name nas --tags server --key <node ID>
 yggtail net invite --name nas               # writes nas.invite
 yggtail net publish
 
@@ -769,8 +776,8 @@ yggtail net publish
 ### 8.4. Rotate the root key
 
 ```sh
-yggtail keygen --out root2.key                 # the new root key
-yggtail net root add <public key of root2>
+yggtail keygen --root --out root2.key                 # the new root key
+yggtail net root add <root ID of root2>
 yggtail net sign                               # signed by the old root.key, trusts both
 yggtail net publish                            # wait until every node has it: yggtail status on nodes shows the serial
 yggtail net root remove <old key or fingerprint>
@@ -785,7 +792,7 @@ A node that was offline during the first step rejects the second manifest. Its `
 yggtail trust reset --manifest network.signed
 ```
 
-Or, without copying the manifest, trust the new root key directly. Verify the key out of band first (compare the fingerprint with the admin), then stop the instance, run `yggtail trust reset --id <id> --root <public key of root2>` and start it again; the node fetches the current manifest from the network. It needs a way in: a bootstrap address (from its invite or `yggtail connect`) or a member on the same LAN.
+Or, without copying the manifest, trust the new root key directly. Verify the key out of band first (compare the fingerprint with the admin), then stop the instance, run `yggtail trust reset --id <id> --root <root ID of root2>` and start it again; the node fetches the current manifest from the network. It needs a way in: a bootstrap address (from its invite or `yggtail connect`) or a member on the same LAN.
 
 ### 8.5. Leave a network / remove an instance
 

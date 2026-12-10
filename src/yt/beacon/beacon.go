@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	label   = "yggtail-beacon-v1"
-	version = 2
-	// plainSize is version(2) || port(2) || sender key(32).
+	label   = "yggtail-beacon-v4"
+	version = 4
+	// plainSize is version(2) || port(2) || sender ID(32).
 	plainSize = 4 + ed25519.PublicKeySize
 )
 
@@ -46,7 +46,7 @@ func matches(patterns []string, name string) bool {
 }
 
 // Start advertises this node to members; a beacon is dialed only if member accepts its sender key.
-func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, roots []string, member func(ed25519.PublicKey) bool) (*Service, error) {
+func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, roots []keys.RootID, member func(ed25519.PublicKey) bool) (*Service, error) {
 	if !manifest.ValidID(id) {
 		return nil, errors.New("invalid network id")
 	}
@@ -69,14 +69,14 @@ func Start(c *core.Core, logger core.Logger, cfg config.Multicast, id string, ro
 	}
 	return s, nil
 }
-func (s *Service) Update(roots []string) error {
+func (s *Service) Update(roots []keys.RootID) error {
 	if err := manifest.ValidateRoots(roots); err != nil {
 		return err
 	}
 	boxes := make([]cipher.AEAD, 0, len(roots))
 	for _, root := range roots {
-		pk, _ := keys.ParsePublic(root)
-		material := append([]byte(label), pk...)
+		id := root.Bytes()
+		material := append([]byte(label), id[:]...)
 		material = append(material, s.id[:]...)
 		key := blake2b.Sum256(material)
 		aead, err := chacha20poly1305.NewX(key[:])
@@ -108,7 +108,7 @@ func (s *Service) encode(port uint16) [][]byte {
 	return result
 }
 
-// decode opens a v2 beacon and decides to dial only a member key other than ours.
+// decode opens a v4 beacon and decides to dial only a member key other than ours.
 func (s *Service) decode(pkt []byte) (uint16, ed25519.PublicKey, bool) {
 	const n = chacha20poly1305.NonceSizeX
 	if len(pkt) != n+plainSize+chacha20poly1305.Overhead {

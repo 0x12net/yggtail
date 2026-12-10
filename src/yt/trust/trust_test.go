@@ -14,10 +14,18 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
-func key(n byte) ed25519.PrivateKey { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, 32)) }
-func signed(t *testing.T, id string, n uint64, roots []string, k ed25519.PrivateKey) []byte {
+func key(n byte) ed25519.PrivateKey     { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, 32)) }
+func node(n byte) *keys.MLDSA65Identity { return root(n ^ 0x80) }
+func root(n byte) *keys.MLDSA65Identity {
+	k, err := keys.NewMLDSA65Identity(bytes.Repeat([]byte{n}, 32))
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+func signed(t *testing.T, id string, n uint64, roots []keys.RootID, k *keys.MLDSA65Identity) []byte {
 	t.Helper()
-	m := manifest.Manifest{Network: manifest.Network{ID: id, Serial: n, BaseDomain: "home"}, RootKeys: roots, Nodes: []manifest.Node{{Name: "nas", Key: keys.PublicHex(key(10))}}, ACL: []manifest.Rule{}}
+	m := manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: id, Serial: n, BaseDomain: "home"}, RootKeys: roots, Nodes: []manifest.Node{{Name: "nas", Key: node(10).IDHex()}}, ACL: []manifest.Rule{}}
 	b, err := manifest.Sign(&m, k)
 	if err != nil {
 		t.Fatal(err)
@@ -27,10 +35,10 @@ func signed(t *testing.T, id string, n uint64, roots []string, k ed25519.Private
 func store(t *testing.T) *Store {
 	t.Helper()
 	dir := t.TempDir()
-	if err := Initialize(dir, "a1b2c3", []string{keys.PublicHex(key(0))}); err != nil {
+	if err := Initialize(dir, "a1b2c3", []keys.RootID{root(0).RootID()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Initialize(dir, "a1b2c3", []string{keys.PublicHex(key(1))}); !errors.Is(err, os.ErrExist) {
+	if err := Initialize(dir, "a1b2c3", []keys.RootID{root(1).RootID()}); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("reinitialization = %v", err)
 	}
 	s, err := Open(dir)
@@ -41,21 +49,21 @@ func store(t *testing.T) *Store {
 }
 func TestAcceptanceAndRotation(t *testing.T) {
 	s := store(t)
-	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	accept := func(n uint64, roots []string, signer byte) {
+	a, b := root(0).RootID(), root(1).RootID()
+	accept := func(n uint64, roots []keys.RootID, signer byte) {
 		t.Helper()
-		if err := s.Accept(signed(t, "a1b2c3", n, roots, key(signer)), ""); err != nil {
+		if err := s.Accept(signed(t, "a1b2c3", n, roots, root(signer)), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	accept(2, []string{a}, 0)
-	for _, raw := range [][]byte{signed(t, "a1b2c3", 1, []string{a}, key(0)), signed(t, "a1b2c3", 2, []string{a}, key(0)), signed(t, "d4e5f6", 3, []string{a}, key(0))} {
+	accept(2, []keys.RootID{a}, 0)
+	for _, raw := range [][]byte{signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0)), signed(t, "d4e5f6", 3, []keys.RootID{a}, root(0))} {
 		if err := s.Accept(raw, ""); err == nil || !s.Rejected(Hash(raw)) {
 			t.Fatal("accepted rollback or foreign id")
 		}
 	}
-	accept(3, []string{a, b}, 0)
-	accept(4, []string{b}, 1)
+	accept(3, []keys.RootID{a, b}, 0)
+	accept(4, []keys.RootID{b}, 1)
 	reopened, err := Open(s.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -64,21 +72,21 @@ func TestAcceptanceAndRotation(t *testing.T) {
 	if len(state.RootKeys) != 1 || state.RootKeys[0] != b || m.Network.Serial != 4 || len(raw) == 0 {
 		t.Fatal(state, m)
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 5, []string{a}, key(0)), ""); err == nil {
+	if err := s.Accept(signed(t, "a1b2c3", 5, []keys.RootID{a}, root(0)), ""); err == nil {
 		t.Fatal("accepted removed root")
 	}
 }
 func TestMissedRotation(t *testing.T) {
 	s := store(t)
-	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	member, stranger := keys.PublicHex(key(10)), keys.PublicHex(key(11))
+	a, b := root(0).RootID(), root(1).RootID()
+	member, stranger := node(10).IDHex(), node(11).IDHex()
 	s.now = func() time.Time { return time.Unix(100, 0) }
-	raw := signed(t, "a1b2c3", 3, []string{b}, key(1))
+	raw := signed(t, "a1b2c3", 3, []keys.RootID{b}, root(1))
 	if err := s.Accept(raw, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() != nil {
 		t.Fatal("recorded without a manifest", err)
 	}
 	s.rejected = nil
-	if err := s.Accept(signed(t, "a1b2c3", 1, []string{a}, key(0)), ""); err != nil {
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, from := range []string{"", stranger} {
@@ -90,10 +98,10 @@ func TestMissedRotation(t *testing.T) {
 		t.Fatal("accepted unknown signer")
 	}
 	missed := s.Missed()
-	if missed == nil || missed.Serial != 3 || missed.From != "nas" || len(missed.SignerFPs) != 1 || missed.SignerFPs[0] != keys.Fingerprint(key(1).Public().(ed25519.PublicKey)) {
+	if missed == nil || missed.Serial != 3 || missed.From != "nas" || len(missed.SignerFPs) != 1 || missed.SignerFPs[0] != keys.RootFingerprint(root(1).RootID()) {
 		t.Fatalf("record = %+v", missed)
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 2, []string{a, b}, key(0)), ""); err != nil || s.Missed() == nil {
+	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{a, b}, root(0)), ""); err != nil || s.Missed() == nil {
 		t.Fatal("record cleared by a lower serial", err)
 	}
 	if s.Rejected(Hash(raw)) {
@@ -109,22 +117,25 @@ func TestMissedRotation(t *testing.T) {
 // that is not newer is reported as such and not cached.
 func TestAcceptPushed(t *testing.T) {
 	s := store(t)
-	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	if err := s.AcceptPushed(signed(t, "a1b2c3", 2, []string{a}, key(0))); err != nil {
+	a, b := root(0).RootID(), root(1).RootID()
+	if err := s.AcceptPushed(signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))); err != nil {
 		t.Fatal(err)
 	}
-	old := signed(t, "a1b2c3", 2, []string{a}, key(0))
+	old := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))
 	for range 2 {
 		if err := s.AcceptPushed(old); !errors.Is(err, ErrNotNewer) || s.Rejected(Hash(old)) {
 			t.Fatal("not newer:", err)
 		}
 	}
-	rotated := signed(t, "a1b2c3", 3, []string{b}, key(1))
-	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) || !s.Rejected(Hash(rotated)) || s.Missed() != nil {
+	rotated := signed(t, "a1b2c3", 3, []keys.RootID{b}, root(1))
+	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) || s.Rejected(Hash(rotated)) || s.Missed() != nil {
 		t.Fatal("unknown signer:", err, s.Missed())
 	}
-	if err := s.Accept(rotated, keys.PublicHex(key(10))); err == nil || s.Missed() == nil || s.Missed().Serial != 3 {
+	if err := s.Accept(rotated, node(10).IDHex()); err == nil || s.Missed() == nil || s.Missed().Serial != 3 {
 		t.Fatal("member relay after a push not recorded:", err, s.Missed())
+	}
+	if !s.Rejected(Hash(rotated)) {
+		t.Fatal("envelope relayed by a member is fetched again")
 	}
 }
 
@@ -145,10 +156,10 @@ func TestCacheBounds(t *testing.T) {
 }
 func TestRestartAfterRotation(t *testing.T) {
 	s := store(t)
-	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	for n, roots := range [][]string{{a}, {b}} {
+	a, b := root(0).RootID(), root(1).RootID()
+	for n, roots := range [][]keys.RootID{{a}, {b}} {
 		// The second manifest is signed only by the root it removes.
-		if err := s.Accept(signed(t, "a1b2c3", uint64(n+1), roots, key(0)), ""); err != nil {
+		if err := s.Accept(signed(t, "a1b2c3", uint64(n+1), roots, root(0)), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,18 +168,18 @@ func TestRestartAfterRotation(t *testing.T) {
 		t.Fatal(err, reopened.Ignored())
 	}
 	state, m, _ := reopened.Snapshot()
-	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 2 || m.Nodes[0].Key != keys.PublicHex(key(10)) {
+	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 2 || m.Nodes[0].Key != node(10).IDHex() {
 		t.Fatal(state, m)
 	}
 }
 func TestCrashBetweenWrites(t *testing.T) {
 	s := store(t)
-	a, b := keys.PublicHex(key(0)), keys.PublicHex(key(1))
-	if err := s.Accept(signed(t, "a1b2c3", 1, []string{a}, key(0)), ""); err != nil {
+	a, b := root(0).RootID(), root(1).RootID()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
 		t.Fatal(err)
 	}
 	// trust.json of serial 2 is durable, manifest.signed is still serial 1.
-	data, _ := json.Marshal(State{V: 1, ID: "a1b2c3", RootKeys: []string{b}})
+	data, _ := json.Marshal(State{V: Version, ID: "a1b2c3", RootKeys: []keys.RootID{b}})
 	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -180,18 +191,18 @@ func TestCrashBetweenWrites(t *testing.T) {
 	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 1 {
 		t.Fatal(state, m)
 	}
-	if err := reopened.Accept(signed(t, "a1b2c3", 2, []string{b}, key(1)), ""); err != nil {
+	if err := reopened.Accept(signed(t, "a1b2c3", 2, []keys.RootID{b}, root(1)), ""); err != nil {
 		t.Fatal(err)
 	}
 }
 func TestFailedManifestWrite(t *testing.T) {
 	s := store(t)
-	b := keys.PublicHex(key(1))
+	b := root(1).RootID()
 	dst := filepath.Join(s.dir, "manifest.signed")
 	if err := os.Mkdir(dst, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 2, []string{b}, key(0)), ""); err == nil {
+	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{b}, root(0)), ""); err == nil {
 		t.Fatal("write should fail")
 	}
 	// Memory matches disk: new roots, no manifest.
@@ -210,9 +221,9 @@ func TestFailedManifestWrite(t *testing.T) {
 	}
 }
 func TestIgnoredManifest(t *testing.T) {
-	a := keys.PublicHex(key(0))
-	good := signed(t, "a1b2c3", 1, []string{a}, key(0))
-	for _, raw := range [][]byte{good[:len(good)/2], signed(t, "d4e5f6", 1, []string{a}, key(0))} {
+	a := root(0).RootID()
+	good := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
+	for _, raw := range [][]byte{good[:len(good)/2], signed(t, "d4e5f6", 1, []keys.RootID{a}, root(0))} {
 		s := store(t)
 		if err := os.WriteFile(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
 			t.Fatal(err)
@@ -232,12 +243,12 @@ func TestIgnoredManifest(t *testing.T) {
 // alone, without validating the payload.
 func TestRelayedSignatureFirst(t *testing.T) {
 	s := store(t)
-	member := keys.PublicHex(key(10))
-	if err := s.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+	member := node(10).IDHex()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0)), ""); err != nil {
 		t.Fatal(err)
 	}
-	invalid := []byte(`{"network":{"id":"a1b2c3","serial":5},"nodes":"not a list"}`)
-	raw, err := manifest.SignEnvelope(manifest.ManifestContext, invalid, key(1))
+	invalid := []byte(`{"v":3,"network":{"id":"a1b2c3","serial":5},"nodes":"not a list"}`)
+	raw, err := manifest.SignRootEnvelope(invalid, root(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +259,7 @@ func TestRelayedSignatureFirst(t *testing.T) {
 		t.Fatalf("missed rotation %+v", m)
 	}
 	// Signed by the trusted root but invalid: a validation error, nothing recorded.
-	other, err := manifest.SignEnvelope(manifest.ManifestContext, []byte(`{"network":{"id":"a1b2c3","serial":6},"nodes":"x"}`), key(0))
+	other, err := manifest.SignRootEnvelope([]byte(`{"v":3,"network":{"id":"a1b2c3","serial":6},"nodes":"x"}`), root(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,10 +268,10 @@ func TestRelayedSignatureFirst(t *testing.T) {
 	}
 	// A foreign network id under an unknown signer records nothing.
 	s2 := store(t)
-	if err := s2.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+	if err := s2.Accept(signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0)), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s2.Accept(signed(t, "ffffff", 9, []string{keys.PublicHex(key(1))}, key(1)), member); !errors.Is(err, manifest.ErrUnknownSigner) || s2.Missed() != nil {
+	if err := s2.Accept(signed(t, "ffffff", 9, []keys.RootID{root(1).RootID()}, root(1)), member); !errors.Is(err, manifest.ErrUnknownSigner) || s2.Missed() != nil {
 		t.Fatalf("foreign id: %v, missed %+v", err, s2.Missed())
 	}
 }
@@ -269,11 +280,11 @@ func TestRelayedSignatureFirst(t *testing.T) {
 // solely by push is judged again when a member relays it.
 func TestRepeatedRelayHitsCache(t *testing.T) {
 	s := store(t)
-	member := keys.PublicHex(key(10))
-	if err := s.Accept(signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(0))}, key(0)), ""); err != nil {
+	member := node(10).IDHex()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0)), ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range [][]byte{signed(t, "ffffff", 9, []string{keys.PublicHex(key(1))}, key(1)), signed(t, "a1b2c3", 1, []string{keys.PublicHex(key(1))}, key(1))} {
+	for _, raw := range [][]byte{signed(t, "ffffff", 9, []keys.RootID{root(1).RootID()}, root(1)), signed(t, "a1b2c3", 1, []keys.RootID{root(1).RootID()}, root(1))} {
 		if err := s.Accept(raw, member); !errors.Is(err, manifest.ErrUnknownSigner) {
 			t.Fatalf("first relay: %v", err)
 		}
@@ -281,7 +292,7 @@ func TestRepeatedRelayHitsCache(t *testing.T) {
 			t.Fatalf("second relay bypassed the cache: %v", err)
 		}
 	}
-	rotated := signed(t, "a1b2c3", 3, []string{keys.PublicHex(key(1))}, key(1))
+	rotated := signed(t, "a1b2c3", 3, []keys.RootID{root(1).RootID()}, root(1))
 	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) {
 		t.Fatal(err)
 	}
@@ -290,5 +301,69 @@ func TestRepeatedRelayHitsCache(t *testing.T) {
 	}
 	if err := s.Accept(rotated, member); err == nil || err.Error() != "previously rejected envelope" {
 		t.Fatalf("second relay after push bypassed the cache: %v", err)
+	}
+}
+
+func TestLegacyRootFormatsRejected(t *testing.T) {
+	dir := t.TempDir()
+	legacy := keys.RootID(keys.PublicHex(key(0)))
+	if err := AtomicWrite(filepath.Join(dir, "trust.json"), []byte(`{"v":1,"id":"a1b2c3","root_keys":["`+legacy.String()+`"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("legacy trust state was read as root IDs")
+	}
+	if err := AtomicWrite(filepath.Join(dir, "trust.json"), []byte(`{"v":2,"id":"a1b2c3","root_keys":["`+root(0).IDHex()+`"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Fatal("transitional trust state accepted")
+	}
+
+	// Even a v2 trust state with the same textual value cannot make an old
+	// Ed25519 manifest envelope acceptable as an ML-DSA root signature.
+	if err := os.Remove(filepath.Join(dir, "trust.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Initialize(dir, "a1b2c3", []keys.RootID{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"network":{"id":"a1b2c3","serial":1}}`)
+	old, err := json.Marshal(manifest.Envelope{V: 1, Payload: payload, Sigs: []manifest.Signature{{Key: string(legacy), Sig: ed25519.Sign(key(0), append([]byte("yggtail-manifest-v1\x00"), payload...))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accept(old, ""); err == nil {
+		t.Fatal("legacy manifest envelope accepted")
+	}
+}
+
+func TestMissedRotationRequiresValidUnknownSignature(t *testing.T) {
+	s := store(t)
+	member := node(10).IDHex()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	valid := signed(t, "a1b2c3", 2, []keys.RootID{root(1).RootID()}, root(1))
+	e, err := manifest.ParseEnvelope(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Sigs[0].Sig[0] ^= 1
+	forged, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Accept(forged, member); err == nil || s.Missed() != nil {
+			t.Fatal("invalid unknown signature recorded as missed rotation", err)
+		}
+	}
+	if err := s.Accept(valid, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() == nil {
+		t.Fatal("valid unknown signature was not recorded", err)
 	}
 }

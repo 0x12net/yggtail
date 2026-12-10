@@ -2,9 +2,9 @@
 package endpoints
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
@@ -22,11 +22,13 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 	"golang.org/x/sys/unix"
 )
 
-const Context = "yggtail-endpoint-v1"
-const MaxRecord = 6 * 1024
+const Context = "yggtail-endpoint-v2"
+const Version = 2
+const MaxRecord = wirelimits.MaxEndpointRecord
 
 type Record struct {
 	V         int      `json:"v"`
@@ -85,7 +87,7 @@ func Valid(raw string) bool {
 func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
 	var r Record
 	if len(raw) > MaxRecord {
-		return r, errors.New("endpoint record exceeds 6 KiB")
+		return r, fmt.Errorf("endpoint record exceeds %d bytes", MaxRecord)
 	}
 	e, err := manifest.ParseEnvelope(raw)
 	if err != nil {
@@ -94,7 +96,10 @@ func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
 	if err = json.Unmarshal(e.Payload, &r); err != nil {
 		return r, err
 	}
-	if r.V != 1 || r.ID != id || !member(r.Key) || r.Seq == 0 || r.Endpoints == nil || len(r.Endpoints) > 16 || len(e.Sigs) != 1 {
+	if _, err := keys.ParseNodeID(r.Key); err != nil {
+		return r, err
+	}
+	if r.V != Version || r.ID != id || !member(r.Key) || r.Seq == 0 || r.Endpoints == nil || len(r.Endpoints) > wirelimits.MaxEndpoints || len(e.Sigs) != 1 {
 		return r, errors.New("invalid endpoint identity, sequence or address list")
 	}
 	if !slices.Contains([]string{"none", "cone", "symmetric", "unknown"}, r.NAT) {
@@ -106,7 +111,10 @@ func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
 	r.Endpoints = slices.DeleteFunc(r.Endpoints, func(s string) bool { return !Valid(s) })
 	return r, nil
 }
-func Issue(dir, id string, key ed25519.PrivateKey, uris []string, nat string, punch bool) (Record, []byte, error) {
+func Issue(dir, id string, key *keys.MLDSA65Identity, uris []string, nat string, punch bool) (Record, []byte, error) {
+	if key == nil || len(uris) > wirelimits.MaxEndpoints {
+		return Record{}, nil, errors.New("invalid endpoint identity or address list")
+	}
 	path := filepath.Join(dir, "seq")
 	var prev uint64
 	b, err := os.ReadFile(path)
@@ -121,7 +129,7 @@ func Issue(dir, id string, key ed25519.PrivateKey, uris []string, nat string, pu
 	if prev == math.MaxUint64 {
 		return Record{}, nil, errors.New("endpoint sequence exhausted")
 	}
-	r := Record{V: 1, ID: id, Key: keys.PublicHex(key), Seq: max(prev+1, uint64(time.Now().UnixMilli())), Endpoints: uris, NAT: nat, Punch: punch}
+	r := Record{V: Version, ID: id, Key: key.IDHex(), Seq: max(prev+1, uint64(time.Now().UnixMilli())), Endpoints: uris, NAT: nat, Punch: punch}
 	if r.Endpoints == nil {
 		r.Endpoints = []string{}
 	}
@@ -134,7 +142,7 @@ func Issue(dir, id string, key ed25519.PrivateKey, uris []string, nat string, pu
 		return r, nil, err
 	}
 	if len(raw) > MaxRecord {
-		return r, nil, errors.New("endpoint record exceeds 6 KiB")
+		return r, nil, fmt.Errorf("endpoint record exceeds %d bytes", MaxRecord)
 	}
 	err = statefile.Write(path, []byte(strconv.FormatUint(r.Seq, 10)+"\n"), 0600)
 	return r, raw, err
@@ -212,7 +220,7 @@ func Collect(advertise, listeners, mappings, observed []string, local []netip.Ad
 	ports := map[string]string{}
 	source := "advertise"
 	add := func(s string) {
-		if len(result) < 16 && !seen[s] && Valid(s) {
+		if len(result) < wirelimits.MaxEndpoints && !seen[s] && Valid(s) {
 			result = append(result, Endpoint{s, source, Scope(s)})
 			seen[s] = true
 		}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"math"
@@ -20,15 +19,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (c cli) loadKey(path string) (ed25519.PrivateKey, error) {
+func (c cli) checkKeyPermissions(path string) error {
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if st.Mode().Perm()&^0600 != 0 {
 		fmt.Fprintf(c.stderr, "Warning: private key %s has permissions wider than 0600\n", path)
 	}
-	return keys.Load(path)
+	return nil
+}
+
+func (c cli) loadKey(path string) (*keys.MLDSA65Identity, error) {
+	if err := c.checkKeyPermissions(path); err != nil {
+		return nil, err
+	}
+	return keys.LoadMLDSA65(path)
 }
 
 // createFile installs a complete file without replacing an existing path.
@@ -59,19 +65,20 @@ func syncDir(dir string) error {
 }
 
 func (c cli) keygen(o options) error {
-	key, err := keys.Generate()
+	key, err := keys.GenerateMLDSA65()
 	if err != nil {
 		return err
 	}
-	pem, err := keys.Marshal(key)
+	pem, err := keys.MarshalMLDSA65(key)
 	if err != nil {
 		return err
 	}
-	if err = createFile(o.out, pem, 0600); err != nil {
+	defer clear(pem)
+	if err := createFile(o.out, pem, 0600); err != nil {
 		return err
 	}
-	pub, fp := keys.PublicHex(key), keys.Fingerprint(key.Public().(ed25519.PublicKey))
-	return c.print(o, pub+" "+fp, map[string]string{"key": pub, "fp": fp})
+	id, fp := key.IDHex(), keys.NodeFingerprint(key.ID())
+	return c.print(o, id+" "+fp, map[string]string{"key": id, "fp": fp})
 }
 
 func (c cli) offline(cmd string, o options) error {
@@ -97,7 +104,7 @@ func (c cli) offline(cmd string, o options) error {
 		if err != nil {
 			return negative(err)
 		}
-		return c.signSummary(o, m, raw)
+		return c.signSummary(o, m, raw, m.RootKeys)
 	}
 	sourcePath := filepath.Join(o.dir, "network.hjson")
 	src, err := os.ReadFile(sourcePath)
@@ -293,14 +300,15 @@ func (c cli) initNet(o options) error {
 	root := filepath.Join(o.dir, "root.key")
 	key, err := c.loadKey(root)
 	if errors.Is(err, os.ErrNotExist) {
-		key, err = keys.Generate()
+		key, err = keys.GenerateMLDSA65()
 		if err != nil {
 			return err
 		}
-		pem, err := keys.Marshal(key)
+		pem, err := keys.MarshalMLDSA65(key)
 		if err != nil {
 			return err
 		}
+		defer clear(pem)
 		if err = createFile(root, pem, 0600); err != nil {
 			return err
 		}
@@ -308,7 +316,7 @@ func (c cli) initNet(o options) error {
 		return err
 	}
 	all := []string{"*"}
-	m := manifest.Manifest{Network: manifest.Network{ID: id, BaseDomain: domain}, RootKeys: []string{keys.PublicHex(key)}, Nodes: []manifest.Node{}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
+	m := manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: id, BaseDomain: domain}, RootKeys: []keys.RootID{key.RootID()}, Nodes: []manifest.Node{}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
 	raw, err := marshalNetworkSource(m)
 	if err != nil {
 		return err
@@ -319,7 +327,7 @@ func (c cli) initNet(o options) error {
 	if err = createFile(filepath.Join(o.dir, "admin.hjson"), []byte(config.AdminTemplate), 0600); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	fp := keys.Fingerprint(key.Public().(ed25519.PublicKey))
+	fp := keys.RootFingerprint(key.RootID())
 	return c.print(o, "Network "+id+", root "+fp, map[string]string{"id": id, "root_fp": fp})
 }
 
@@ -331,18 +339,18 @@ func editRoots(cmd string, n *hjson.Node, arg string) error {
 		return errors.New("root_keys must be an array")
 	}
 	i := -1
-	var roots []string
+	var roots []keys.RootID
 	for j := 0; j < n.Len(); j++ {
 		s, ok := n.NI(j).Value.(string)
 		if !ok {
 			return errors.New("invalid root_keys")
 		}
-		pub, err := keys.ParsePublic(s)
+		id, err := keys.ParseRootID(s)
 		if err != nil {
 			return err
 		}
-		roots = append(roots, s)
-		if arg == s || arg == keys.Fingerprint(pub) {
+		roots = append(roots, id)
+		if arg == s || arg == keys.RootFingerprint(id) {
 			if i != -1 {
 				return errors.New("ambiguous root key selector")
 			}
@@ -350,10 +358,14 @@ func editRoots(cmd string, n *hjson.Node, arg string) error {
 		}
 	}
 	if cmd == "net root add" {
-		if err := manifest.ValidateRoots(append(roots, arg)); err != nil {
+		id, err := keys.ParseRootID(arg)
+		if err != nil {
 			return err
 		}
-		return n.Append(arg)
+		if err := manifest.ValidateRoots(append(roots, id)); err != nil {
+			return err
+		}
+		return n.Append(id.String())
 	}
 	if i == -1 {
 		return errors.New("root key not found")
@@ -400,7 +412,7 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	if len(files) == 0 {
 		files = []string{filepath.Join(o.dir, "root.key")}
 	}
-	var signers []ed25519.PrivateKey
+	var signers []*keys.MLDSA65Identity
 	for _, p := range files {
 		k, err := c.loadKey(p)
 		if err != nil {
@@ -418,29 +430,25 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	if err = statefile.Write(path, raw, 0600); err != nil {
 		return err
 	}
-	return c.signSummary(o, m, raw)
+	roots := make([]keys.RootID, len(signers))
+	for i, signer := range signers {
+		roots[i] = signer.RootID()
+	}
+	return c.signSummary(o, m, raw, roots)
 }
 
-func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte) error {
-	e, err := manifest.ParseEnvelope(raw)
+func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte, roots []keys.RootID) error {
+	e, err := manifest.ParseManifestEnvelope(raw)
 	if err != nil {
 		return err
 	}
-	var roots []string
-	for _, sig := range e.Sigs {
-		roots = append(roots, sig.Key)
-	}
-	signers, err := e.Signers(manifest.ManifestContext, roots)
+	signers, err := e.RootSigners(roots)
 	if err != nil {
 		return err
 	}
 	var fps []string
-	for _, key := range signers {
-		pub, err := keys.ParsePublic(key)
-		if err != nil {
-			return err
-		}
-		fps = append(fps, keys.Fingerprint(pub))
+	for _, id := range signers {
+		fps = append(fps, keys.RootFingerprint(id))
 	}
 	return c.print(o, fmt.Sprintf("Serial %d, signed by %s", m.Network.Serial, strings.Join(fps, ", ")), map[string]any{"serial": m.Network.Serial, "signers": fps})
 }

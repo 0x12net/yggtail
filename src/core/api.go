@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	iwt "github.com/Arceliar/ironwood/types"
 	"github.com/Arceliar/phony"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 
-	"github.com/Arceliar/ironwood/network"
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/network"
 )
 
 type SelfInfo struct {
@@ -233,6 +233,8 @@ func (c *Core) RemovePeer(u *url.URL, sintf string) error {
 func (c *Core) CallPeer(u *url.URL, sintf string) error {
 	return c.links.add(u, sintf, linkTypeEphemeral)
 }
+
+func (c *Core) NodeID() iwt.NodeID { return iwt.NodeID(c.public) }
 
 func (c *Core) PublicKey() ed25519.PublicKey {
 	return c.public

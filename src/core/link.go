@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"io"
 	"net"
 	"net/url"
@@ -184,7 +185,7 @@ func (l *links) add(u *url.URL, sintf string, linkType linkType) error {
 		}
 		for _, pubkey := range u.Query()["key"] {
 			sigPub, err := hex.DecodeString(pubkey)
-			if err != nil {
+			if err != nil || l.core.inlineIdentity() && (len(sigPub) != 32 || pubkey != strings.ToLower(pubkey)) {
 				retErr = ErrLinkPinnedKeyInvalid
 				return
 			}
@@ -448,6 +449,10 @@ func (l *links) remove(u *url.URL, sintf string, _ linkType) error {
 }
 
 func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) {
+	// yggtail: post-quantum overlay links require a TLS channel.
+	if !l.core.encryptedLinkScheme(strings.ToLower(u.Scheme)) {
+		return nil, ErrLinkUnrecognisedSchema
+	}
 	uri := *u // yggtail: the caller may reuse its URL after binding.
 	u = &uri
 	var protocol linkProtocol
@@ -585,6 +590,9 @@ func (l *links) connect(ctx context.Context, u *url.URL, info linkInfo, options 
 }
 
 func (l *links) dialerFor(u *url.URL) (linkProtocol, error) {
+	if !l.core.encryptedLinkScheme(strings.ToLower(u.Scheme)) {
+		return nil, ErrLinkUnrecognisedSchema
+	}
 	var dialer linkProtocol
 	switch strings.ToLower(u.Scheme) {
 	case "tcp":
@@ -618,7 +626,7 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 			return fmt.Errorf("failed to generate handshake nonce: %w", err)
 		}
 	}
-	metaBytes, err := meta.encode(l.core.secret, options.password)
+	metaBytes, err := meta.encodeIdentity(l.core.identity, options.password)
 	if err != nil {
 		return fmt.Errorf("failed to generate handshake: %w", err)
 	}
@@ -634,7 +642,7 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	}
 	ours := meta
 	meta = version_metadata{}
-	if err := meta.decode(conn, options.password); err != nil {
+	if err := meta.decodeIdentity(conn, options.password, l.core.identity.Suite()); err != nil {
 		_ = conn.Close()
 		return err
 	}
@@ -711,6 +719,13 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 		success()
 	}
 
+	// yggtail: publish authenticated admitted neighbors without querying routing actors.
+	if l.core.sessionPolicy != nil {
+		id := iwt.NodeID(meta.publicKey)
+		inbound := linkType == linkTypeIncoming
+		l.core.updateSessionNeighbor(id, inbound, 1)
+		defer l.core.updateSessionNeighbor(id, inbound, -1)
+	}
 	err = l.core.HandleConn(meta.publicKey, conn, priority)
 	switch err {
 	case io.EOF, net.ErrClosed, nil:
@@ -733,7 +748,11 @@ func (l *links) findSuitableIP(url *url.URL, sintf string, fn func(hostname stri
 	if err != nil {
 		return nil, err
 	}
-	resp, err := lookupIP(host) // yggtail: replaceable in tests
+	lookup := net.LookupIP
+	if l.core.config.lookupIP != nil {
+		lookup = l.core.config.lookupIP
+	} // yggtail: per-instance test resolver.
+	resp, err := lookup(host)
 	if err != nil {
 		return nil, err
 	}

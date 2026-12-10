@@ -12,8 +12,8 @@ yggtail is built on the networking core of
 ## How it works
 
 - The administrator keeps a **root key** and signs the manifest: members,
-  names, tags, access rules and DNS. Every node trusts that root key and
-  accepts only manifests it signed.
+  names, tags, access rules and DNS. Every node trusts that root key (there
+  may be several) and accepts only manifests it signed.
 - A machine joins with an **invite**: an encrypted file with the signed
   manifest inside. The new node brings the manifest that lists it into the
   network itself, so adding a node needs no other step.
@@ -21,7 +21,7 @@ yggtail is built on the networking core of
   key that is not in the manifest never gets a link. Traffic finds its way
   through other members when two nodes cannot reach each other directly.
 - Every node gets a stable address in the network's own `fd<id>::/32` range,
-  derived from its key, and a name under the network's domain.
+  derived from its node ID, and a name under the network's domain.
 
 A picture of the whole system is in
 [section 1.5 of the specification](docs/spec/01-goal.md#15-overview).
@@ -32,6 +32,10 @@ A picture of the whole system is in
   points; one reachable member is enough to bring others in.
 - **Signed membership.** Several root keys, root key rotation, node removal
   that typically takes effect across the network within seconds.
+- **Post-quantum protection.** ML-DSA-65 root and node authentication,
+  TLS 1.3 and QUIC with X25519MLKEM768, and authenticated end-to-end
+  X25519 + ML-KEM-768 sessions with ChaCha20-Poly1305 traffic protection.
+  Relays hold no endpoint session keys.
 - **Getting through NAT.** Address discovery through neighbors, UPnP and
   NAT-PMP port mapping, UDP hole punching, relaying through members.
 - **LAN discovery.** Encrypted multicast beacons: outsiders on the LAN see
@@ -63,7 +67,7 @@ still change without compatibility until the first release.
 
 ## Getting started
 
-Build the single binary (daemon and CLI) with Go 1.26 or later:
+Build the single binary (daemon and CLI) with Go 1.27 or later:
 
 ```sh
 go build ./cmd/yggtail
@@ -85,8 +89,9 @@ the service.
 ## Relation to Yggdrasil
 
 yggtail is a fork of yggdrasil-go. It keeps the upstream link layer and
-the Ironwood routing and adds everything above them in its own packages; the
-changes to upstream code are small and listed in
+routing, with Ironwood copied into the tree, and adds its own node identities,
+end-to-end sessions and everything above them. The changes to upstream code
+are listed in
 [section 11 of the specification](docs/spec/11-core-changes.md), so the fork
 stays mergeable. A yggtail network is closed and does not interoperate with
 regular Yggdrasil nodes. The upstream `yggdrasil`, `yggdrasilctl` and

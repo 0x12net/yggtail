@@ -18,23 +18,27 @@ import (
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/acl"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"golang.org/x/crypto/ssh"
 )
 
 func aclFixture() (*manifest.Manifest, []string) {
-	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", Serial: 1, BaseDomain: "lab.test"}, ACL: []manifest.Rule{{From: []string{"client"}, To: []string{"server"}, Ports: []string{"tcp/2201", "tcp/2202"}}}}
+	m := &manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: "a1b2c3", Serial: 1, BaseDomain: "lab.test"}, ACL: []manifest.Rule{{From: []string{"client"}, To: []string{"server"}, Ports: []string{"tcp/2201", "tcp/2202"}}}}
 	var ips []string
 	for i, name := range []string{"server", "client", "root"} {
 		var seed [32]byte
 		seed[0] = byte(i)
-		k := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+		identity, err := keys.NewMLDSA65Identity(seed[:])
+		if err != nil {
+			panic(err)
+		}
 		if name == "root" {
-			m.RootKeys = []string{hex.EncodeToString(k)}
+			m.RootKeys = []keys.RootID{identity.RootID()}
 			continue
 		}
-		m.Nodes = append(m.Nodes, manifest.Node{Name: name, Key: hex.EncodeToString(k)})
-		a, _ := manifest.NodeAddr("a1b2c3", k)
+		m.Nodes = append(m.Nodes, manifest.Node{Name: name, Key: identity.IDHex()})
+		a, _ := manifest.NodeAddr("a1b2c3", identity.NodeBytes())
 		ips = append(ips, a.String())
 	}
 	return m, ips

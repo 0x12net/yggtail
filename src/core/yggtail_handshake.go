@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"fmt"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"io"
 	"net"
 )
@@ -22,7 +23,10 @@ const (
 	// high bit never collides with an upstream minor version, so upstream nodes
 	// and yggtail builds without the handshake reject the version (and are
 	// rejected) before any proof is exchanged.
-	authProtocolVersionMinor = ProtocolVersionMinor | 0x8000
+	authProtocolVersionMinor  = ProtocolVersionMinor | 0x8000
+	mlDSAProtocolVersionMinor = ProtocolVersionMinor | 0xC000
+	mlDSALinkContext          = "yggtail-link-v2"
+	mlDSALinkBindingLabel     = "EXPORTER-yggtail-link-v2"
 )
 
 const ErrHandshakeMissingNonce = handshakeError("remote side did not send a handshake nonce")
@@ -31,19 +35,20 @@ const ErrLinkTooManyInbound = linkError("too many inbound links for this key")
 
 func (c *Core) baseMetadata() version_metadata {
 	m := version_getBaseMetadata()
-	if c.authHandshake {
+	if c.inlineIdentity() {
+		m.minorVer = mlDSAProtocolVersionMinor
+	} else if c.authHandshake {
 		m.minorVer = authProtocolVersionMinor
 	}
 	return m
 }
 
-// linkBinding returns a TLS exporter of the link's channel, so a proof made for
+// linkBindingForIdentity returns a TLS exporter of the link's channel, so a proof made for
 // one TLS session is useless in any other. Transports without TLS bind to zeros.
-func linkBinding(conn net.Conn) ([]byte, error) {
+func linkBindingForIdentity(conn net.Conn, label string, requireHybrid bool, suite types.IdentitySuite, peer *version_metadata) ([]byte, error) {
 	var state tls.ConnectionState
 	switch c := conn.(type) {
 	case *tls.Conn:
-		// A server-side conn handshakes lazily; the exporter needs it finished.
 		if err := c.Handshake(); err != nil {
 			return nil, err
 		}
@@ -51,14 +56,33 @@ func linkBinding(conn net.Conn) ([]byte, error) {
 	case *linkQUICStream:
 		state = c.Conn.ConnectionState().TLS
 	default:
+		if requireHybrid {
+			return nil, ErrHandshakeInvalidProof
+		}
 		return make([]byte, linkBindingSize), nil
 	}
-	return state.ExportKeyingMaterial(linkBindingLabel, nil, linkBindingSize)
+	if requireHybrid {
+		if state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768 {
+			return nil, ErrHandshakeInvalidProof
+		}
+		// A dialer sees the listener's certificate. Its pinned node ID must
+		// agree with the authenticated metadata; clients prove their identity
+		// with the exporter-bound signature instead of a client certificate.
+		if peer != nil {
+			if len(state.PeerCertificates) == 0 {
+				return nil, ErrHandshakeInvalidProof
+			}
+			if err := checkIdentityCertificate(state.PeerCertificates[0], suite, types.NodeID(peer.publicKey)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return state.ExportKeyingMaterial(label, nil, linkBindingSize)
 }
 
-func linkProofMessage(role byte, binding []byte, dialer, listener *version_metadata) []byte {
-	msg := make([]byte, 0, len(linkProofContext)+2+linkBindingSize+2*linkNonceSize+2*ed25519.PublicKeySize)
-	msg = append(msg, linkProofContext...)
+func linkProofMessageContext(context string, role byte, binding []byte, dialer, listener *version_metadata) []byte {
+	msg := make([]byte, 0, len(context)+2+linkBindingSize+2*linkNonceSize+2*ed25519.PublicKeySize)
+	msg = append(msg, context...)
 	msg = append(msg, 0, role)
 	msg = append(msg, binding...)
 	msg = append(msg, dialer.nonce...)
@@ -74,7 +98,16 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 	if len(theirs.nonce) != linkNonceSize {
 		return ErrHandshakeMissingNonce
 	}
-	binding, err := linkBinding(conn.Conn)
+	suite := l.core.identity.Suite()
+	context, label := linkProofContext, linkBindingLabel
+	var peerCertificate *version_metadata
+	if l.core.inlineIdentity() {
+		context, label = mlDSALinkContext, mlDSALinkBindingLabel
+		if !inbound {
+			peerCertificate = theirs
+		}
+	}
+	binding, err := linkBindingForIdentity(conn.Conn, label, l.core.inlineIdentity(), suite, peerCertificate)
 	if err != nil {
 		return fmt.Errorf("channel binding: %w", err)
 	}
@@ -82,14 +115,20 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 	if inbound {
 		dialer, listener, role = theirs, ours, 1
 	}
-	proof := ed25519.Sign(l.core.secret, linkProofMessage(role, binding, dialer, listener))
-	if _, err := conn.Write(proof); err != nil {
+	proof := l.core.identity.Sign(context, linkProofMessageContext(context, role, binding, dialer, listener))
+	if len(proof) != suite.SignatureSize() {
+		return ErrHandshakeInvalidProof
+	}
+	if n, err := conn.Write(proof); err != nil || n != len(proof) {
+		if err == nil {
+			err = io.ErrShortWrite
+		}
 		return fmt.Errorf("write handshake proof: %w", err)
 	}
 	if _, err := io.ReadFull(conn, proof); err != nil {
 		return fmt.Errorf("read handshake proof: %w", err)
 	}
-	if !ed25519.Verify(theirs.publicKey, linkProofMessage(1-role, binding, dialer, listener), proof) {
+	if !suite.Verify(types.NodeID(theirs.publicKey), theirs.signerPublic(), context, linkProofMessageContext(context, 1-role, binding, dialer, listener), proof) {
 		return ErrHandshakeInvalidProof
 	}
 	return nil

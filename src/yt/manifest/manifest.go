@@ -13,16 +13,20 @@ import (
 	"strings"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 )
 
-const MaxPayload = 40 * 1024
+const MaxPayload = wirelimits.MaxManifestPayload
+const Version = 3
 
 type Manifest struct {
-	Network  Network  `json:"network"`
-	RootKeys []string `json:"root_keys"`
-	Nodes    []Node   `json:"nodes"`
-	ACL      []Rule   `json:"acl"`
+	V        int           `json:"v"`
+	Network  Network       `json:"network"`
+	RootKeys []keys.RootID `json:"root_keys"`
+	Nodes    []Node        `json:"nodes"`
+	ACL      []Rule        `json:"acl"`
 }
 type Network struct {
 	ID          string   `json:"id"`
@@ -93,7 +97,7 @@ func NodeAddr(id string, key ed25519.PublicKey) (netip.Addr, bool) {
 	if !ok || len(key) != ed25519.PublicKeySize {
 		return netip.Addr{}, false
 	}
-	return netip.AddrFrom16(*nodeAddr(raw, key)), true
+	return netip.AddrFrom16(*nodeAddr(raw, types.NodeID(key))), true
 }
 
 // NodeSubnet returns the /64 of key in network id.
@@ -103,13 +107,13 @@ func NodeSubnet(id string, key ed25519.PublicKey) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	var a [16]byte
-	s := nodeSubnet(raw, key)
+	s := nodeSubnet(raw, types.NodeID(key))
 	copy(a[:], s[:])
 	return netip.PrefixFrom(netip.AddrFrom16(a), 64), true
 }
 
 // Test hooks: collisions cannot be produced with real keys.
-var nodeAddr, nodeSubnet = address.NodeAddr, address.NodeSubnet
+var nodeAddr, nodeSubnet = address.NodeAddrForID, address.NodeSubnetForID
 
 func validDNS(s string) bool {
 	if len(s) > 253 {
@@ -124,14 +128,14 @@ func validDNS(s string) bool {
 }
 func ValidBaseDomain(s string) bool { return validDNS(s) && strings.Count(s, ".") < 10 }
 
-func ValidateRoots(roots []string) error {
-	if len(roots) < 1 || len(roots) > 8 {
+func ValidateRoots(roots []keys.RootID) error {
+	if len(roots) < 1 || len(roots) > wirelimits.MaxSignatures {
 		return errors.New("expected 1 to 8 root keys")
 	}
-	seen := map[string]bool{}
+	seen := map[keys.RootID]bool{}
 	for _, s := range roots {
-		if _, err := keys.ParsePublic(s); err != nil {
-			return fmt.Errorf("invalid root key: %w", err)
+		if _, err := keys.ParseRootID(s.String()); err != nil {
+			return fmt.Errorf("invalid root ID: %w", err)
 		}
 		if seen[s] {
 			return errors.New("duplicate root key")
@@ -142,6 +146,9 @@ func ValidateRoots(roots []string) error {
 }
 
 func (m *Manifest) Validate() ([]string, error) {
+	if m.V != Version {
+		return nil, errors.New("unsupported manifest version")
+	}
 	n := m.Network
 	if !ValidID(n.ID) {
 		return nil, errors.New("network.id must be 6 lowercase hex characters")
@@ -180,7 +187,7 @@ func (m *Manifest) Validate() ([]string, error) {
 	}
 	names, tags, usedKeys := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, r := range m.RootKeys {
-		usedKeys[r] = true
+		usedKeys[r.String()] = true
 	}
 	raw, _ := RawID(n.ID)
 	addrs, subnets := map[address.Address]string{}, map[address.Subnet]string{}
@@ -189,12 +196,12 @@ func (m *Manifest) Validate() ([]string, error) {
 			return nil, fmt.Errorf("invalid or duplicate node name %q", node.Name)
 		}
 		names[node.Name] = true
-		if _, err := keys.ParsePublic(node.Key); err != nil || usedKeys[node.Key] {
-			return nil, fmt.Errorf("invalid or duplicate key for %s", node.Name)
+		nodeID, err := keys.ParseNodeID(node.Key)
+		if err != nil || usedKeys[node.Key] {
+			return nil, fmt.Errorf("invalid or duplicate node ID for %s", node.Name)
 		}
 		usedKeys[node.Key] = true
-		pub, _ := keys.ParsePublic(node.Key)
-		a, s := *nodeAddr(raw, pub), *nodeSubnet(raw, pub)
+		a, s := *nodeAddr(raw, nodeID), *nodeSubnet(raw, nodeID)
 		if other, ok := addrs[a]; ok {
 			return nil, fmt.Errorf("nodes %s and %s have the same address; generate a new key for one of them", other, node.Name)
 		}

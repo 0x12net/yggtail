@@ -13,7 +13,7 @@ The goal is a fork that stays mergeable with upstream without trading design qua
 - Logic goes into new files: new packages under `src/yt`, or `yggtail_*.go` files inside an upstream package when it needs unexported state. Upstream files get only short call sites, options and hooks, so merge conflicts stay small and predictable.
 - Design quality wins over a minimal diff: if a hook would force duplicated logic or a workaround, the upstream code is changed directly, marked and listed.
 - Upstream tests stay green and `cmd/yggdrasil`, `cmd/yggdrasilctl`, `cmd/genkeys` build. Their runtime behavior is not checked manually.
-- Ironwood is not forked; problems found there are reported upstream.
+- The encrypted, network and types packages of Ironwood live in src/ironwood. ORIGIN records the upstream revision. Fork changes follow the same marker rule.
 - Syncing: a periodic `git merge upstream/develop` into `yggtail`, then section 11 is walked as a checklist and the full test suite is run.
 
 ## 3.3. Allowed new dependencies

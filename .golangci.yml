@@ -13,6 +13,68 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    # Findings inherited from the pinned Ironwood revision. Match original source lines.
+    rules:
+      - path: 'src/ironwood/encrypted/crypto\.go$'
+        linters: [unused]
+        source: '^\s*(?:func \(priv \*edPriv\) pub\(\) \*edPub \{|func bytesEqual\(a, b \[\]byte\) bool \{|func bytesPush\(dest, source \[\]byte, offset int\) \(newOffset int\) \{)\s*$'
+      - path: 'src/ironwood/encrypted/packetconn\.go$'
+        linters: [unused]
+        source: '^\s*(?:actor phony\.Inbox)\s*$'
+      - path: 'src/ironwood/encrypted/session\.go$'
+        linters: [errcheck]
+        source: '^\s*(?:info\.mgr\.pc\.PacketConn\.WriteTo\(bs, types\.Addr\(info\.ed\[:\]\)\)|mgr\.pc\.PacketConn\.WriteTo\(bs, types\.Addr\(dest\.asKey\(\)\)\))\s*$'
+      - path: 'src/ironwood/encrypted/session\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:if !\(info\.nextRecvNonce < nonce\) \{|if !\(info\.nextSendNonce < nonce\) \{|if !\(info\.recvNonce < nonce\) \{)\s*$'
+      - path: 'src/ironwood/encrypted/session\.go$'
+        linters: [unused]
+        source: '^\s*(?:ack            \*sessionAck)\s*$'
+      - path: 'src/ironwood/network/bloomfilter\.go$'
+        linters: [errcheck]
+        source: '^\s*(?:b\.filter\.Merge\(f\))\s*$'
+      - path: 'src/ironwood/network/bloomfilter\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:us := b\.filter\.BitSet\(\)\.Bytes\(\)|\} else \{)\s*$'
+      - path: 'src/ironwood/network/bloomfilter\.go$'
+        linters: [unused]
+        source: '^\s*(?:func \(bs \*blooms\) sendMulticast\(from phony\.Actor, packet pqPacket, fromKey publicKey, toKey publicKey\) \{)\s*$'
+      - path: 'src/ironwood/network/bloomfilter_test\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:us := bitset\.Bytes\(\))\s*$'
+      - path: 'src/ironwood/network/core_test\.go$'
+        linters: [errcheck]
+        source: '^\s*(?:conn\.HandleConn\(keyB, linkA, 0\)|defer func\(\) \{ recover\(\) \}\(\)|go a\.HandleConn\(pubB, cA, 0\)|go b\.HandleConn\(pubA, cB, 0\)|here\.HandleConn\(keyA, linkB, 0\)|p\.HandleConn\(keyA, linkB, 0\)|prev\.HandleConn\(keyB, linkA, 0\))\s*$'
+      - path: 'src/ironwood/network/core_test\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:if err != nil \{|msg = msg\[:n\])\s*$'
+      - path: 'src/ironwood/network/crypto\.go$'
+        linters: [unused]
+        source: '^\s*(?:func \(key privateKey\) equal\(comparedKey privateKey\) bool \{)\s*$'
+      - path: 'src/ironwood/network/crypto_test\.go$'
+        linters: [errcheck]
+        source: '^\s*(?:c\.init\(priv\))\s*$'
+      - path: 'src/ironwood/network/debug\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:copy\(info\.Recv\[:\], binfo\.recv\.filter\.BitSet\(\)\.Bytes\(\)\)|copy\(info\.Send\[:\], binfo\.send\.filter\.BitSet\(\)\.Bytes\(\)\))\s*$'
+      - path: 'src/ironwood/network/packetconn\.go$'
+        linters: [unused]
+        source: '^\s*(?:func _type_asserts_\(\) \{)\s*$'
+      - path: 'src/ironwood/network/packetqueue\.go$'
+        linters: [unused]
+        source: '^\s*(?:func \(q \*packetQueue\) peek\(\) \(info pqPacketInfo, ok bool\) \{)\s*$'
+      - path: 'src/ironwood/network/peers\.go$'
+        linters: [errcheck]
+        source: '^\s*(?:m\.peer\.conn\.SetReadDeadline\(time\.Now\(\)\.Add\(m\.peer\.peers\.core\.config\.peerTimeout\)\)|m\.peer\.conn\.SetReadDeadline\(time\.Time\{\}\)|p\.conn\.SetDeadline\(time\.Time\{\}\))\s*$'
+      - path: 'src/ironwood/network/router\.go$'
+        linters: [staticcheck]
+        source: '^\s*(?:\} else if err := tmp\.routerSigRes\.chop\(\&data\); err != nil \{)\s*$'
+      - path: 'src/ironwood/network/router\.go$'
+        linters: [unused]
+        source: '^\s*(?:type routerForget struct \{)\s*$'
+      - path: 'src/ironwood/network/wire\.go$'
+        linters: [unused]
+        source: '^\s*(?:func wireChopBytes\(out \*\[\]byte, data \*\[\]byte, size int\) bool \{)\s*$'
     paths:
       - contrib/
       - misc/

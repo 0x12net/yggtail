@@ -8,10 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+
+	"golang.org/x/crypto/blake2b"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-func codec(t *testing.T, id [3]byte, self byte, member func(ed25519.PublicKey) bool, roots ...string) *Service {
+func codec(t *testing.T, id [3]byte, self byte, member func(ed25519.PublicKey) bool, roots ...keys.RootID) *Service {
 	t.Helper()
 	s := &Service{id: id, ad: append([]byte(label), id[:]...), self: bytes.Repeat([]byte{self}, ed25519.PublicKeySize), member: member}
 	if err := s.Update(roots); err != nil {
@@ -23,7 +26,7 @@ func anyKey(ed25519.PublicKey) bool { return true }
 
 func TestCodecAndRotation(t *testing.T) {
 	const port = 23235
-	a, b := strings.Repeat("12", 32), strings.Repeat("34", 32)
+	a, b := keys.RootID(strings.Repeat("12", 32)), keys.RootID(strings.Repeat("34", 32))
 	id := [3]byte{0xa1, 0xb2, 0xc3}
 	old, rotation, newer, other := codec(t, id, 1, anyKey, a), codec(t, id, 2, anyKey, a, b), codec(t, id, 3, anyKey, b), codec(t, [3]byte{0xa1, 0xb2, 0xc5}, 4, anyKey, a)
 	pkts := rotation.encode(port)
@@ -54,7 +57,7 @@ func TestCodecAndRotation(t *testing.T) {
 			t.Fatal(length)
 		}
 	}
-	if err := old.Update([]string{b}); err != nil {
+	if err := old.Update([]keys.RootID{b}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok := old.decode(original); ok {
@@ -63,7 +66,7 @@ func TestCodecAndRotation(t *testing.T) {
 }
 
 func TestDialDecision(t *testing.T) {
-	root, id := strings.Repeat("12", 32), [3]byte{0xa1, 0xb2, 0xc3}
+	root, id := keys.RootID(strings.Repeat("12", 32)), [3]byte{0xa1, 0xb2, 0xc3}
 	var members [][]byte
 	member := func(k ed25519.PublicKey) bool {
 		for _, m := range members {
@@ -86,7 +89,8 @@ func TestDialDecision(t *testing.T) {
 		t.Fatal("own beacon dialed")
 	}
 
-	// A v1 beacon (version 1, port only) and a v1 plaintext padded to v2 size are ignored.
+	// Legacy plaintext versions are rejected, even when enclosed in a
+	// correctly authenticated current-size packet.
 	box := (*receiver.boxes.Load())[0]
 	seal := func(plain []byte) []byte {
 		nonce := make([]byte, chacha20poly1305.NonceSizeX)
@@ -102,7 +106,36 @@ func TestDialDecision(t *testing.T) {
 	if _, _, ok := receiver.decode(seal(append(v1, sender.self...))); ok {
 		t.Fatal("version 1 accepted")
 	}
-	if _, _, ok := receiver.decode(seal(append(binary.BigEndian.AppendUint16(nil, 2), append([]byte{0, 0}, sender.self...)...))); ok {
+	v2 := binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, 2), 23235)
+	if _, _, ok := receiver.decode(seal(append(v2, sender.self...))); ok {
+		t.Fatal("v2 beacon accepted")
+	}
+	v3 := binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, 3), 23235)
+	if _, _, ok := receiver.decode(seal(append(v3, sender.self...))); ok {
+		t.Fatal("transitional v3 beacon accepted")
+	}
+	// The legacy key/AD label must not authenticate the same textual
+	// 32-byte root value in the new root-ID protocol.
+	const legacyLabel = "yggtail-beacon-v1"
+	rootBytes := root.Bytes()
+	legacyMaterial := append([]byte(legacyLabel), rootBytes[:]...)
+	legacyMaterial = append(legacyMaterial, id[:]...)
+	legacyKey := blake2b.Sum256(legacyMaterial)
+	legacyBox, err := chacha20poly1305.NewX(legacyKey[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, chacha20poly1305.NonceSizeX)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	legacyAD := append([]byte(legacyLabel), id[:]...)
+	legacy := legacyBox.Seal(nonce, nonce, append(v2, sender.self...), legacyAD)
+	if _, _, ok := receiver.decode(legacy); ok {
+		t.Fatal("legacy root derivation accepted")
+	}
+
+	if _, _, ok := receiver.decode(seal(append(binary.BigEndian.AppendUint16(nil, version), append([]byte{0, 0}, sender.self...)...))); ok {
 		t.Fatal("zero port accepted")
 	}
 }

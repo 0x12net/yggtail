@@ -8,14 +8,15 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	iwe "github.com/Arceliar/ironwood/encrypted"
-	iwn "github.com/Arceliar/ironwood/network"
-	iwt "github.com/Arceliar/ironwood/types"
 	"github.com/Arceliar/phony"
 	"github.com/gologme/log"
+	iwe "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/encrypted"
+	iwn "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/network"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/version"
@@ -29,30 +30,36 @@ type Core struct {
 	// guarantee that it will be covered by the mutex
 	phony.Inbox
 	*iwe.PacketConn
-	ctx    context.Context
-	cancel context.CancelFunc
-	secret ed25519.PrivateKey
-	public ed25519.PublicKey
-	links  links
-	proto  protoHandler
-	log    Logger
-	config struct {
+	ctx               context.Context
+	cancel            context.CancelFunc
+	identity          iwt.NodeIdentity
+	routingMembership RoutingMembership
+	secret            ed25519.PrivateKey
+	public            ed25519.PublicKey
+	links             links
+	proto             protoHandler
+	log               Logger
+	config            struct {
 		tls          *tls.Config // immutable after startup
 		quicLiveness QUICLiveness
 		//_peers             map[Peer]*linkInfo         // configurable after startup
-		_listeners         map[ListenAddress]struct{} // configurable after startup
-		peerFilter         func(ip net.IP) bool       // immutable after startup
-		nodeinfo           NodeInfo                   // immutable after startup
-		nodeinfoPrivacy    NodeInfoPrivacy            // immutable after startup
-		_allowedPublicKeys map[[32]byte]struct{}      // configurable after startup
-		groupPassword      string                     // immutable after startup
+		_listeners         map[ListenAddress]struct{}     // configurable after startup
+		lookupIP           func(string) ([]net.IP, error) // yggtail: per-instance resolver override for tests.
+		peerFilter         func(ip net.IP) bool           // immutable after startup
+		nodeinfo           NodeInfo                       // immutable after startup
+		nodeinfoPrivacy    NodeInfoPrivacy                // immutable after startup
+		_allowedPublicKeys map[[32]byte]struct{}          // configurable after startup
+		groupPassword      string                         // immutable after startup
 	}
 	sharedQUIC bool                      // yggtail: reuse listener sockets for outgoing QUIC.
 	keyFilter  atomic.Pointer[KeyFilter] // yggtail: updatable membership policy.
 	pathNotify func(ed25519.PublicKey)
 	// yggtail: link authentication and inbound limits, immutable after startup.
-	authHandshake    bool
-	maxInboundPerKey int
+	sessionNeighborMu sync.RWMutex
+	sessionNeighbors  map[iwt.NodeID]sessionNeighbor
+	sessionPolicy     SessionPolicy // yggtail: hybrid sessions selected at construction.
+	authHandshake     bool
+	maxInboundPerKey  int
 	// yggtail: manifest push connections (yggtail_push.go).
 	manifestPush bool
 	pushHandler  atomic.Pointer[func(net.Conn, net.Addr)]
@@ -92,17 +99,11 @@ func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, erro
 			}
 		}
 	}
-	if cert == nil || cert.PrivateKey == nil {
-		return nil, fmt.Errorf("no private key supplied")
+	// yggtail: inline-key identities require an explicitly selected hybrid
+	// session protocol, authenticated links and a matching certificate.
+	if err := c.configureIdentity(cert); err != nil {
+		return nil, err
 	}
-	var ok bool
-	if c.secret, ok = cert.PrivateKey.(ed25519.PrivateKey); !ok {
-		return nil, fmt.Errorf("private key must be ed25519")
-	}
-	if len(c.secret) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("private key is incorrect length")
-	}
-	c.public = c.secret.Public().(ed25519.PublicKey)
 
 	if c.config.tls, err = c.generateTLSConfig(cert); err != nil {
 		return nil, fmt.Errorf("error generating TLS config: %w", err)
@@ -110,19 +111,27 @@ func New(cert *tls.Certificate, logger Logger, opts ...SetupOption) (*Core, erro
 	keyXform := func(key ed25519.PublicKey) ed25519.PublicKey {
 		return address.SubnetForKey(key).GetKey()
 	}
-	if address.NetworkSet() {
+	if address.NetworkSet() || c.identity.Suite().InlineKeySize() != 0 {
 		// yggtail: scheme v2 addresses carry no key bits, so lookups use full keys.
 		keyXform = func(key ed25519.PublicKey) ed25519.PublicKey { return key }
 	}
-	if c.PacketConn, err = iwe.NewPacketConnWithPassword(
-		c.secret,
-		c.config.groupPassword,
+	// yggtail: select the overlay session protocol at construction.
+	sessionOptions := []iwn.Option{
+		iwn.WithIdentity(c.identity),
 		iwn.WithBloomTransform(keyXform),
-		iwn.WithPeerMaxMessageSize(65535*2),
+		iwn.WithPeerMaxMessageSize(65535 * 2),
 		iwn.WithPathNotify(c.doPathNotify),
-	); err != nil {
+		iwn.WithRoutingMembership(c.routingMembership.Member, c.routingMembership.NonmemberLimit),
+	}
+	if c.sessionPolicy != nil {
+		c.PacketConn, err = iwe.NewHybridPacketConn(c.identity, c.hybridAdmission, sessionOptions...)
+	} else {
+		c.PacketConn, err = iwe.NewPacketConnWithPassword(c.secret, c.config.groupPassword, sessionOptions...)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("error creating encryption: %w", err)
 	}
+
 	c.proto.init(c)
 	if err := c.links.init(c); err != nil {
 		return nil, fmt.Errorf("error initialising links: %w", err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hjson/hjson-go/v4"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
 
@@ -125,7 +126,7 @@ func renderView(t *testing.T, cmd, raw string) string {
 }
 
 func TestStatusText(t *testing.T) {
-	fp := keys.Fingerprint(make([]byte, 32))
+	fp := keys.NodeFingerprint(types.NodeID{})
 	raw := `{"id":"a1b2c3","serial":7,"missed_rotation":{"serial":9,"signer_fps":["aaaa"],"from":"pub1","time":"2026-12-06T10:00:00Z"},
 		"state":"active","root_fps":["bbbb"],"acl":"nftables","acl_error":"",
 		"dns":{"listen":"[fda1::1]:53","upstreams":["1.1.1.1:53"],"system":"resolved","registered":true},
@@ -180,14 +181,14 @@ new_field: 1
 }
 
 func TestPeersText(t *testing.T) {
-	k, _ := keys.ParsePublic(testKey)
+	k, _ := keys.ParseNodeID(testKey)
 	raw := `[{"key":"` + testKey + `","name":"pub1","uri":"quic://203.0.113.5:23235","up":true,"inbound":false,"remote_addr":"203.0.113.5:23235",
 		"rx_bytes":184320,"tx_bytes":3500,"uptime":1824.4,"latency":0.0321},
 		{"key":"` + testKey + `","name":"nas","uri":"tls://nas:443","up":false,"inbound":true,"remote_addr":"","rx_bytes":0,"tx_bytes":2000000,"uptime":0,"latency":0.0004567}]`
 	want := `[
   {
     name: pub1
-    fp: ` + keys.Fingerprint(k) + `
+    fp: ` + keys.NodeFingerprint(k) + `
     uri: quic://203.0.113.5:23235
     up: true
     inbound: false
@@ -199,7 +200,7 @@ func TestPeersText(t *testing.T) {
   }
   {
     name: nas
-    fp: ` + keys.Fingerprint(k) + `
+    fp: ` + keys.NodeFingerprint(k) + `
     uri: tls://nas:443
     up: false
     inbound: true
@@ -216,13 +217,13 @@ func TestPeersText(t *testing.T) {
 }
 
 func TestNodesText(t *testing.T) {
-	k, _ := keys.ParsePublic(testKey)
+	k, _ := keys.ParseNodeID(testKey)
 	raw := `[{"address":"fda1::2","key":"` + testKey + `","name":"nas","tags":["server"],"domains":null,"has_record":true,"online":false},
 		{"key":"not-a-key","name":"odd"}]`
 	want := `[
   {
     name: nas
-    fp: ` + keys.Fingerprint(k) + `
+    fp: ` + keys.NodeFingerprint(k) + `
     address: fda1::2
     online: false
     has_record: true
@@ -275,12 +276,12 @@ func TestUsageExamples(t *testing.T) {
 			"endpoints":[{"uri":"quic://198.51.100.7:23235?key=` + laptop + `","source":"observed","scope":"public"},
 				{"uri":"quic://192.168.1.20:23235?key=` + laptop + `","source":"local","scope":"lan"}],
 			"nat":"cone","links_count":2,
-			"self":{"key":"` + laptop + `","fp":"alke-tiy7-xmth-zdzv-f2mw","address":"fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97","subnet":"fda1:b2c3:1f3e:91c4::/64","name":"laptop"}}`,
+			"self":{"key":"` + laptop + `","fp":"ceir-ceir-ceir-ceir-ceir","address":"fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97","subnet":"fda1:b2c3:1f3e:91c4::/64","name":"laptop"}}`,
 			`state: active
 name: laptop
 address: fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97
 subnet: fda1:b2c3:1f3e:91c4::/64
-fp: alke-tiy7-xmth-zdzv-f2mw
+fp: ceir-ceir-ceir-ceir-ceir
 id: a1b2c3
 serial: 4
 links_count: 2
@@ -317,7 +318,7 @@ root_fps: [
 			`[
   {
     name: pub1
-    fp: t5zo-udhu-su3o-hrtm-pb7x
+    fp: eirc-eirc-eirc-eirc-eirc
     uri: quic://203.0.113.5:23235?key=` + pub1 + `
     up: true
     inbound: false
@@ -329,7 +330,7 @@ root_fps: [
   }
   {
     name: nas
-    fp: 32yo-hdhn-dza5-434s-44hi
+    fp: gmzt-gmzt-gmzt-gmzt-gmzt
     uri: quic://198.51.100.20:41532
     up: true
     inbound: true
@@ -347,7 +348,7 @@ root_fps: [
 			`[
   {
     name: laptop
-    fp: alke-tiy7-xmth-zdzv-f2mw
+    fp: ceir-ceir-ceir-ceir-ceir
     address: fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97
     online: true
     has_record: true
@@ -358,7 +359,7 @@ root_fps: [
   }
   {
     name: nas
-    fp: 32yo-hdhn-dza5-434s-44hi
+    fp: gmzt-gmzt-gmzt-gmzt-gmzt
     address: fda1:b2c3:a91:5c2e:4b7f:e013:28d6:91aa
     online: true
     has_record: true
@@ -371,7 +372,7 @@ root_fps: [
   }
   {
     name: pub1
-    fp: t5zo-udhu-su3o-hrtm-pb7x
+    fp: eirc-eirc-eirc-eirc-eirc
     address: fda1:b2c3:3c7:d218:9e45:a6b0:1f72:c3e8
     online: false
     has_record: false

@@ -111,7 +111,7 @@ func (n *runtimeNode) natTick(now time.Time, peers map[string]bool) {
 			expected, waiting := n.expected[k]
 			_, seen := n.observations[k]
 			if refresh || !n.peers[k] || (!seen && (!waiting || now.After(expected.Expiry))) {
-				to, _ := keys.ParsePublic(k)
+				to, _ := keys.ParseNodeBytes(k)
 				v := nonce()
 				n.expected[k] = observedRequest{nonceRequest: nonceRequest{v, now.Add(15 * time.Second)}}
 				n.sendJSON(to, ext.ObservedReq, map[string]any{"n": v})
@@ -327,7 +327,7 @@ func (n *runtimeNode) requestPunch(k string) {
 	if len(c) == 0 {
 		return
 	}
-	to, _ := keys.ParsePublic(k)
+	to, _ := keys.ParseNodeBytes(k)
 	r := nonceRequest{nonce(), time.Now().Add(10 * time.Second)}
 	n.offersSent[k] = r
 	n.backoff(k)

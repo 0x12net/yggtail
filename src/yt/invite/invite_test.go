@@ -2,9 +2,9 @@ package invite
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,11 +12,11 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
-func signed(t *testing.T, id string, root, node ed25519.PrivateKey) []byte {
+func signed(t *testing.T, id string, root *keys.MLDSA65Identity, node *keys.MLDSA65Identity) []byte {
 	t.Helper()
 	all := []string{"*"}
-	m := &manifest.Manifest{Network: manifest.Network{ID: id, BaseDomain: "test.lab", Serial: 1}, RootKeys: []string{keys.PublicHex(root)},
-		Nodes: []manifest.Node{{Name: "laptop", Key: keys.PublicHex(node)}}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
+	m := &manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: id, BaseDomain: "test.lab", Serial: 1}, RootKeys: []keys.RootID{root.RootID()},
+		Nodes: []manifest.Node{{Name: "laptop", Key: node.IDHex()}}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
 	raw, err := manifest.Sign(m, root)
 	if err != nil {
 		t.Fatal(err)
@@ -24,9 +24,18 @@ func signed(t *testing.T, id string, root, node ed25519.PrivateKey) []byte {
 	return raw
 }
 
-func generate(t *testing.T) ed25519.PrivateKey {
+func generate(t *testing.T) *keys.MLDSA65Identity {
 	t.Helper()
-	k, err := keys.Generate()
+	k, err := keys.GenerateMLDSA65()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func generateRoot(t *testing.T) *keys.MLDSA65Identity {
+	t.Helper()
+	k, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,23 +43,24 @@ func generate(t *testing.T) ed25519.PrivateKey {
 }
 
 func TestInviteFile(t *testing.T) {
-	root, node, other := generate(t), generate(t), generate(t)
+	root, otherRoot := generateRoot(t), generateRoot(t)
+	node, other := generate(t), generate(t)
 	pass := []byte("correct horse")
-	i := Invite{V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: []string{keys.PublicHex(root)}, Bootstrap: []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443"},
+	i := Invite{V: Version, ID: "a1b2c3", Name: "laptop", RootKeys: []keys.RootID{root.RootID()}, Bootstrap: []string{"quic://203.0.113.7:23235", "tls://vpn.example.org:443"},
 		Manifest: signed(t, "a1b2c3", root, node), Key: hex.EncodeToString(node.Seed())}
 	raw, err := i.Seal(pass)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var head file
-	if err := json.Unmarshal(raw, &head); err != nil || head.KDF != (kdf{"scrypt", 16, 8, 1}) || len(head.Salt) != 16 || len(head.Nonce) != 24 {
+	if err := json.Unmarshal(raw, &head); err != nil || head.V != Version || head.KDF != (kdf{"scrypt", 16, 8, 1}) || len(head.Salt) != 16 || len(head.Nonce) != 24 {
 		t.Fatal("header", head.KDF, err)
 	}
 	if bytes.Contains(raw, []byte("laptop")) || bytes.Contains(raw, []byte(i.Key)) {
 		t.Fatal("plaintext leaked into the file")
 	}
 	got, m, err := Open(raw, pass)
-	if err != nil || got.Key != i.Key || got.Name != "laptop" || got.Bootstrap[1] != i.Bootstrap[1] || !bytes.Equal(got.Manifest, i.Manifest) || m.Nodes[0].Key != keys.PublicHex(node) {
+	if err != nil || got.Key != i.Key || got.Name != "laptop" || got.Bootstrap[1] != i.Bootstrap[1] || !bytes.Equal(got.Manifest, i.Manifest) || m.Nodes[0].Key != node.IDHex() {
 		t.Fatal("round trip", err)
 	}
 	if again, _ := i.Seal(pass); bytes.Equal(again, raw) {
@@ -77,7 +87,7 @@ func TestInviteFile(t *testing.T) {
 			t.Fatal("accepted", k)
 		}
 	}
-	for _, edit := range []func(*file){func(f *file) { f.Salt[0] ^= 1 }, func(f *file) { f.Nonce[0] ^= 1 }, func(f *file) { f.CT[0] ^= 1 }, func(f *file) { f.Salt = f.Salt[1:] }, func(f *file) { f.V = 2 }} {
+	for _, edit := range []func(*file){func(f *file) { f.Salt[0] ^= 1 }, func(f *file) { f.Nonce[0] ^= 1 }, func(f *file) { f.CT[0] ^= 1 }, func(f *file) { f.Salt = f.Salt[1:] }, func(f *file) { f.V = 1 }, func(f *file) { f.V = 2 }} {
 		var f file
 		_ = json.Unmarshal(raw, &f)
 		edit(&f)
@@ -86,19 +96,20 @@ func TestInviteFile(t *testing.T) {
 			t.Fatal("accepted a tampered file")
 		}
 	}
-	if _, _, err := Open(append(bytes.Repeat([]byte(" "), MaxFile), raw...), pass); err == nil || !strings.Contains(err.Error(), "128 KiB") {
-		t.Fatal("accepted a file over 128 KiB", err)
+	if _, _, err := Open(append(bytes.Repeat([]byte(" "), MaxFile), raw...), pass); err == nil || !strings.Contains(err.Error(), strconv.Itoa(MaxFile)) {
+		t.Fatal("accepted a file over the serialized size limit", err)
 	}
 	if _, _, err := Open([]byte(`{"v":1,"extra":1}`), pass); err == nil {
 		t.Fatal("accepted unknown header fields")
 	}
 	bad := map[string]Invite{
-		"signed outside root_keys": {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: []string{keys.PublicHex(other)}, Manifest: i.Manifest},
-		"invite id differs":        {V: 1, ID: "d4e5f6", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
-		"name missing":             {V: 1, ID: "a1b2c3", Name: "phone", RootKeys: i.RootKeys, Manifest: i.Manifest},
-		"key of another node":      {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Key: hex.EncodeToString(other.Seed())},
-		"too many bootstrap":       {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Bootstrap: make([]string, 9)},
-		"version":                  {V: 2, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"signed outside root_keys": {V: Version, ID: "a1b2c3", Name: "laptop", RootKeys: []keys.RootID{otherRoot.RootID()}, Manifest: i.Manifest},
+		"invite id differs":        {V: Version, ID: "d4e5f6", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"name missing":             {V: Version, ID: "a1b2c3", Name: "phone", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"key of another node":      {V: Version, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Key: hex.EncodeToString(other.Seed())},
+		"too many bootstrap":       {V: Version, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest, Bootstrap: make([]string, 9)},
+		"version":                  {V: 1, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
+		"transitional version":     {V: 2, ID: "a1b2c3", Name: "laptop", RootKeys: i.RootKeys, Manifest: i.Manifest},
 	}
 	for name, b := range bad {
 		if _, err := b.Seal(pass); err == nil {

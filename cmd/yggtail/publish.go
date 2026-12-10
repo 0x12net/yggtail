@@ -63,8 +63,8 @@ func (c cli) publish(o options) error {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			u, _ := url.Parse(r.URI)
-			key, _ := keys.ParsePublic(invite.PinnedKey(r.URI))
-			if verdict, err := core.DialManifestPush(context.Background(), u, key, raw); err != nil {
+			id, _ := keys.ParseNodeID(invite.PinnedKey(r.URI))
+			if verdict, err := core.DialManifestPushWithSuite(context.Background(), u, id, raw, keys.MLDSA65Suite{}); err != nil {
 				r.Result, r.Error = "error", err.Error()
 			} else {
 				r.Result = []string{"accepted", "not newer", "rejected"}[verdict]

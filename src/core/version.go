@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"io"
 
 	"golang.org/x/crypto/blake2b"
@@ -20,6 +21,7 @@ type version_metadata struct {
 	majorVer  uint16
 	minorVer  uint16
 	publicKey ed25519.PublicKey
+	inlineKey []byte
 	priority  uint8
 	nonce     []byte // yggtail: link proof challenge, sent only with AuthenticatedHandshake.
 }
@@ -61,6 +63,13 @@ func version_getBaseMetadata() version_metadata {
 
 // Encodes version metadata into its wire format.
 func (m *version_metadata) encode(privateKey ed25519.PrivateKey, password []byte) ([]byte, error) {
+	identity, err := types.NewEd25519Identity(privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return m.encodeIdentity(identity, password)
+}
+func (m *version_metadata) encodeIdentity(identity types.NodeIdentity, password []byte) ([]byte, error) {
 	bs := make([]byte, 0, 64)
 	bs = append(bs, 'm', 'e', 't', 'a')
 	bs = append(bs, 0, 0) // Remaining message length
@@ -99,7 +108,17 @@ func (m *version_metadata) encode(privateKey ed25519.PrivateKey, password []byte
 		return nil, ErrHandshakeHashFailure
 	}
 	hash := hasher.Sum(nil)
-	bs = append(bs, ed25519.Sign(privateKey, hash)...)
+	if identity.Suite().InlineKeySize() != 0 {
+		bs = append(bs, identity.PublicBytes()...)
+	}
+	proof := identity.Sign(metadataIdentityContext(identity.Suite()), hash)
+	if len(proof) != identity.Suite().SignatureSize() {
+		return nil, ErrHandshakeInvalidProof
+	}
+	bs = append(bs, proof...)
+	if len(bs)-6 > 65535 {
+		return nil, ErrHandshakeInvalidLength
+	}
 
 	binary.BigEndian.PutUint16(bs[4:6], uint16(len(bs)-6))
 	return bs, nil
@@ -107,6 +126,9 @@ func (m *version_metadata) encode(privateKey ed25519.PrivateKey, password []byte
 
 // Decodes version metadata from its wire format into the struct.
 func (m *version_metadata) decode(r io.Reader, password []byte) error {
+	return m.decodeIdentity(r, password, types.Ed25519Suite{})
+}
+func (m *version_metadata) decodeIdentity(r io.Reader, password []byte, suite types.IdentitySuite) error {
 	bh := [6]byte{}
 	if _, err := io.ReadFull(r, bh[:]); err != nil {
 		return err
@@ -116,16 +138,28 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 		return ErrHandshakeInvalidPreamble
 	}
 	hl := binary.BigEndian.Uint16(bh[4:6])
-	if hl < ed25519.SignatureSize {
+	proofSize := suite.SignatureSize() + suite.InlineKeySize()
+	// yggtail: the inline-key link format has exactly five metadata fields,
+	// followed by its fixed public key and signature. Bound before allocation.
+	const inlineMetadataSize = 6 + 6 + 36 + 5 + 36
+	if int(hl) < proofSize || suite.InlineKeySize() != 0 && int(hl) != inlineMetadataSize+proofSize {
 		return ErrHandshakeInvalidLength
 	}
 	bs := make([]byte, hl)
 	if _, err := io.ReadFull(r, bs); err != nil {
 		return err
 	}
-	sig := bs[len(bs)-ed25519.SignatureSize:]
-	bs = bs[:len(bs)-ed25519.SignatureSize]
+	sig := bs[len(bs)-suite.SignatureSize():]
+	bs = bs[:len(bs)-suite.SignatureSize()]
+	if n := suite.InlineKeySize(); n != 0 {
+		m.inlineKey = bs[len(bs)-n:]
+		bs = bs[:len(bs)-n]
+	}
 
+	var seen map[uint16]bool
+	if suite.InlineKeySize() != 0 {
+		seen = make(map[uint16]bool, 5)
+	}
 	for len(bs) >= 4 {
 		op := binary.BigEndian.Uint16(bs[:2])
 		oplen := int(binary.BigEndian.Uint16(bs[2:4]))
@@ -133,6 +167,12 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 			return ErrHandshakeInvalidLength
 		}
 		field := bs[:oplen]
+		if suite.InlineKeySize() != 0 {
+			if seen[op] {
+				return ErrHandshakeInvalidLength
+			}
+			seen[op] = true
+		}
 		switch op {
 		case metaVersionMajor:
 			if len(field) != 2 {
@@ -163,10 +203,14 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 				return ErrHandshakeInvalidLength
 			}
 			m.nonce = append(m.nonce[:0], field...)
+		default:
+			if suite.InlineKeySize() != 0 {
+				return ErrHandshakeInvalidLength
+			}
 		}
 		bs = bs[oplen:]
 	}
-	if len(bs) != 0 {
+	if len(bs) != 0 || suite.InlineKeySize() != 0 && len(seen) != 5 {
 		return ErrHandshakeInvalidLength
 	}
 
@@ -179,7 +223,7 @@ func (m *version_metadata) decode(r io.Reader, password []byte) error {
 		return ErrHandshakeHashFailure
 	}
 	hash := hasher.Sum(nil)
-	if !ed25519.Verify(m.publicKey, hash, sig) {
+	if !suite.Verify(types.NodeID(m.publicKey), m.signerPublic(), metadataIdentityContext(suite), hash, sig) {
 		return ErrHandshakeIncorrectPassword
 	}
 	return nil

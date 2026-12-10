@@ -19,6 +19,9 @@ Checks:
         `block/N`: `block N.M: ...` (one task) or `<kind>: ...`;
         any other branch (worker worktrees): `block N.M: ...` or `<kind>: ...`.
 """
+import hashlib
+from functools import cache
+from pathlib import Path
 import os
 import re
 import subprocess
@@ -63,7 +66,21 @@ def check_text(rel, text):
     return problems
 
 
+@cache
+def ironwood_baseline():
+    manifest = Path(__file__).resolve().parents[1] / "src/ironwood/upstream.sha256"
+    return {path: digest for digest, path in
+            (line.split("  ", 1) for line in manifest.read_text().splitlines())}
+
+
 def check_upstream(rel, text, base):
+    if rel.startswith("src/ironwood/") and rel.endswith(".go"):
+        if rel.endswith("_test.go") or os.path.basename(rel).startswith("yggtail_"):
+            return []
+        if hashlib.sha256(text.encode()).hexdigest() == ironwood_baseline().get(rel):
+            return []
+        return [] if "// yggtail:" in text else [f"{rel}: missing // yggtail: marker"]
+
     if not rel.startswith(UPSTREAM) or not rel.endswith(".go"):
         return []
     name = os.path.basename(rel)

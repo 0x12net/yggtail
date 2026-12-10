@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"io"
 	"net"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 )
 
 // ManifestPushALPN is the application protocol of the manifest push (yggtail,
@@ -23,7 +25,7 @@ import (
 const ManifestPushALPN = "yggtail-manifest-v1"
 
 // MaxPushedEnvelope bounds the envelope of one push.
-const MaxPushedEnvelope = 60 * 1024
+const MaxPushedEnvelope = wirelimits.MaxManifestEnvelope
 
 // ManifestPushTimeout bounds one push exchange on both sides.
 const ManifestPushTimeout = 10 * time.Second
@@ -59,13 +61,21 @@ func pushServerConfig(base *tls.Config) func(*tls.ClientHelloInfo) (*tls.Config,
 	}
 }
 
+func requireHybridTLS(config *tls.Config) {
+	config.MinVersion = tls.VersionTLS13
+	config.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+}
+
 // setPushClient makes the handshake fail unless the server negotiates the push
 // protocol and its certificate is self-signed with key. TLS proves possession
 // of the certificate key, and the check runs before the client sends anything.
-func setPushClient(config *tls.Config, key ed25519.PublicKey) {
+func setPushClient(config *tls.Config, key ed25519.PublicKey, suite types.IdentitySuite) {
 	config.NextProtos = []string{ManifestPushALPN}
-	config.MinVersion = tls.VersionTLS13
+	requireHybridTLS(config)
 	config.VerifyConnection = func(cs tls.ConnectionState) error {
+		if cs.Version != tls.VersionTLS13 || cs.CurveID != tls.X25519MLKEM768 {
+			return errors.New("hybrid TLS required")
+		}
 		if cs.NegotiatedProtocol != ManifestPushALPN {
 			return errors.New("server does not accept manifest pushes")
 		}
@@ -73,10 +83,7 @@ func setPushClient(config *tls.Config, key ed25519.PublicKey) {
 			return errors.New("no server certificate")
 		}
 		cert := cs.PeerCertificates[0]
-		if pub, ok := cert.PublicKey.(ed25519.PublicKey); !ok || !pub.Equal(key) {
-			return errors.New("server key differs from the expected key")
-		}
-		return cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature)
+		return checkIdentityCertificate(cert, suite, types.NodeID(key))
 	}
 }
 
@@ -155,13 +162,18 @@ func DialManifestPush(ctx context.Context, u *url.URL, key ed25519.PublicKey, en
 	if len(key) != ed25519.PublicKeySize {
 		return 0, errors.New("invalid key")
 	}
+	return DialManifestPushWithSuite(ctx, u, types.NodeID(key), envelope, types.Ed25519Suite{})
+}
+
+// DialManifestPushWithSuite verifies the server certificate against the pinned node ID.
+func DialManifestPushWithSuite(ctx context.Context, u *url.URL, id types.NodeID, envelope []byte, suite types.IdentitySuite) (byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, ManifestPushTimeout)
 	defer cancel()
 	config := &tls.Config{InsecureSkipVerify: true, ServerName: u.Hostname()}
 	if sni := u.Query().Get("sni"); sni != "" {
 		config.ServerName = sni
 	}
-	setPushClient(config, key)
+	setPushClient(config, id[:], suite)
 	var conn net.Conn
 	switch strings.ToLower(u.Scheme) {
 	case "tls":
@@ -191,7 +203,7 @@ func DialManifestPush(ctx context.Context, u *url.URL, key ed25519.PublicKey, en
 // ExchangeManifestPush sends len(u32 BE) || envelope and reads the one-byte verdict.
 func ExchangeManifestPush(ctx context.Context, conn net.Conn, envelope []byte) (byte, error) {
 	if len(envelope) > MaxPushedEnvelope {
-		return 0, errors.New("envelope exceeds 60 KiB")
+		return 0, fmt.Errorf("envelope exceeds %d bytes", MaxPushedEnvelope)
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
@@ -219,7 +231,7 @@ func ReadManifestPush(conn net.Conn) (envelope []byte, ok bool, err error) {
 		return nil, false, err
 	}
 	n := binary.BigEndian.Uint32(size[:])
-	if n > MaxPushedEnvelope {
+	if n > uint32(MaxPushedEnvelope) {
 		return nil, false, nil
 	}
 	var buf bytes.Buffer

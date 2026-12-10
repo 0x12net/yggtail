@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
 )
 
@@ -57,12 +59,12 @@ func TestInviteFiles(t *testing.T) {
 	j.tty = []string{"terminal passphrase"}
 	j.out.Reset()
 	j.call(t, 0, "join", "-")
-	stored, err := keys.Load(filepath.Join(j.state, "a1b2c3", "node.key"))
+	stored, err := keys.LoadMLDSA65(filepath.Join(j.state, "a1b2c3", "node.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated, err := keys.Load(keyFile)
-	if err != nil || keys.PublicHex(stored) != keys.PublicHex(generated) {
+	generated, err := keys.LoadMLDSA65(keyFile)
+	if err != nil || stored.ID() != generated.ID() || !bytes.Equal(stored.Seed(), generated.Seed()) {
 		t.Fatal("joined with another key", err)
 	}
 	s, err := trust.Open(filepath.Join(j.state, "a1b2c3"))
@@ -87,6 +89,19 @@ func TestInviteFiles(t *testing.T) {
 	if !strings.Contains(k.err.String(), "nas") {
 		t.Fatal("the key error does not name the node:", k.err.String())
 	}
+	legacyNode, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(legacyNode)
+	legacyPath := filepath.Join(t.TempDir(), "legacy-node.key")
+	if err := keys.Save(legacyPath, legacyNode); err != nil {
+		t.Fatal(err)
+	}
+	k.call(t, 3, "join", nas, "--passphrase-file", pass, "--key", legacyPath)
+	if _, err := os.Stat(filepath.Join(k.state, "a1b2c3")); !os.IsNotExist(err) {
+		t.Fatal("legacy node credential created state", err)
+	}
 	k.call(t, 0, "join", nas, "--passphrase-file", pass, "--key", own)
 
 	// Names are case-insensitive on the command line, as in add-node.
@@ -95,4 +110,48 @@ func TestInviteFiles(t *testing.T) {
 		t.Fatal("remove-node kept the node key", err)
 	}
 	f.call(t, 2, "join", "--manifest", filepath.Join(d, "network.signed"))
+}
+
+func TestJoinMaximumEnvelope(t *testing.T) {
+	root, err := keys.GenerateMLDSA65()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := keys.GenerateMLDSA65()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := []keys.RootID{root.RootID()}
+	m := &manifest.Manifest{
+		V:        manifest.Version,
+		Network:  manifest.Network{ID: "a1b2c3", BaseDomain: "test.lab", Serial: 1},
+		RootKeys: roots,
+		Nodes:    []manifest.Node{{Name: "worker", Key: node.IDHex()}},
+		ACL:      []manifest.Rule{},
+	}
+	raw, err := manifest.Sign(m, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, bytes.Repeat([]byte(" "), manifest.MaxEnvelope-len(raw))...)
+	i := invite.Invite{V: invite.Version, ID: m.Network.ID, Name: "worker", RootKeys: roots, Manifest: raw, Key: hex.EncodeToString(node.Seed())}
+	pass := "maximum invite passphrase"
+	file, err := i.Seal([]byte(pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(file) <= 128*1024 || len(file) > invite.MaxFile {
+		t.Fatalf("test invite length %d does not exercise the expanded limit", len(file))
+	}
+	j := testCLI(t)
+	j.in.Write(file)
+	j.call(t, 0, "join", "-", "--passphrase-file", passFile(t, pass))
+	store, err := trust.Open(filepath.Join(j.state, m.Network.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, stored := store.Snapshot()
+	if got == nil || got.Nodes[0].Name != "worker" || !bytes.Equal(stored, raw) {
+		t.Fatal("join did not persist maximum envelope")
+	}
 }

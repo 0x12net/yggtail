@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"time"
 
-	iwt "github.com/Arceliar/ironwood/types"
 	"github.com/Arceliar/phony"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types" // yggtail: use the local Ironwood fork.
 	"github.com/yggdrasil-network/yggdrasil-go/src/version"
 )
 
