@@ -218,16 +218,31 @@ func (m *Manifest) normalize() {
 	}
 }
 
-// ParseSource validates the editable HJSON document before signing.
-func ParseSource(source []byte) (*Manifest, []string, error) {
+// SourceDocument reads the editable HJSON tree, retaining comments and exact
+// number tokens. Older writers emitted IDs such as 31e450 without quotes.
+func SourceDocument(source []byte) (*hjson.Node, error) {
 	opts := hjson.DefaultDecoderOptions()
 	opts.UseJSONNumber = true
 	opts.DisallowDuplicateKeys = true
-	var fields map[string]any
-	if err := hjson.UnmarshalWithOptions(source, &fields, opts); err != nil {
+	var doc hjson.Node
+	if err := hjson.UnmarshalWithOptions(source, &doc, opts); err != nil {
+		return nil, err
+	}
+	if id := doc.NK("network").NK("id"); id != nil {
+		if number, ok := id.Value.(json.Number); ok && ValidID(number.String()) {
+			id.Value = number.String()
+		}
+	}
+	return &doc, nil
+}
+
+// ParseSource validates the editable HJSON document before signing.
+func ParseSource(source []byte) (*Manifest, []string, error) {
+	doc, err := SourceDocument(source)
+	if err != nil {
 		return nil, nil, err
 	}
-	data, err := json.Marshal(fields)
+	data, err := json.Marshal(doc)
 	if err != nil {
 		return nil, nil, err
 	}

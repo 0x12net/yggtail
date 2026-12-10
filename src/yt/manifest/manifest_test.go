@@ -106,6 +106,26 @@ func TestSignAndVerify(t *testing.T) {
 		t.Fatal("signed oversized payload")
 	}
 }
+func TestNumericIDOnlyInEditableSource(t *testing.T) {
+	m := sample()
+	body, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = bytes.Replace(body, []byte(`"a1b2c3"`), []byte("31e450"), 1)
+	got, _, err := ParseSource(body)
+	if err != nil || got.Network.ID != "31e450" {
+		t.Fatalf("editable ID: %v, %v", got, err)
+	}
+	signed, err := SignEnvelope(ManifestContext, body, priv(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyLocal(signed); err == nil {
+		t.Fatal("accepted a numeric network ID in a signed payload")
+	}
+}
+
 func TestSourceAndUnknownFields(t *testing.T) {
 	m := sample()
 	m.Nodes[0].Name = "NAS"

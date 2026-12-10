@@ -318,6 +318,78 @@ func TestNetInitRandomID(t *testing.T) {
 	f.call(t, 2, "net init", "--dir", t.TempDir(), "--base-domain", "test.lab", "--id", "3c")
 }
 
+func TestNumericLookingNetworkID(t *testing.T) {
+	for _, id := range []string{"31e450", "000001", "123456", "1e0002"} {
+		t.Run(id, func(t *testing.T) {
+			f, dir := testCLI(t), t.TempDir()
+			path := filepath.Join(dir, "network.hjson")
+			checkID := func() {
+				t.Helper()
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc hjson.Node
+				opts := hjson.DefaultDecoderOptions()
+				opts.UseJSONNumber = true
+				if err := hjson.UnmarshalWithOptions(raw, &doc, opts); err != nil {
+					t.Fatal(err)
+				}
+				got := doc.NK("network").NK("id").Value
+				if got != id {
+					t.Fatalf("network.hjson id = %#v (%T), want string %q", got, got, id)
+				}
+			}
+			f.call(t, 0, "net init", "--dir", dir, "--base-domain", "test.lab", "--id", id)
+			checkID()
+			f.call(t, 0, "net add-node", "--dir", dir, "--name", "n1", "--generate-key")
+			checkID()
+			f.call(t, 0, "net sign", "--dir", dir)
+			m, _, err := localManifest(filepath.Join(dir, "network.signed"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Network.ID != id {
+				t.Fatalf("signed ID = %q, want %q", m.Network.ID, id)
+			}
+		})
+	}
+}
+
+func TestPreviouslyUnquotedNetworkID(t *testing.T) {
+	const id = "31e450"
+	f, dir := testCLI(t), t.TempDir()
+	source := filepath.Join(dir, "network.hjson")
+	makeUnquoted := func() {
+		t.Helper()
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = bytes.Replace(raw, []byte(`id: "31e450"`), []byte("id: 31e450"), 1)
+		if !bytes.Contains(raw, []byte("id: 31e450")) {
+			t.Fatal("fixture does not have an unquoted ID")
+		}
+		if err := os.WriteFile(source, append([]byte("# operator note\n"), raw...), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.call(t, 0, "net init", "--dir", dir, "--id", id, "--base-domain", "test.lab")
+	makeUnquoted()
+	f.call(t, 0, "net add-node", "--dir", dir, "--name", "n1", "--generate-key", "--address", "203.0.113.1")
+	makeUnquoted()
+	f.call(t, 0, "net invite", "--dir", dir, "--name", "n1", "--passphrase-file", passFile(t, "invite passphrase"))
+	f.call(t, 0, "net sign", "--dir", dir)
+	raw, err := os.ReadFile(source)
+	if err != nil || !bytes.Contains(raw, []byte("# operator note")) {
+		t.Fatal("lost source comments", err)
+	}
+	if !bytes.Contains(raw, []byte(`id: "31e450"`)) {
+		t.Fatal("net sign did not quote the repaired ID")
+	}
+	f.call(t, 0, "net verify", "--dir", dir)
+}
+
 func TestDNSRestore(t *testing.T) {
 	f := testCLI(t)
 	dir := filepath.Join(f.state, "a1b2c3")

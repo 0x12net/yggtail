@@ -33,6 +33,14 @@ func (p *pushRecorder) list() []string {
 	return slices.Clone(p.targets)
 }
 
+// Run holds the manager lock for a whole step. Take it here too because a
+// push can finish on a worker while the step is scheduling another member.
+func stepWithPush(mgr *Manager, now time.Time) {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	mgr.step(now)
+}
+
 // waitPushes waits until no push of mgr is in flight.
 func waitPushes(t *testing.T, mgr *Manager) {
 	t.Helper()
@@ -60,7 +68,7 @@ func TestPushBeforeBootstrapDial(t *testing.T) {
 	mgr.UsePush(p.due, p.push)
 	mgr.Update(nil, []string{unpinned, pinned}, nil)
 	now := time.Unix(100, 0)
-	mgr.step(now)
+	stepWithPush(mgr, now)
 	if !slices.Equal(m.calls, []string{unpinned}) {
 		t.Fatal("pinned hint dialed before its push:", m.calls)
 	}
@@ -68,7 +76,7 @@ func TestPushBeforeBootstrapDial(t *testing.T) {
 	if !slices.Equal(p.list(), []string{pinned}) {
 		t.Fatal("pushes:", p.list())
 	}
-	mgr.step(now.Add(time.Millisecond))
+	stepWithPush(mgr, now.Add(time.Millisecond))
 	if !slices.Equal(m.calls, []string{unpinned, pinned}) || len(p.list()) != 1 {
 		t.Fatal("pinned hint not dialed once after its push:", m.calls, p.list())
 	}
@@ -85,22 +93,22 @@ func TestFailedPushRetriedPerRound(t *testing.T) {
 	mgr.UsePush(func(string) bool { return true }, func(context.Context, *url.URL, string) { pushes++ })
 	mgr.Update(nil, []string{pinned}, nil)
 	now := time.Unix(100, 0)
-	mgr.step(now)
+	stepWithPush(mgr, now)
 	waitPushes(t, mgr)
 	for i := range 5 {
-		mgr.step(now.Add(time.Duration(i+1) * 100 * time.Millisecond))
+		stepWithPush(mgr, now.Add(time.Duration(i+1)*100*time.Millisecond))
 	}
 	if pushes != 1 || len(m.calls) != 1 {
 		t.Fatal("same round:", pushes, m.calls)
 	}
 	// The dial times out after 10 s; the next round pushes again once its backoff passed.
-	mgr.step(now.Add(11 * time.Second))
-	mgr.step(now.Add(13 * time.Second))
+	stepWithPush(mgr, now.Add(11*time.Second))
+	stepWithPush(mgr, now.Add(13*time.Second))
 	waitPushes(t, mgr)
 	if pushes != 2 {
 		t.Fatal("next round:", pushes, m.calls)
 	}
-	mgr.step(now.Add(13*time.Second + time.Millisecond))
+	stepWithPush(mgr, now.Add(13*time.Second+time.Millisecond))
 	if len(m.calls) != 2 {
 		t.Fatal("not dialed after the repeated push:", m.calls)
 	}
@@ -117,7 +125,7 @@ func TestPushOnlyWithoutLinks(t *testing.T) {
 	p := &pushRecorder{}
 	mgr.UsePush(p.due, p.push)
 	mgr.Update(records, nil, nil)
-	mgr.step(time.Unix(100, 0))
+	stepWithPush(mgr, time.Unix(100, 0))
 	if !slices.Equal(m.calls, []string{"quic://203.0.113.6:80?key=" + key}) || len(p.list()) != 0 {
 		t.Fatal("with a link:", m.calls, p.list())
 	}
@@ -126,13 +134,19 @@ func TestPushOnlyWithoutLinks(t *testing.T) {
 	mgr = New(m, "", 2, time.Minute, nil)
 	mgr.UsePush(p.due, p.push)
 	mgr.Update(records, nil, nil)
-	mgr.step(time.Unix(100, 0))
+	stepWithPush(mgr, time.Unix(100, 0))
 	waitPushes(t, mgr)
 	if len(m.calls) != 0 || len(p.list()) != 2 {
 		t.Fatal("without links:", m.calls, p.list())
 	}
-	mgr.step(time.Unix(100, 1))
+	stepWithPush(mgr, time.Unix(100, 1))
 	if len(m.calls) != 2 {
 		t.Fatal("not dialed after the push:", m.calls)
+	}
+	targets := p.list()
+	for member, uris := range records {
+		if !slices.Contains(targets, uris[0]) || !slices.Contains(m.calls, uris[0]+"?key="+member) {
+			t.Fatalf("missing push or pinned dial for %s: pushes %v, dials %v", member, targets, m.calls)
+		}
 	}
 }

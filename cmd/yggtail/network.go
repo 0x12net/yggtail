@@ -104,11 +104,8 @@ func (c cli) offline(cmd string, o options) error {
 	if err != nil {
 		return err
 	}
-	var doc hjson.Node
-	opts := hjson.DefaultDecoderOptions()
-	opts.UseJSONNumber = true
-	opts.DisallowDuplicateKeys = true
-	if err = hjson.UnmarshalWithOptions(src, &doc, opts); err != nil {
+	doc, err := manifest.SourceDocument(src)
+	if err != nil {
 		return err
 	}
 	var keyFile string
@@ -121,7 +118,11 @@ func (c cli) offline(cmd string, o options) error {
 		if err = editRoots(cmd, doc.NK("root_keys"), o.args[0]); err != nil {
 			return err
 		}
-		return saveSource(sourcePath, &doc)
+		src, err := marshalNetworkSource(doc)
+		if err != nil {
+			return err
+		}
+		return statefile.Write(sourcePath, src, 0600)
 	case "net add-node":
 		if o.name == "" || (o.key == "") != o.generate {
 			return usage("supply --name and exactly one of --key or --generate-key")
@@ -192,7 +193,7 @@ func (c cli) offline(cmd string, o options) error {
 				return err
 			}
 		}
-		if err = c.sign(o, &doc, sourcePath); err != nil {
+		if err = c.sign(o, doc, sourcePath); err != nil {
 			return err
 		}
 		if admin != nil && key != "" && editBootstrap(admin, nil, key) {
@@ -208,7 +209,7 @@ func (c cli) offline(cmd string, o options) error {
 	default:
 		return fmt.Errorf("unknown net command %q", cmd)
 	}
-	if err = c.sign(o, &doc, sourcePath); err != nil {
+	if err = c.sign(o, doc, sourcePath); err != nil {
 		if keyFile != "" {
 			os.Remove(keyFile)
 		}
@@ -255,6 +256,18 @@ func saveSource(path string, doc *hjson.Node) error {
 	return statefile.Write(path, append(bytes.TrimRight(out, "\n"), '\n'), 0600)
 }
 
+// Quote string values in network.hjson so hexadecimal IDs that resemble
+// floating-point exponents stay strings in untyped HJSON readers.
+func marshalNetworkSource(v any) ([]byte, error) {
+	opts := hjson.DefaultOptions()
+	opts.QuoteAlways = true
+	raw, err := hjson.MarshalWithOptions(v, opts)
+	if err != nil {
+		return nil, err
+	}
+	return append(bytes.TrimRight(raw, "\n"), '\n'), nil
+}
+
 func (c cli) initNet(o options) error {
 	if o.domain == "" {
 		return usage("--base-domain is required")
@@ -296,11 +309,11 @@ func (c cli) initNet(o options) error {
 	}
 	all := []string{"*"}
 	m := manifest.Manifest{Network: manifest.Network{ID: id, BaseDomain: domain}, RootKeys: []string{keys.PublicHex(key)}, Nodes: []manifest.Node{}, ACL: []manifest.Rule{{From: all, To: all, Ports: all}}}
-	raw, err := hjson.Marshal(m)
+	raw, err := marshalNetworkSource(m)
 	if err != nil {
 		return err
 	}
-	if err = createFile(path, append(raw, '\n'), 0600); err != nil {
+	if err = createFile(path, raw, 0600); err != nil {
 		return err
 	}
 	if err = createFile(filepath.Join(o.dir, "admin.hjson"), []byte(config.AdminTemplate), 0600); err != nil && !errors.Is(err, os.ErrExist) {
@@ -372,7 +385,7 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	if _, _, err = doc.NK("network").SetKey("serial", serial); err != nil {
 		return err
 	}
-	src, err := hjson.Marshal(doc)
+	src, err := marshalNetworkSource(doc)
 	if err != nil {
 		return err
 	}
@@ -399,7 +412,7 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	if err != nil {
 		return err
 	}
-	if err = statefile.Write(sourcePath, append(bytes.TrimRight(src, "\n"), '\n'), 0600); err != nil {
+	if err = statefile.Write(sourcePath, src, 0600); err != nil {
 		return err
 	}
 	if err = statefile.Write(path, raw, 0600); err != nil {
