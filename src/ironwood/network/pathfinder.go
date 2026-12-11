@@ -420,14 +420,14 @@ func (info *pathNotifyInfo) encode(out []byte) ([]byte, error) {
 	return out, nil
 }
 
-func (info *pathNotifyInfo) decode(data []byte, suite types.IdentitySuite) error {
+func (info *pathNotifyInfo) decode(data []byte, reader *proofReader, signer publicKey) error {
 	var tmp pathNotifyInfo
 	orig := data
 	if !wireChopUint(&tmp.seq, &orig) {
 		return types.ErrDecode
 	} else if !wireChopPath(&tmp.path, &orig) {
 		return types.ErrDecode
-	} else if !chopProof(&tmp.sig, &orig, suite) {
+	} else if !reader.chop(&tmp.sig, &orig, signer) {
 		return types.ErrDecode
 	} else if len(orig) != 0 {
 		return types.ErrDecode
@@ -478,7 +478,7 @@ func (notify *pathNotify) encode(out []byte) ([]byte, error) {
 	return out, nil
 }
 
-func (notify *pathNotify) decode(data []byte, suite types.IdentitySuite) error {
+func (notify *pathNotify) decode(data []byte, reader *proofReader) error {
 	var tmp pathNotify
 	orig := data
 	if !wireChopPath(&tmp.path, &orig) {
@@ -489,7 +489,7 @@ func (notify *pathNotify) decode(data []byte, suite types.IdentitySuite) error {
 		return types.ErrDecode
 	} else if !wireChopSlice(tmp.dest[:], &orig) {
 		return types.ErrDecode
-	} else if err := tmp.info.decode(orig, suite); err != nil {
+	} else if err := tmp.info.decode(orig, reader, tmp.source); err != nil {
 		return err
 	}
 	*notify = tmp

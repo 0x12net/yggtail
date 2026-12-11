@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Run on a Linux Docker host with two native Debian packages built by contrib/deb/generate.sh.
-# Usage: test/upgrade/run.sh old.deb new.deb
+# Usage: test/upgrade/run.sh old.deb new.deb [--link-version-change]
 set -euo pipefail
 old=$(realpath "${1:?old .deb required}")
 new=$(realpath "${2:?new .deb required}")
+mode=${3:-}
+[[ -z $mode || $mode == --link-version-change ]] || exit 2
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 network="yt-upgrade-${work##*.}"
@@ -106,7 +108,7 @@ for n in "$a" "$b"; do
     docker exec -i "$n" sh -c 'cat > /tmp/pass' < "$work/pass"
     guest "$n" mkdir -p "/$config"
     guest "$n" sh -c 'echo "$2" > "$1"' _ "/$config/config.hjson" \
-        '{"firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
+        '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
     guest "$n" yggtail join /tmp/node.invite --key /tmp/join.key --passphrase-file /tmp/pass
     guest "$n" rm /tmp/join.key /tmp/node.invite /tmp/pass
     # join prints the start command; yggtail never manages services.
@@ -134,6 +136,22 @@ test "$(running_hash "$a")" = "$new_hash"
 test "$(running_hash "$b")" = "$old_hash"
 test "$(identity "$a")" = "$baseline_a"
 test "$(identity "$b")" = "$baseline_b"
+if [[ $mode == --link-version-change ]]; then
+    guest "$a" yggtail connect --id a1b2c3 "quic://$underlay_b:23235" || true
+    end=$((SECONDS+45))
+    until guest "$a" journalctl -u "$unit" --no-pager | grep -F 'incompatible version' >/dev/null; do
+        ((SECONDS < end)) || { echo "Missing version rejection" >&2; exit 1; }
+        sleep .5
+    done
+    install_pkg "$b" new
+    guest "$b" systemctl restart "$unit"
+    active "$b"
+    test "$(running_hash "$b")" = "$new_hash"
+    test "$(identity "$b")" = "$baseline_b"
+    traffic both-upgraded
+    echo "PASS mixed link versions refused and both upgraded nodes reconnected"
+    exit 0
+fi
 traffic mixed-versions
 # Rotate trust over the mixed network. Back up the resulting state, including the enabled unit.
 old_root=$(jq -er '.sigs[0].key' "$work/admin/network.signed")

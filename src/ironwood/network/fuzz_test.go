@@ -47,14 +47,14 @@ func FuzzRouterAnnounceDecode(f *testing.F) {
 	f.Add(seedAnnounce())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var ann routerAnnounce
-		_ = ann.decode(data, types.Ed25519Suite{})
+		_ = ann.decode(data, &proofReader{suite: types.Ed25519Suite{}})
 	})
 }
 
 func FuzzRouterSigResDecode(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var res routerSigRes
-		_ = res.decode(data, types.Ed25519Suite{})
+		_ = res.decode(data, &proofReader{suite: types.Ed25519Suite{}}, publicKey{})
 	})
 }
 
@@ -68,7 +68,7 @@ func FuzzPathLookupDecode(f *testing.F) {
 func FuzzPathNotifyDecode(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var pn pathNotify
-		_ = pn.decode(data, types.Ed25519Suite{})
+		_ = pn.decode(data, &proofReader{suite: types.Ed25519Suite{}})
 	})
 }
 
@@ -106,10 +106,10 @@ func FuzzPeerHandlePacket(f *testing.F) {
 			_ = req.decode(body)
 		case wireProtoSigRes:
 			var res routerSigRes
-			_ = res.decode(body, types.Ed25519Suite{})
+			_ = res.decode(body, &proofReader{suite: types.Ed25519Suite{}}, publicKey{})
 		case wireProtoAnnounce:
 			var ann routerAnnounce
-			if err := ann.decode(body, types.Ed25519Suite{}); err == nil {
+			if err := ann.decode(body, &proofReader{suite: types.Ed25519Suite{}}); err == nil {
 				_ = ann.check(types.Ed25519Suite{})
 			}
 		case wireProtoBloomFilter:
@@ -120,7 +120,7 @@ func FuzzPeerHandlePacket(f *testing.F) {
 			_ = pl.decode(body)
 		case wireProtoPathNotify:
 			var pn pathNotify
-			if err := pn.decode(body, types.Ed25519Suite{}); err == nil {
+			if err := pn.decode(body, &proofReader{suite: types.Ed25519Suite{}}); err == nil {
 				_ = pn.check(types.Ed25519Suite{})
 			}
 		case wireProtoPathBroken:
@@ -144,7 +144,7 @@ func FuzzAnnounceCheck(f *testing.F) {
 	f.Add(seedAnnounce())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var ann routerAnnounce
-		if err := ann.decode(data, types.Ed25519Suite{}); err != nil {
+		if err := ann.decode(data, &proofReader{suite: types.Ed25519Suite{}}); err != nil {
 			return
 		}
 		copy(ann.key[:], pk)
@@ -182,7 +182,7 @@ func FuzzAnnounceRoundtrip(f *testing.F) {
 	f.Add(seedAnnounce())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var first routerAnnounce
-		if err := first.decode(data, types.Ed25519Suite{}); err != nil {
+		if err := first.decode(data, &proofReader{suite: types.Ed25519Suite{}}); err != nil {
 			return
 		}
 		out, err := first.encode(nil)
@@ -190,7 +190,7 @@ func FuzzAnnounceRoundtrip(f *testing.F) {
 			t.Fatalf("encode: %v", err)
 		}
 		var second routerAnnounce
-		if err := second.decode(out, types.Ed25519Suite{}); err != nil {
+		if err := second.decode(out, &proofReader{suite: types.Ed25519Suite{}}); err != nil {
 			t.Fatalf("re-decode: %v\nbytes: %x", err, out)
 		}
 		out2, err := second.encode(nil)

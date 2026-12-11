@@ -115,12 +115,21 @@ func TestManifestPacketPolicy(t *testing.T) {
 		return false
 	})
 	go func() { _, _, _ = b.ReadFrom(make([]byte, 64)) }()
-	received := make(chan []byte, 1)
+	received := make(chan []byte, 16)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
 	go func() {
-		p := make([]byte, 64)
-		n, err := ra.Read(p)
-		if err == nil {
-			received <- p[:n]
+		for {
+			p := make([]byte, 64)
+			n, err := ra.Read(p)
+			if err != nil {
+				return
+			}
+			select {
+			case received <- p[:n]:
+			case <-stop:
+				return
+			}
 		}
 	}()
 	rb.SetKeyResolver(func(addr address.Address) (ed25519.PublicKey, bool) { return a.PublicKey(), addr == ra.Address() })
@@ -156,13 +165,22 @@ loop:
 	if _, err := rb.Write(packet); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case got := <-received:
-		if !bytes.Equal(got, packet) {
-			t.Fatalf("unexpected packet delivered: %x", got)
+	// Probes sent during the deny phase may still be in flight; they carry
+	// payload 1 and are now admitted too, so skip them.
+	timeout := time.After(3 * time.Second)
+	for {
+		select {
+		case got := <-received:
+			if len(got) == len(packet) && got[40] == 1 {
+				continue
+			}
+			if !bytes.Equal(got, packet) {
+				t.Fatalf("unexpected packet delivered: %x", got)
+			}
+			return
+		case <-timeout:
+			t.Fatal("authorized subnet packet was not delivered")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("authorized subnet packet was not delivered")
 	}
 }
 

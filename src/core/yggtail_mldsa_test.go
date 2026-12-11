@@ -197,6 +197,10 @@ func TestMLDSAMetadataVersionAndProofContexts(t *testing.T) {
 	if decoded.check(base) {
 		t.Fatal("old authenticated metadata version accepted")
 	}
+	decoded.minorVer = 0xc005
+	if decoded.check(base) {
+		t.Fatal("block 16 routing version accepted")
+	}
 	other, _ := mlDSAIdentity(t)
 	peer := base
 	peerID := other.ID()

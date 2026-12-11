@@ -16,6 +16,11 @@ Format:
 
 ---
 
+## D-06 [x] ipv6rwc test: a delayed probe can outlive the deny phase
+- found: 2026-12-10, task 17.4 | repro: `go test -race ./...`, TestManifestPacketPolicy
+- expected / actual: after allowing the sender, the test reads its subnet probe (payload 2) / the first delivered packet had payload 1. The test sends repeated probes until the first rejection and switches the filter while later probes can still be in flight.
+- fix: block 17 audit, TestManifestPacketPolicy skips in-flight deny-phase probes.
+
 ## D-05 [x] core test: global DNS resolver override races background dials
 - found: 2026-12-10, task 16.9 | repro: full core race run with TestPeerFilterAfterResolution
 - expected / actual: a test's DNS override affects only its instance / a background dial reads the global function concurrently with the test assignment

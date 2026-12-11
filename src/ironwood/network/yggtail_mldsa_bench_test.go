@@ -52,22 +52,43 @@ func benchRoutingIdentities(tb testing.TB, count int, pq bool) []routingBenchIde
 
 type routingBenchConn struct {
 	net.Conn
-	sent *atomic.Uint64
+	sent    *atomic.Uint64
+	stats   *routingBenchStats
+	pending []byte
 }
 
-func (c routingBenchConn) Write(p []byte) (int, error) {
+type routingBenchStats struct{ counts, sizes [10]atomic.Uint64 }
+
+func (c *routingBenchConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	c.sent.Add(uint64(n))
+	if c.stats != nil {
+		c.pending = append(c.pending, p[:n]...)
+		for len(c.pending) > 0 {
+			size, h := binary.Uvarint(c.pending)
+			if h <= 0 || int(size) > len(c.pending)-h {
+				break
+			}
+			k := c.pending[h]
+			frame := h + int(size)
+			c.stats.counts[k].Add(1)
+			c.stats.sizes[k].Add(uint64(frame))
+			c.pending = c.pending[frame:]
+		}
+	}
 	return n, err
 }
 
 func connectRoutingBench(a, b *PacketConn, total *atomic.Uint64) {
+	connectMeasured(a, b, total, nil)
+}
+func connectMeasured(a, b *PacketConn, total *atomic.Uint64, stats *routingBenchStats) {
 	left, right := net.Pipe()
 	go func() {
-		_ = a.HandleConn(ed25519.PublicKey(b.LocalAddr().(types.Addr)), routingBenchConn{left, total}, 0)
+		_ = a.HandleConn(ed25519.PublicKey(b.LocalAddr().(types.Addr)), &routingBenchConn{Conn: left, sent: total, stats: stats}, 0)
 	}()
 	go func() {
-		_ = b.HandleConn(ed25519.PublicKey(a.LocalAddr().(types.Addr)), routingBenchConn{right, total}, 0)
+		_ = b.HandleConn(ed25519.PublicKey(a.LocalAddr().(types.Addr)), &routingBenchConn{Conn: right, sent: total, stats: stats}, 0)
 	}()
 }
 
@@ -108,11 +129,15 @@ func benchAnnouncementSize(tb testing.TB, identity types.NodeIdentity) int {
 	if !ann.check(identity.Suite()) {
 		tb.Fatal("invalid announcement")
 	}
-	wire, err := ann.encode(nil)
+	w := peerWriter{peer: &peer{peers: &peers{core: &core{crypto: c}}}}
+	_, pending := w.linkPacket(&ann)
+	w.commitKeys(pending)
+	encoded, _ := w.linkPacket(&ann)
+	wire, err := encoded.encode(nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	if len(wire) != ann.size() {
+	if len(wire) != encoded.size() {
 		tb.Fatal("incorrect encoded size")
 	}
 	return len(wire)
@@ -139,6 +164,9 @@ func BenchmarkRoutingIdentityComparison(b *testing.B) {
 			member := func(id types.NodeID) bool { return members[id] }
 			var totalTime time.Duration
 			var totalBytes uint64
+			const refresh = 12 * time.Second
+			names := []string{"sigreq", "sigres", "announce", "bloom", "path"}
+			metrics := make(map[string]uint64)
 			for range b.N {
 				func() {
 					nodes := make([]*PacketConn, count)
@@ -146,7 +174,7 @@ func BenchmarkRoutingIdentityComparison(b *testing.B) {
 						// Both suites use the same rank permutation and put
 						// the root away from the middle of the tree.
 						rank := (i*11 + 7) % count
-						pc, err := NewPacketConn(nil, WithIdentity(identities[rank].identity), WithRoutingMembership(member, 256))
+						pc, err := NewPacketConn(nil, WithIdentity(identities[rank].identity), WithRouterRefresh(refresh), WithRoutingMembership(member, 256))
 						if err != nil {
 							b.Fatal(err)
 						}
@@ -154,14 +182,38 @@ func BenchmarkRoutingIdentityComparison(b *testing.B) {
 						nodes[i] = pc
 					}
 					var sent atomic.Uint64
+					var stats routingBenchStats
 					start := time.Now()
 					for i := 1; i < len(nodes); i++ {
-						connectRoutingBench(nodes[(i-1)/2], nodes[i], &sent)
+						connectMeasured(nodes[(i-1)/2], nodes[i], &sent, &stats)
 					}
 					waitRoutingBenchRoot(b, nodes, identities[0].id, time.Minute)
 					totalTime += time.Since(start)
 					totalBytes += sent.Load()
+					snapshot := func(phase string, before *[10][2]uint64) {
+						for k := wireProtoSigReq; k <= wireProtoPathBroken; k++ {
+							name := names[min(int(k-wireProtoSigReq), 4)]
+							count, size := stats.counts[k].Load(), stats.sizes[k].Load()
+							metrics[phase+name+"-frames"] += count - before[k][0]
+							metrics[phase+name+"-B"] += size - before[k][1]
+							before[k] = [2]uint64{count, size}
+						}
+					}
+					var before [10][2]uint64
+					snapshot("convergence-", &before)
+					time.Sleep(refresh)
+					// Let outstanding announcements drain before measuring refresh.
+					for k := range before {
+						before[k] = [2]uint64{stats.counts[k].Load(), stats.sizes[k].Load()}
+					}
+					idleStart := sent.Load()
+					time.Sleep(refresh)
+					metrics["refresh-B"] += sent.Load() - idleStart
+					snapshot("refresh-", &before)
 				}()
+			}
+			for name, value := range metrics {
+				b.ReportMetric(float64(value)/float64(b.N), name)
 			}
 			b.ReportMetric(float64(annSize), "announcement-B")
 			b.ReportMetric(float64(totalBytes)/float64(b.N), "routing-B/op")
@@ -261,13 +313,21 @@ func TestMLDSAAnnouncementValidation(t *testing.T) {
 	msg := ann.bytesForSig(remote, remote)
 	ann.psig = signer.sign(parentContext, msg)
 	ann.sig = signer.sign(childContext, msg)
-	wire, err := ann.encode(nil)
+	writer := peerWriter{peer: p}
+	encoded, _ := writer.linkPacket(&ann)
+	wire, err := encoded.encode(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handle := func(data []byte) error {
 		var err error
-		phony.Block(p, func() { err = p._handleAnnounce(data) })
+		phony.Block(p, func() {
+			var apply func() error
+			apply, err = p.prepareProofFrame(wireProtoAnnounce, data)
+			if err == nil {
+				err = apply()
+			}
+		})
 		return err
 	}
 	forged := bytes.Clone(wire)

@@ -107,7 +107,7 @@ func routingMaxSize(suite types.IdentitySuite, kind wirePacketType) int {
 	if suite.InlineKeySize() == 0 {
 		return 0
 	}
-	proof := suite.InlineKeySize() + suite.SignatureSize()
+	proof := 1 + suite.InlineKeySize() + suite.SignatureSize()
 	word := binary.MaxVarintLen64
 	path := routingMaxPathHops*word + 1
 	switch kind {

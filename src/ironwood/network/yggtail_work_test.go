@@ -172,14 +172,22 @@ func TestRoutingPathHopLimit(t *testing.T) {
 		path[i] = 1
 	}
 	notify := pathNotify{path: path, info: pathNotifyInfo{sig: signature(make([]byte, identity.Suite().InlineKeySize()+identity.Suite().SignatureSize()))}}
-	body, err := notify.encode(nil)
+	notify.source = publicKey(identity.ID())
+	notify.info.sig = signature(string(identity.PublicBytes()) + string(make([]byte, identity.Suite().SignatureSize())))
+	writer := peerWriter{peer: &p}
+	encoded, _ := writer.linkPacket(&notify)
+	body, err := encoded.encode(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !p.routingSizeOK(wireProtoPathNotify, len(body)) {
 		t.Fatal("test exceeds byte cap instead of hop cap")
 	}
-	if err := p._handlePathNotify(body); err != types.ErrOversizedMessage {
+	apply, err := p.prepareProofFrame(wireProtoPathNotify, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(); err != types.ErrOversizedMessage {
 		t.Fatalf("oversized path: %v", err)
 	}
 }

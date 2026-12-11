@@ -24,7 +24,7 @@ const (
 	// and yggtail builds without the handshake reject the version (and are
 	// rejected) before any proof is exchanged.
 	authProtocolVersionMinor  = ProtocolVersionMinor | 0x8000
-	mlDSAProtocolVersionMinor = ProtocolVersionMinor | 0xC000
+	mlDSAProtocolVersionMinor = ProtocolVersionMinor | 0xD000 // yggtail: routing proof references.
 	mlDSALinkContext          = "yggtail-link-v2"
 	mlDSALinkBindingLabel     = "EXPORTER-yggtail-link-v2"
 )

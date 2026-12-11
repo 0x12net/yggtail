@@ -38,3 +38,5 @@ Hybrid endpoint sessions (section 6.8) check membership before creating per-peer
 For inline-key identities the router bounds signed frames, signing and verification work, and nonmember routing entries per authenticated neighbor. A neighbor may exhaust its own budget; other neighbors retain their allocations. Messages relayed for remote nodes never spend the budget of the relay's own tree messages.
 
 Yggtail fixes the ML-DSA-65 identity suite and hybrid endpoint session protocol at construction. Root and node signature verification binds the SHA-256 ID to the full public key and the message context. Neighbor TLS/QUIC and manifest push require X25519MLKEM768. Endpoint session setup and rekey authenticate both peers and combine fresh X25519 and ML-KEM shared secrets with the transcript. Traffic keys are endpoint-local; a relay never derives them. Sequence allocation, replay windows, hard limits, admission checks and key expiry follow section 6.8.
+
+A routing link uses an inline key only after its SHA-256 matches the signer ID. An unknown reference closes the link. Both inline and referenced signatures require verification in the original message context.

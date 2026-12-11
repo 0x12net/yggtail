@@ -146,6 +146,7 @@ type peer struct {
 	// yggtail: publish the peer actor latency for concurrent debug snapshots.
 	latency     atomic.Int64 // Nanoseconds, published by the peer actor for Debug.GetPeers.
 	routingWork *routingWork
+	proofs      proofReader // yggtail: reader table owned by the peer actor.
 }
 
 type peerMonitor struct {
@@ -214,9 +215,10 @@ func (m *peerMonitor) recv(pType wirePacketType) {
 
 type peerWriter struct {
 	phony.Inbox
-	peer *peer
-	wbuf *bufio.Writer
-	seq  uint64
+	peer     *peer
+	wbuf     *bufio.Writer
+	seq      uint64
+	sentKeys map[publicKey]struct{} // yggtail: writer-owned link table.
 }
 
 func (w *peerWriter) _write(bs []byte, pType wirePacketType) {
@@ -234,11 +236,13 @@ func (w *peerWriter) _write(bs []byte, pType wirePacketType) {
 
 func (w *peerWriter) sendPacket(pType wirePacketType, data wireEncodeable, done func()) {
 	w.Act(nil, func() {
-		bufSize := uint64(data.size() + 1)
+		encoded, pending := w.linkPacket(data) // yggtail: select proof forms for this link.
+		bufSize := uint64(encoded.size() + 1)
 		if bufSize > w.peer.peers.core.config.peerMaxMessageSize {
+			w.peer.pop() // yggtail: a dropped frame must not stall the queue.
 			return
 		}
-		if !w.peer.routingSizeOK(pType, data.size()) || !w.peer.routingPacketPathsOK(data) {
+		if !w.peer.routingSizeOK(pType, encoded.size()) || !w.peer.routingPacketPathsOK(data) {
 			// A locally generated oversized control message cannot leave the
 			// peer's outgoing queue stuck waiting for the writer.
 			w.peer.pop()
@@ -249,11 +253,18 @@ func (w *peerWriter) sendPacket(pType wirePacketType, data wireEncodeable, done 
 		// The +1 is from 1 byte for the pType
 		writeBuf = binary.AppendUvarint(writeBuf[:], bufSize)
 		var err error
-		writeBuf, err = wireEncode(writeBuf, byte(pType), data)
+		writeBuf, err = wireEncode(writeBuf, byte(pType), encoded)
 		if err != nil {
 			panic(err)
 		}
 		w._write(writeBuf, pType)
+		if pending.count > 0 {
+			if err := w.wbuf.Flush(); err != nil {
+				_ = w.peer.conn.Close()
+				return
+			}
+			w.commitKeys(pending)
+		}
 		switch tr := data.(type) {
 		case *traffic:
 			freeTraffic(tr)
@@ -313,12 +324,7 @@ func (p *peer) handler() error {
 			freeBytes(bs)
 			return err
 		}
-		if size > 0 {
-			p.waitTreeWork(wirePacketType(bs[0])) // yggtail: bound signature work per neighbor.
-		}
-		phony.Block(p, func() {
-			err = p._handlePacket(bs)
-		})
+		err = p.receiveFrame(bs) // yggtail: register inline keys before waiting for credit.
 		freeBytes(bs)
 		if err != nil {
 			return err
@@ -344,16 +350,10 @@ func (p *peer) _handlePacket(bs []byte) error {
 		return nil
 	case wireProtoSigReq:
 		return p._handleSigReq(bs[1:])
-	case wireProtoSigRes:
-		return p._handleSigRes(bs[1:])
-	case wireProtoAnnounce:
-		return p._handleAnnounce(bs[1:])
 	case wireProtoBloomFilter:
 		return p._handleBloom(bs[1:])
 	case wireProtoPathLookup:
 		return p._handlePathLookup(bs[1:])
-	case wireProtoPathNotify:
-		return p._handlePathNotify(bs[1:])
 	case wireProtoPathBroken:
 		return p._handlePathBroken(bs[1:])
 	case wireTraffic:
@@ -385,11 +385,7 @@ func (p *peer) sendSigReq(from phony.Actor, req *routerSigReq) {
 	})
 }
 
-func (p *peer) _handleSigRes(bs []byte) error {
-	res := new(routerSigRes)
-	if err := res.decode(bs, p.peers.core.crypto.identity.Suite()); err != nil {
-		return err
-	}
+func (p *peer) _handleSigRes(res *routerSigRes) error {
 	if !res.check(p.peers.core.crypto.publicKey, p.key, p.peers.core.crypto.identity.Suite()) {
 		return types.ErrBadMessage
 	}
@@ -405,11 +401,7 @@ func (p *peer) sendSigRes(from phony.Actor, res *routerSigRes) {
 	p.sendDirect(from, wireProtoSigRes, res, nil)
 }
 
-func (p *peer) _handleAnnounce(bs []byte) error {
-	ann := new(routerAnnounce)
-	if err := ann.decode(bs, p.peers.core.crypto.identity.Suite()); err != nil {
-		return err
-	}
+func (p *peer) _handleAnnounce(ann *routerAnnounce) error {
 	if !ann.check(p.peers.core.crypto.identity.Suite()) {
 		return types.ErrBadMessage
 	}
@@ -446,11 +438,7 @@ func (p *peer) _handlePathLookup(bs []byte) error {
 	return nil
 }
 
-func (p *peer) _handlePathNotify(bs []byte) error {
-	notify := new(pathNotify)
-	if err := notify.decode(bs, p.peers.core.crypto.identity.Suite()); err != nil {
-		return err
-	}
+func (p *peer) _handlePathNotify(notify *pathNotify) error {
 	if !p.routingPathsOK(notify.path, notify.info.path) {
 		return types.ErrOversizedMessage
 	}

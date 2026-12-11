@@ -932,14 +932,14 @@ func (res *routerSigRes) encode(out []byte) ([]byte, error) {
 	return out, nil
 }
 
-func (res *routerSigRes) chop(data *[]byte, suite types.IdentitySuite) error {
+func (res *routerSigRes) chop(data *[]byte, reader *proofReader, signer publicKey) error {
 	orig := *data
 	var tmp routerSigRes
 	if err := tmp.routerSigReq.chop(&orig); err != nil {
 		return err
 	} else if !wireChopUint((*uint64)(&tmp.port), &orig) {
 		return types.ErrDecode
-	} else if !chopProof(&tmp.psig, &orig, suite) {
+	} else if !reader.chop(&tmp.psig, &orig, signer) {
 		return types.ErrDecode
 	}
 	*res = tmp
@@ -947,9 +947,9 @@ func (res *routerSigRes) chop(data *[]byte, suite types.IdentitySuite) error {
 	return nil
 }
 
-func (res *routerSigRes) decode(data []byte, suite types.IdentitySuite) error {
+func (res *routerSigRes) decode(data []byte, reader *proofReader, signer publicKey) error {
 	var tmp routerSigRes
-	if err := tmp.chop(&data, suite); err != nil {
+	if err := tmp.chop(&data, reader, signer); err != nil {
 		return err
 	} else if len(data) != 0 {
 		return types.ErrDecode
@@ -1002,15 +1002,15 @@ func (ann *routerAnnounce) encode(out []byte) ([]byte, error) {
 	return out, nil
 }
 
-func (ann *routerAnnounce) decode(data []byte, suite types.IdentitySuite) error {
+func (ann *routerAnnounce) decode(data []byte, reader *proofReader) error {
 	var tmp routerAnnounce
 	if !wireChopSlice(tmp.key[:], &data) {
 		return types.ErrDecode
 	} else if !wireChopSlice(tmp.parent[:], &data) {
 		return types.ErrDecode
-	} else if err := tmp.chop(&data, suite); err != nil {
+	} else if err := tmp.chop(&data, reader, tmp.parent); err != nil {
 		return err
-	} else if !chopProof(&tmp.sig, &data, suite) {
+	} else if !reader.chop(&tmp.sig, &data, tmp.key) {
 		return types.ErrDecode
 	} else if len(data) != 0 {
 		return types.ErrDecode

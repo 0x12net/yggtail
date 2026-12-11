@@ -20,6 +20,9 @@ keys. Links and pushes require hybrid TLS 1.3 key exchange, and end-to-end
 sessions use hybrid X25519 + ML-KEM-768 exchange. Formats from pre-cutover
 development builds require creating new credentials and joining a new network.
 
+Nodes refuse links to builds with a different link protocol version; upgrade
+both ends of a link.
+
 ## 1. Quick start
 
 This builds a network with three nodes. `pub1` is a server that other nodes can reach from the internet; `laptop` and `nas` sit behind NAT in different places. They find each other through `pub1` and then link directly where their NATs allow it. The admin works on another machine, which does not have to be a node.
