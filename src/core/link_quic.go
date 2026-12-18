@@ -26,7 +26,7 @@ type linkQUIC struct {
 type linkQUICStream struct {
 	*quic.Conn
 	*quic.Stream
-	release    func() // yggtail: transfer the pending slot to the link handler.
+	permit     inboundPermit // yggtail: transfer the pending slot to the link handler.
 	linkID     string
 	socketAddr string // Bound UDP socket, including wildcard binds.
 }
@@ -87,6 +87,9 @@ func (l *links) newLinkQUIC() *linkQUIC {
 			MaxIncomingStreams:    1,
 			MaxIncomingUniStreams: -1,
 		},
+	}
+	if l.core.authHandshake { // yggtail: the QUIC handshake ends within preAuthTimeout.
+		lt.quicconfig.HandshakeIdleTimeout = preAuthTimeout / 2
 	}
 	return lt
 }
@@ -190,7 +193,9 @@ func (l *linkQUIC) transportListener(host string) (*quic.Listener, func(), error
 		return nil, nil, err
 	}
 	t := &quic.Transport{Conn: conn}
-	if l.core.authHandshake { // yggtail: cap QUIC handshakes.
+	if l.core.authHandshake { // yggtail: validate sources, then cap QUIC handshakes.
+		t.VerifySourceAddress = verifyQUICSource
+		t.MaxTokenAge = quicTokenAge
 		t.ConnContext = l.admitQUIC
 	}
 	ql, err := t.Listen(l.tlsconfig, l.quicconfig)

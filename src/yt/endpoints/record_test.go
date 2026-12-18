@@ -74,6 +74,12 @@ func TestSignedRecord(t *testing.T) {
 	if _, err = Verify(raw, "a1b2c3", func(string) bool { return false }); err == nil {
 		t.Fatal("foreign key accepted")
 	}
+	// VerifyIf shows the claimed key and seq to the caller before the signature.
+	var seenKey string
+	var seenSeq uint64
+	if _, err = VerifyIf(raw, "a1b2c3", func(k string, seq uint64) bool { seenKey, seenSeq = k, seq; return false }); err == nil || seenKey != r.Key || seenSeq != r.Seq {
+		t.Fatal("refused record accepted or wrong claim", seenKey, seenSeq, err)
+	}
 	r.Endpoints = append(r.Endpoints, "quic://127.0.0.1:12", "wss://vpn.example.net:443", "wss://vpn.example.net/mesh")
 	b, _ := json.Marshal(r)
 	raw, _ = manifest.SignEnvelope(Context, b, priv)

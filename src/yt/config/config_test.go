@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -40,19 +42,41 @@ func TestPartial(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Parse = %+v, %v", got, err)
 	}
-	got, err = Load(filepath.Join(t.TempDir(), "config.hjson"))
-	if err != nil || !reflect.DeepEqual(got, Default()) {
-		t.Fatalf("missing file = %+v, %v", got, err)
+	missing := filepath.Join(t.TempDir(), "config.hjson")
+	if _, err = Load(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load(missing file) = %v", err)
+	}
+	got, found, err := LoadOptional(missing)
+	if err != nil || found || !reflect.DeepEqual(got, Default()) {
+		t.Fatalf("LoadOptional(missing file) = %+v, %v, %v", got, found, err)
+	}
+	if err := os.WriteFile(missing, []byte("{log_level: debug\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err = LoadOptional(missing); err != nil || !found || got.LogLevel != "debug" {
+		t.Fatalf("LoadOptional(file) = %+v, %v, %v", got, found, err)
+	}
+	if err := os.WriteFile(missing, []byte("{typo: 1\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err = LoadOptional(missing); err == nil || found {
+		t.Fatalf("LoadOptional(invalid file) = %v, %v", found, err)
 	}
 }
 
 func TestInvalid(t *testing.T) {
-	for _, input := range []string{`{unknown:true}`, `{NAT:{}}`, `{nat:{unknown:false}}`, `{nat:null}`, `{listen:[null]}`, `{listen:1}`, `{tun:{mtu:1250}}`, `{dns:{systemd_resolved:"off"}}`, `{dns:{system:"all"}}`, `{dns:{system:"domains"}}`, `{firewall:"off"}`, `{links:{direct_idle_timeout:"soon"}}`, `{nat:{upnp:true,upnp:false}}`, `{log_level:"verbose"}`, `{tun:{name:"ygg%d"}}`, `{tun:{name:"\u0001"}}`, `{tun:{name:"yggtail-a1b2c3de"}}`, `{tun:{name:"."}}`, `{tun:{name:"a b"}}`} {
+	for _, input := range []string{`{unknown:true}`, `{NAT:{}}`, `{nat:{unknown:false}}`, `{nat:null}`, `{listen:[null]}`, `{listen:1}`, `{tun:{mtu:1250}}`, `{dns:{systemd_resolved:"off"}}`, `{dns:{system:"all"}}`, `{dns:{system:"domains"}}`, `{firewall:"off"}`, `{links:{direct_idle_timeout:"soon"}}`, `{nat:{upnp:true,upnp:false}}`, `{log_level:"verbose"}`, `{tun:{name:"ygg%d"}}`, `{tun:{name:"\u0001"}}`, `{tun:{name:"yggtail-a1b2c3de"}}`, `{tun:{name:"."}}`, `{tun:{name:"a b"}}`, `{tun:{name:"lo"}}`, `{admin:"/run/x.sock"}`, `{admin:"unix://host/run/x.sock"}`, `{admin:"unix://run/x.sock"}`, `{admin:"tcp://127.0.0.1:9001"}`, `{admin:"unix://"}`} {
 		if _, err := Parse([]byte(input)); err == nil {
 			t.Errorf("accepted invalid %s", input)
 		}
 	}
-	for _, name := range []string{"yggtail-a1b2c3", "ygg_0.mesh-15ch", "t"} {
+	if cfg, err := Parse([]byte(`{admin:"unix:///run/x.sock"}`)); err != nil || cfg.Admin != "unix:///run/x.sock" {
+		t.Errorf("rejected admin socket: %v", err)
+	}
+	if path, err := AdminPath("unix:///run/x.sock"); err != nil || path != "/run/x.sock" {
+		t.Errorf("AdminPath = %q, %v", path, err)
+	}
+	for _, name := range []string{"yggtail-a1b2c3", "ygg_0.mesh-15ch", "t", "lo0", "loop"} {
 		if _, err := Parse([]byte(`{tun:{name:"` + name + `"}}`)); err != nil {
 			t.Errorf("rejected %s: %v", name, err)
 		}
@@ -65,7 +89,7 @@ func TestEndpointConfig(t *testing.T) {
 			t.Errorf("%s: %v", input, err)
 		}
 	}
-	for _, input := range []string{`{listen:["tcp://localhost:80"]}`, `{listen:["ws://127.0.0.1:8080"]}`, `{listen:["wss://[::]:443"]}`, `{advertise:["wss://vpn.example.com/path"]}`, `{advertise:["wss://vpn.example.com:443"]}`, `{advertise:["ws://127.0.0.1:80"]}`, `{advertise:["socks://127.0.0.1:1080"]}`, `{advertise:["tls://vpn.example.com"]}`, `{advertise:["host:99999"]}`, `{dns:{listen:"auto:0"}}`, `{dns:{nameservers:["dns.example.com"]}}`, `{dns:{nameservers:["system"]}}`, `{dns:{nameservers:["network"]}}`, `{dns:{nameservers:["192.0.2.1:0"]}}`} {
+	for _, input := range []string{`{listen:["tcp://localhost:80"]}`, `{listen:["ws://127.0.0.1:8080"]}`, `{listen:["wss://[::]:443"]}`, `{advertise:["wss://vpn.example.com/path"]}`, `{advertise:["wss://vpn.example.com:443"]}`, `{advertise:["ws://127.0.0.1:80"]}`, `{advertise:["socks://127.0.0.1:1080"]}`, `{advertise:["tls://vpn.example.com"]}`, `{advertise:["host:99999"]}`, `{dns:{listen:"auto:0"}}`, `{dns:{nameservers:["dns.example.com"]}}`, `{dns:{nameservers:["system"]}}`, `{dns:{nameservers:["network"]}}`, `{dns:{nameservers:["192.0.2.1:0"]}}`, `{dns:{nameservers:["fe80::1%eth0"]}}`, `{dns:{nameservers:["[fe80::1%eth0]:53"]}}`, `{dns:{nameservers:["0.0.0.0"]}}`, `{dns:{nameservers:["0.0.0.0:53"]}}`, `{dns:{nameservers:["::"]}}`, `{dns:{nameservers:["[::]:53"]}}`, `{dns:{nameservers:["::ffff:0.0.0.0"]}}`} {
 		if _, err := Parse([]byte(input)); err == nil {
 			t.Errorf("accepted %s", input)
 		}

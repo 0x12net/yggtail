@@ -3,27 +3,44 @@ package linkmgr
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"net/netip"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 )
 
+// model stands in for core: like core it holds one outgoing link per
+// transport URI and refuses a second dial of it with ErrLinkAlreadyConfigured.
 type model struct {
 	peers          []core.PeerInfo
 	sessions       []core.SessionInfo
 	calls, removed []string
+	refuse         map[string]error // CallPeer error by transport URI
+	dead           bool             // dials are accepted but fail at once
 }
 
 func (m *model) GetPeers() []core.PeerInfo       { return m.peers }
 func (m *model) GetSessions() []core.SessionInfo { return m.sessions }
 func (m *model) CallPeer(u *url.URL, _ string) error {
-	m.calls = append(m.calls, u.String())
 	v := *u
 	v.RawQuery = ""
-	m.peers = append(m.peers, core.PeerInfo{URI: v.String()})
+	if err := m.refuse[v.String()]; err != nil {
+		return err
+	}
+	for _, p := range m.peers {
+		if !p.Inbound && p.URI == v.String() {
+			return core.ErrLinkAlreadyConfigured
+		}
+	}
+	m.calls = append(m.calls, u.String())
+	if !m.dead {
+		m.peers = append(m.peers, core.PeerInfo{URI: v.String()})
+	}
 	return nil
 }
 func (m *model) RemovePeer(u *url.URL, _ string) error {
@@ -40,6 +57,17 @@ func pub(v byte) (string, ed25519.PublicKey) {
 	b := make(ed25519.PublicKey, 32)
 	b[0] = v
 	return hex.EncodeToString(b), b
+}
+
+// anchor is an inbound link from another member over a public address: with
+// it, an idle link is not the node's last one and may be closed.
+func anchor() core.PeerInfo {
+	_, k := pub(99)
+	return core.PeerInfo{URI: "tls://198.51.100.99:5000", RemoteAddr: "198.51.100.99:5000", Up: true, Inbound: true, Key: k}
+}
+
+func linked(peers []core.PeerInfo, uri string) bool {
+	return slices.ContainsFunc(peers, func(p core.PeerInfo) bool { return p.URI == uri && !p.Inbound })
 }
 
 func TestTimedDialAndCancellation(t *testing.T) {
@@ -68,12 +96,12 @@ func TestTimedDialAndCancellation(t *testing.T) {
 		t.Fatal(m.peers, m.removed)
 	}
 	cache := mgr.DialCache()
-	if cache[tls].LastOK != 102 {
+	if cache[key+" "+tls].LastOK != 102 {
 		t.Fatal(cache)
 	}
 	restart := New(&model{}, "", 1, time.Minute, cache)
 	restart.Update(map[string][]string{key: {q, tls}}, nil, nil)
-	if restart.candidates([]string{q, tls})[0].raw != tls {
+	if restart.candidates(key, []string{q, tls})[0].raw != tls {
 		t.Fatal("cached successful transport lost")
 	}
 }
@@ -93,7 +121,8 @@ func TestBootstrapBackoff(t *testing.T) {
 	if len(m.calls) != 1 {
 		t.Fatal("early retry")
 	}
-	mgr.step(now.Add(1001 * time.Millisecond))
+	// One second of backoff plus at most a quarter of jitter.
+	mgr.step(now.Add(1251 * time.Millisecond))
 	if len(m.calls) != 2 || mgr.DialCache()[raw].Fails != 1 {
 		t.Fatal(m.calls, mgr.dial)
 	}
@@ -151,13 +180,14 @@ func TestSessionDemandAndIdle(t *testing.T) {
 	}
 	m.peers[0].Up = true
 	m.peers[0].Key = k
+	m.peers = append(m.peers, anchor())
 	mgr.step(now.Add(11 * time.Second))
 	mgr.step(now.Add(29 * time.Second))
-	if len(m.peers) != 1 {
+	if !linked(m.peers, b) {
 		t.Fatal("early expiry")
 	}
 	mgr.step(now.Add(32 * time.Second))
-	if len(m.peers) != 0 {
+	if linked(m.peers, b) {
 		t.Fatal("direct link outlived idle deadline")
 	}
 }
@@ -246,12 +276,329 @@ func TestControlTrafficCannotKeepPrivateLinkAlive(t *testing.T) {
 	}
 	c.peers[0].Up = true
 	c.peers[0].Key = k
+	c.peers = append(c.peers, anchor())
 	m.step(now.Add(11 * time.Second))
 	for i := 2; i < 5; i++ {
 		c.sessions[0].RXBytes += 500
 		m.step(now.Add(time.Duration(i) * 10 * time.Second))
 	}
-	if len(c.peers) != 0 {
+	if linked(c.peers, raw) {
 		t.Fatal("gossip prevented direct link expiry")
+	}
+}
+
+// A member listing another member's endpoint cannot push that endpoint into
+// backoff (S-02): its dials of the endpoint, refused by core while the other
+// member is linked there, are no failures, and the dial state is per member.
+func TestForeignEndpointKeepsOwnerBackoff(t *testing.T) {
+	h, hk := pub(1)
+	mal, _ := pub(2)
+	x := "quic://203.0.113.1:80"
+	c := &model{peers: []core.PeerInfo{{URI: x, Up: true, Key: hk}}}
+	mgr := New(c, "", 2, time.Minute, nil)
+	mgr.Update(map[string][]string{h: {x}, mal: {x}}, nil, nil)
+	now := time.Unix(100, 0)
+	for i := range 600 {
+		mgr.step(now.Add(time.Duration(i) * time.Second))
+	}
+	if len(c.calls) != 0 {
+		t.Fatal("dialed a configured transport URI", c.calls)
+	}
+	if s := mgr.dial[endpointID{h, x}]; s.Fails != 0 || mgr.retry[endpointID{h, x}] != (time.Time{}) {
+		t.Fatal("owner's endpoint backed off", s, mgr.retry)
+	}
+	if s := mgr.dial[endpointID{mal, x}]; s.Fails != 0 {
+		t.Fatal("refused dial counted as a failure", s)
+	}
+	// The owner's link drops: it is redialed at once, pinned to its own key,
+	// or right after the other member's dial of the same URI fails the pin.
+	c.peers = nil
+	mgr.step(now.Add(600 * time.Second))
+	if len(c.calls) == 1 && c.calls[0] == x+"?key="+mal {
+		c.peers = nil
+		mgr.step(now.Add(601 * time.Second))
+	}
+	if !slices.Contains(c.calls, x+"?key="+h) {
+		t.Fatal("owner not redialed", c.calls)
+	}
+}
+
+// A failed dial of an endpoint backs off only that member's use of it.
+func TestBackoffPerMemberAndEndpoint(t *testing.T) {
+	a, _ := pub(1)
+	b, _ := pub(2)
+	x := "quic://203.0.113.1:80"
+	c := &model{refuse: map[string]error{x: errors.New("unreachable")}}
+	mgr := New(c, "", 2, time.Minute, nil)
+	mgr.Update(map[string][]string{a: {x}}, nil, nil)
+	now := time.Unix(100, 0)
+	mgr.step(now)
+	if mgr.dial[endpointID{a, x}].Fails != 1 {
+		t.Fatal(mgr.dial)
+	}
+	delete(c.refuse, x)
+	mgr.Update(map[string][]string{a: {x}, b: {x}}, nil, nil)
+	mgr.step(now.Add(time.Millisecond))
+	if !slices.Equal(c.calls, []string{x + "?key=" + b}) {
+		t.Fatal("other member's dial held back", c.calls)
+	}
+}
+
+// peers.cache keys dial state by member key and URI; hint state by the hint.
+func TestDialCacheKeys(t *testing.T) {
+	a, _ := pub(1)
+	x, hint := "quic://203.0.113.1:80", "tls://192.0.2.1:80"
+	cache := map[string]DialState{
+		a + " " + x:       {LastOK: 5},
+		hint:              {Fails: 2},
+		"zz " + x:         {LastOK: 6},
+		a + " notauri":    {LastOK: 7},
+		a + " " + x + " ": {LastOK: 8},
+	}
+	mgr := New(&model{}, "", 1, time.Minute, cache)
+	if len(mgr.dial) != 2 || mgr.dial[endpointID{a, x}].LastOK != 5 || mgr.dial[endpointID{"", hint}].Fails != 2 {
+		t.Fatal(mgr.dial)
+	}
+	mgr.Update(map[string][]string{a: {x}}, []string{hint}, nil)
+	out := mgr.DialCache()
+	if len(out) != 2 || out[a+" "+x].LastOK != 5 || out[hint].Fails != 2 {
+		t.Fatal(out)
+	}
+}
+
+// churn returns a full record of fresh public endpoints for round i.
+func churn(i int) []string {
+	var list []string
+	for j := range 16 {
+		list = append(list, fmt.Sprintf("quic://203.0.113.%d:%d", 1+j, 1000+i))
+	}
+	return list
+}
+
+// A member reissuing its record with new addresses every second does not get
+// a fresh budget each time (S-01): a used list ends its backoff, but its dials
+// stay within the per-member budget, a burst of one full record then one per
+// 15 s (measured: 19 dials in 60 s, 55 in 10 min).
+func TestRecordChurnBudget(t *testing.T) {
+	key, _ := pub(1)
+	c := &model{dead: true}
+	mgr := New(c, "", 1, time.Minute, nil)
+	now := time.Unix(100, 0)
+	for i := range 600 {
+		at := now.Add(time.Duration(i) * 100 * time.Millisecond)
+		if i%10 == 0 {
+			mgr.Update(map[string][]string{key: churn(i)}, nil, nil)
+		}
+		mgr.step(at)
+	}
+	if budget := memberBurst + 60/15; len(c.calls) > budget || len(c.calls) < memberBurst {
+		t.Fatalf("%d dials in 60 s, budget %d", len(c.calls), budget)
+	}
+	for i := 600; i < 6000; i++ {
+		at := now.Add(time.Duration(i) * 100 * time.Millisecond)
+		if i%10 == 0 {
+			mgr.Update(map[string][]string{key: churn(i)}, nil, nil)
+		}
+		mgr.step(at)
+	}
+	if budget := memberBurst + 600/15; len(c.calls) > budget {
+		t.Fatalf("%d dials in 10 min, budget %d", len(c.calls), budget)
+	}
+}
+
+// A member in a long backoff that publishes a new address is dialed within
+// one RecordInterval, not after its backoff; its failure count stays, so a
+// failed dial of the new address backs it off one step further.
+func TestNewAddressEndsMemberBackoff(t *testing.T) {
+	key, _ := pub(1)
+	c := &model{dead: true}
+	mgr := New(c, "", 1, time.Minute, nil)
+	mgr.Update(map[string][]string{key: churn(0)[:1]}, nil, nil)
+	now := time.Unix(100, 0)
+	// Step until the member has just failed into a backoff of minutes.
+	at := now
+	ms := mgr.member(key)
+	for ; ms.fails < 9 || ms.next.Sub(at) < 4*time.Minute; at = at.Add(100 * time.Millisecond) {
+		if at.Sub(now) > time.Hour {
+			t.Fatal("member not in a long backoff", ms)
+		}
+		mgr.step(at)
+	}
+	fails, calls := ms.fails, len(c.calls)
+	mgr.Update(map[string][]string{key: churn(1)[:1]}, nil, nil)
+	deadline := at.Add(RecordInterval)
+	for ; !at.After(deadline) && len(c.calls) == calls; at = at.Add(100 * time.Millisecond) {
+		mgr.step(at)
+	}
+	if len(c.calls) != calls+1 || c.calls[calls] != churn(1)[0]+"?key="+key {
+		t.Fatal("new address not dialed within RecordInterval", c.calls[calls:])
+	}
+	if !mgr.persistent[key] {
+		t.Fatal("member with a new address is no persistent candidate", mgr.persistent)
+	}
+	mgr.step(at.Add(time.Millisecond))
+	if ms.fails != min(fails+1, 10) {
+		t.Fatal("failure count reset", fails, ms.fails)
+	}
+}
+
+// The node's last up non-link-local link is never closed as idle: the node
+// would dial its bootstrap hints at once and flap once per idle period. Once
+// another link comes up, the idle link is closed.
+func TestIdleKeepsLastLink(t *testing.T) {
+	key, k := pub(1)
+	punched := "quic://198.51.100.7:40000"
+	hint := "tls://192.0.2.1:80"
+	for _, tc := range []struct {
+		name, uri string
+		hints     []string
+	}{
+		{"punched", punched, nil},
+		{"bootstrap", hint, []string{hint}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &model{sessions: []core.SessionInfo{{Key: k, TXBytes: 1}}}
+			mgr := New(c, "", 1, time.Minute, nil)
+			// No public endpoint: the member is never a persistent candidate.
+			mgr.Update(map[string][]string{key: {}}, tc.hints, nil)
+			now := time.Unix(100, 0)
+			c.peers = []core.PeerInfo{{URI: tc.uri, RemoteAddr: "192.0.2.1:80", Up: true, Key: k}}
+			mgr.step(now)
+			if mgr.direct[key] != tc.uri {
+				t.Fatal("link not adopted", mgr.direct)
+			}
+			for i := 1; i < 600; i++ {
+				mgr.step(now.Add(time.Duration(i) * time.Second))
+			}
+			if len(c.removed) != 0 || len(c.calls) != 0 || !linked(c.peers, tc.uri) {
+				t.Fatal("last link closed or bootstrap redialed", c.removed, c.calls)
+			}
+			c.peers = append(c.peers, anchor())
+			mgr.step(now.Add(600 * time.Second))
+			if linked(c.peers, tc.uri) || len(c.calls) != 0 {
+				t.Fatal("idle link kept beside another link", c.peers, c.calls)
+			}
+			if _, ok := mgr.direct[key]; ok {
+				t.Fatal("closed link still owned", mgr.direct)
+			}
+		})
+	}
+}
+
+// Every outgoing link to an idle member is closed, not only the one the
+// manager adopted first.
+func TestIdleClosesEveryOutgoingLink(t *testing.T) {
+	key, k := pub(1)
+	dialed, punched := "quic://203.0.113.1:80", "quic://198.51.100.7:40000"
+	c := &model{sessions: []core.SessionInfo{{Key: k, TXBytes: 1}}}
+	mgr := New(c, "", 0, time.Minute, nil)
+	mgr.Update(map[string][]string{key: {}}, nil, nil)
+	now := time.Unix(100, 0)
+	c.peers = []core.PeerInfo{
+		{URI: dialed, RemoteAddr: "203.0.113.1:80", Up: true, Key: k, Uptime: time.Second},
+		{URI: punched, RemoteAddr: "198.51.100.7:40000", Up: true, Key: k},
+		anchor(),
+	}
+	mgr.step(now)
+	mgr.step(now.Add(61 * time.Second))
+	if linked(c.peers, dialed) || linked(c.peers, punched) {
+		t.Fatal("an outgoing link outlived the idle timeout", c.peers, c.removed)
+	}
+	// Without the anchor, the oldest link stays as the node's last one.
+	c.peers = []core.PeerInfo{
+		{URI: dialed, RemoteAddr: "203.0.113.1:80", Up: true, Key: k, Uptime: time.Second},
+		{URI: punched, RemoteAddr: "198.51.100.7:40000", Up: true, Key: k},
+	}
+	c.sessions[0].TXBytes++
+	mgr.step(now.Add(71 * time.Second))
+	mgr.step(now.Add(132 * time.Second))
+	if !linked(c.peers, dialed) || linked(c.peers, punched) {
+		t.Fatal("wrong link kept as the last one", c.peers)
+	}
+}
+
+// A member's changed list is used at most once per RecordInterval; the
+// newest list waits, a removed member is forgotten at once.
+func TestRecordInterval(t *testing.T) {
+	key, _ := pub(1)
+	x, y, z := "quic://203.0.113.1:80", "quic://203.0.113.2:80", "quic://203.0.113.3:80"
+	mgr := New(&model{}, "", 0, time.Minute, nil)
+	now := time.Unix(100, 0)
+	mgr.Update(map[string][]string{key: {x}}, nil, nil)
+	mgr.step(now)
+	mgr.Update(map[string][]string{key: {y}}, nil, nil)
+	mgr.step(now.Add(time.Second))
+	mgr.Update(map[string][]string{key: {z}}, nil, nil)
+	mgr.step(now.Add(RecordInterval - time.Millisecond))
+	if !slices.Equal(mgr.records[key], []string{x}) {
+		t.Fatal("list changed within the interval", mgr.records[key])
+	}
+	mgr.step(now.Add(RecordInterval))
+	if !slices.Equal(mgr.records[key], []string{z}) {
+		t.Fatal("newest list not used after the interval", mgr.records[key])
+	}
+	mgr.Update(nil, nil, nil)
+	if _, ok := mgr.records[key]; ok || len(mgr.members) != 0 {
+		t.Fatal("removed member kept", mgr.records, mgr.members)
+	}
+}
+
+// An outgoing link the manager did not dial, as hole punching makes to an
+// observed address, idles out like any on-demand link (R-09).
+func TestPunchedLinkIdlesOut(t *testing.T) {
+	key, k := pub(1)
+	punched := "quic://198.51.100.7:40000"
+	c := &model{sessions: []core.SessionInfo{{Key: k, TXBytes: 1}}}
+	mgr := New(c, "", 0, time.Minute, nil)
+	mgr.Update(map[string][]string{key: {}}, nil, nil)
+	now := time.Unix(100, 0)
+	mgr.step(now)
+	c.peers = []core.PeerInfo{{URI: punched, RemoteAddr: "198.51.100.7:40000", Up: true, Key: k}, anchor()}
+	mgr.step(now.Add(time.Second))
+	if mgr.direct[key] != punched {
+		t.Fatal("punched link not adopted", mgr.direct)
+	}
+	mgr.step(now.Add(59 * time.Second))
+	if !linked(c.peers, punched) {
+		t.Fatal("early expiry")
+	}
+	mgr.step(now.Add(61 * time.Second))
+	if linked(c.peers, punched) || !slices.Equal(c.removed, []string{punched}) {
+		t.Fatal("punched link outlived the idle timeout", c.peers, c.removed)
+	}
+}
+
+// A persistent target that loses its slot hands its link to the on-demand
+// links: without traffic it is closed. A link-local link from multicast
+// discovery is never closed by the manager.
+func TestDemotedTargetIdlesOut(t *testing.T) {
+	a, ak := pub(1)
+	b, bk := pub(2)
+	x := "quic://203.0.113.1:80"
+	beacon := core.PeerInfo{URI: "tls://[fe80::2%eth0]:5000", RemoteAddr: "[fe80::2%eth0]:5000", Up: true, Key: bk}
+	c := &model{peers: []core.PeerInfo{{URI: x, RemoteAddr: "203.0.113.1:80", Up: true, Key: ak}, anchor()}}
+	mgr := New(c, "", 1, time.Minute, nil)
+	mgr.Update(map[string][]string{a: {x}, b: {"quic://203.0.113.2:80"}}, nil, nil)
+	now := time.Unix(100, 0)
+	mgr.step(now)
+	if !mgr.persistent[a] || len(c.removed) != 0 {
+		t.Fatal(mgr.persistent, c.removed)
+	}
+	// A LAN neighbor found by multicast now fills the only slot.
+	c.peers = append(c.peers, beacon)
+	mgr.step(now.Add(time.Second))
+	if mgr.persistent[a] || !slices.Equal(c.removed, []string{x}) {
+		t.Fatal("demoted target kept its link", mgr.persistent, c.removed)
+	}
+	mgr.Update(map[string][]string{a: {x}, b: {"quic://203.0.113.2:80"}}, nil, nil)
+	c.sessions = []core.SessionInfo{{Key: bk, TXBytes: 1}}
+	for i := 2; i < 200; i++ {
+		c.sessions[0].TXBytes++
+		mgr.step(now.Add(time.Duration(i) * time.Second))
+	}
+	c.sessions = nil
+	mgr.step(now.Add(400 * time.Second))
+	if !slices.ContainsFunc(c.peers, func(p core.PeerInfo) bool { return p.URI == beacon.URI }) {
+		t.Fatal("multicast link closed", c.removed)
 	}
 }

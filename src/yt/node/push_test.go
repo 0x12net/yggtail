@@ -5,10 +5,13 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,8 +209,8 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 		}
 		break
 	}
-	// The same push again is not newer; it comes from another address.
-	if verdict, err := pipePush(n, "192.0.2.2", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
+	// The same push again is not newer; it comes from another network.
+	if verdict, err := pipePush(n, "198.51.100.2", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
 		t.Fatal("repeat:", verdict, err)
 	}
 }
@@ -237,7 +240,7 @@ func TestPushVerdicts(t *testing.T) {
 		{"wrong id", f.sign(t, "d4e5f6", 5, f.root), pushRejected, true},
 		{"oversized", oversized, pushRejected, true},
 	} {
-		verdict, err := pipePush(n, "192.0.2."+string(rune('1'+i)), envelopeSender(tc.raw))
+		verdict, err := pipePush(n, fmt.Sprintf("10.0.%d.1", i), envelopeSender(tc.raw))
 		if err != nil || verdict != tc.verdict || n.store.Rejected(trust.Hash(tc.raw)) != tc.cached {
 			t.Fatalf("%s: verdict %d, %v, cached %v", tc.name, verdict, err, n.store.Rejected(trust.Hash(tc.raw)))
 		}
@@ -250,12 +253,13 @@ func TestPushVerdicts(t *testing.T) {
 		_, err := c.Write(binary.BigEndian.AppendUint32(nil, uint32(core.MaxPushedEnvelope+1)))
 		return err
 	}
-	if verdict, err := pipePush(n, "192.0.2.100", tooLong); err != nil || verdict != pushRejected {
+	if verdict, err := pipePush(n, "10.0.100.1", tooLong); err != nil || verdict != pushRejected {
 		t.Fatal("over push size limit:", verdict, err)
 	}
 }
 
-// The second push from one address within 10 s is closed without a verdict.
+// The second push from one source network within 10 s is closed without a
+// verdict; a source is an IPv4 address or an IPv6 /64.
 func TestPushRateLimit(t *testing.T) {
 	f := newPushFixture(t)
 	raw := f.sign(t, "a1b2c3", 1, f.root)
@@ -263,28 +267,72 @@ func TestPushRateLimit(t *testing.T) {
 		t.Fatal(verdict, err)
 	}
 	if _, err := pipePush(f.n, "198.51.100.1", envelopeSender(raw)); err == nil {
-		t.Fatal("second push within 10 s answered")
+		t.Fatal("second push from one address within 10 s answered")
 	}
+	// Another node of the same LAN or office range is a source of its own.
 	if verdict, err := pipePush(f.n, "198.51.100.2", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
-		t.Fatal("other address:", verdict, err)
+		t.Fatal("other address of the /24:", verdict, err)
 	}
 	var l pushLimiter
 	now := time.Now()
 	ip := remoteIP(&net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 1})
-	if !l.acquire(ip, now) || l.acquire(ip, now.Add(9*time.Second)) {
-		t.Fatal("interval")
+	// A connection without a prefix records nothing for its network.
+	if !l.admit(ip, now) || !l.admit(netip.MustParseAddr("2001:db8::ffff:1"), now) {
+		t.Fatal("a silent connection locked its /64")
 	}
-	l.release()
-	if !l.acquire(ip, now.Add(10*time.Second)) {
+	if !l.pushed(ip, now) || l.pushed(netip.MustParseAddr("2001:db8::2"), now.Add(time.Second)) ||
+		l.admit(netip.MustParseAddr("2001:db8::ffff:1"), now.Add(9*time.Second)) {
+		t.Fatal("interval per /64")
+	}
+	if !l.admit(netip.MustParseAddr("2001:db8:0:1::1"), now) {
+		t.Fatal("another /64 refused")
+	}
+	if !l.admit(ip, now.Add(10*time.Second)) {
 		t.Fatal("not admitted after 10 s")
 	}
-	for i := range pushConcurrency - 1 {
-		if !l.acquire(remoteIP(&net.TCPAddr{IP: net.IPv4(192, 0, 2, byte(i))}), now) {
+	if remoteIP(&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.7")}) != netip.MustParseAddr("192.0.2.7") ||
+		pushSource(netip.MustParseAddr("192.0.2.7")) != netip.MustParsePrefix("192.0.2.7/32") ||
+		pushSource(netip.MustParseAddr("fe80::1%eth0")) == pushSource(netip.MustParseAddr("fe80::2%eth0")) ||
+		pushSource(netip.MustParseAddr("2001:db8::1")) != pushSource(netip.MustParseAddr("2001:db8::2")) {
+		t.Fatal("IPv4 source network")
+	}
+	for range pushConcurrency {
+		if !l.slot() {
 			t.Fatal("concurrency below the limit")
 		}
 	}
-	if l.acquire(remoteIP(&net.TCPAddr{IP: net.IPv4(192, 0, 2, 200)}), now) {
+	if l.slot() {
 		t.Fatal("more than 4 concurrent pushes")
+	}
+	l.release()
+	if !l.slot() {
+		t.Fatal("released slot not reusable")
+	}
+}
+
+// Connections that never send the length prefix hold no concurrency slot:
+// four silent sources do not refuse a fifth push (S-03), and a silent
+// connection is closed after pushPrefixTimeout.
+func TestPushSilentSources(t *testing.T) {
+	f := newPushFixture(t)
+	raw := f.sign(t, "a1b2c3", 1, f.root)
+	var silent sync.WaitGroup
+	start := time.Now()
+	for i := range pushConcurrency {
+		client, server := net.Pipe()
+		defer client.Close()
+		silent.Go(func() {
+			defer server.Close()
+			f.n.receivePush(server, &net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8:%x::1", i+1)), Port: 23235})
+		})
+	}
+	time.Sleep(100 * time.Millisecond)
+	if verdict, err := pipePush(f.n, "2001:db8:ff::1", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
+		t.Fatal("fifth push:", verdict, err)
+	}
+	silent.Wait()
+	if d := time.Since(start); d < pushPrefixTimeout || d > pushPrefixTimeout+2*time.Second {
+		t.Fatal("silent connections closed after", d)
 	}
 }
 

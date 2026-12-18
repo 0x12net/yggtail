@@ -28,7 +28,7 @@ func TestInviteFileSerializedLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := file{V: Version, KDF: kdf{"scrypt", 18, 8, 1}, Salt: make([]byte, saltLen), Nonce: make([]byte, chacha20poly1305.NonceSizeX), CT: make([]byte, len(plain)+chacha20poly1305.Overhead)}
+	f := file{V: Version, KDF: kdf{"scrypt", 16, 8, 1}, Salt: make([]byte, saltLen), Nonce: make([]byte, chacha20poly1305.NonceSizeX), CT: make([]byte, len(plain)+chacha20poly1305.Overhead)}
 	outer, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)
@@ -54,13 +54,20 @@ func TestInviteLargestEnvelopeRoundTrip(t *testing.T) {
 		RootKeys: roots, Nodes: []manifest.Node{{Name: name, Key: node.IDHex()}},
 		ACL: []manifest.Rule{{From: all, To: all, Ports: all}},
 	}
-	raw, err := manifest.Sign(m, rootKeys...)
+	// Exercise the complete transport cap with a valid eight-signature
+	// envelope whose signed payload carries trailing JSON whitespace.
+	body, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Exercise the complete transport cap with a valid eight-signature
-	// envelope and legal trailing JSON whitespace.
-	raw = append(raw, bytes.Repeat([]byte(" "), manifest.MaxEnvelope-len(raw))...)
+	body = append(body, bytes.Repeat([]byte(" "), manifest.MaxPayload-len(body))...)
+	raw, err := manifest.SignRootEnvelope(body, rootKeys...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != manifest.MaxEnvelope {
+		t.Fatalf("envelope is %d bytes, want %d", len(raw), manifest.MaxEnvelope)
+	}
 	hintPrefix := "tls://"
 	hintSuffix := ":443?key=" + node.IDHex()
 	hint := hintPrefix + strings.Repeat("a", wirelimits.MaxBootstrapURI-len(hintPrefix)-len(hintSuffix)) + hintSuffix

@@ -65,7 +65,7 @@ func (n *runtimeNode) initNAT(ctx context.Context) {
 	n.punchActive = map[string]bool{}
 	n.mappingChanges = make(chan []string, 1)
 	if n.cfg.NAT.UPnP {
-		n.mapping = natt.StartMappings(ctx, n.id, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), func(a []string) {
+		n.mapping = natt.StartMappings(ctx, n.id, n.self, listenerURIs(n.cfg.Listen, manifest.DefaultPort(n.id)), func(a []string) {
 			select {
 			case <-ctx.Done():
 			case n.mappingChanges <- a:
@@ -144,10 +144,7 @@ func (n *runtimeNode) sendJSON(to ed25519.PublicKey, sub byte, v any) {
 	}
 }
 func (n *runtimeNode) summarize(local []netip.Addr) {
-	var obs []natt.Observation
-	for _, o := range n.observations {
-		obs = append(obs, o...)
-	}
+	obs := memberObservations(n.observations)
 	var udp []netip.AddrPort
 	for _, tr := range n.core.QUICTransports() {
 		if a, ok := tr.Conn.LocalAddr().(*net.UDPAddr); ok {
@@ -165,6 +162,20 @@ func (n *runtimeNode) summarize(local []netip.Addr) {
 	now := time.Now()
 	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, now)
 	n.confirmedMapped = natt.Confirmed(n.mapped, obs, now)
+}
+
+// memberObservations flattens the stored views and tags each with the key of
+// the member that reported it: natt counts views per member, not per source IP
+// (invariant 27).
+func memberObservations(byMember map[string][]natt.Observation) []natt.Observation {
+	var obs []natt.Observation
+	for k, rows := range byMember {
+		for _, o := range rows {
+			o.Member = k
+			obs = append(obs, o)
+		}
+	}
+	return obs
 }
 
 func canonicalSocket(ap netip.AddrPort) netip.AddrPort {

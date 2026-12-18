@@ -32,3 +32,45 @@ func TestInstalledTableIdentity(t *testing.T) {
 		})
 	}
 }
+
+// An nftables upgrade changes only the metainfo object of the listing: the
+// digest stays, while a change of the table changes it.
+func TestDigestIgnoresMetainfo(t *testing.T) {
+	const table = `{"table":{"family":"inet","name":"yggtail_abcdef","handle":3}}`
+	const rule = `{"rule":{"family":"inet","chain":"input","table":"yggtail_abcdef","handle":9,"expr":[{"drop":null}]}}`
+	dump := func(version, release, rules string) string {
+		return `{"nftables":[{"metainfo":{"version":"` + version + `","release_name":"` + release + `","json_schema_version":1}},` + table + `,` + rules + `]}`
+	}
+	installed := digest(dump("1.0.9", "Old Doc Yak #3", rule))
+	if digest(dump("1.1.1", "Commodore Bullmoose #2", rule)) != installed {
+		t.Fatal("nft upgrade reads as drift")
+	}
+	if digest(dump("1.0.9", "Old Doc Yak #3", strings.Replace(rule, "drop", "accept", 1))) == installed {
+		t.Fatal("changed rule not detected")
+	}
+	if digest(dump("1.0.9", "Old Doc Yak #3", rule+","+rule)) == installed {
+		t.Fatal("extra rule not detected")
+	}
+	if digest("not json") == installed {
+		t.Fatal("unreadable listing matches")
+	}
+}
+
+// Table events are matched by name, also when nft prints flags after it.
+func TestTableEvent(t *testing.T) {
+	for line, want := range map[string]bool{
+		"add table inet yggtail_abcdef":                       true,
+		"delete table inet yggtail_abcdef":                    true,
+		"add table inet yggtail_abcdef { flags dormant; }":    true,
+		"delete table inet yggtail_abcdef { flags dormant; }": true,
+		"add table inet yggtail_abcdef0":                      false,
+		"add table inet yggtail_abcdef0 { flags dormant; }":   false,
+		"add table ip yggtail_abcdef":                         false,
+		"add chain inet yggtail_abcdef input":                 false,
+		"# new generation 7 by process 1 (nft)":               false,
+	} {
+		if tableEvent(line, "abcdef") != want {
+			t.Errorf("%q: want %v", line, want)
+		}
+	}
+}

@@ -46,7 +46,7 @@ type links struct {
 	_links     map[linkInfo]*link
 	_listeners map[*Listener]context.CancelFunc
 
-	pending chan struct{} // yggtail: shared pre-authentication budget.
+	admission *inboundAdmission // yggtail: shared pre-authentication budget.
 }
 
 type linkProtocol interface {
@@ -95,7 +95,7 @@ func (l *Listener) Addr() net.Addr {
 
 func (l *links) init(c *Core) error {
 	l.core = c
-	l.pending = make(chan struct{}, maxPendingInbound) // yggtail: shared across listeners.
+	l.admission = newInboundAdmission() // yggtail: shared across listeners.
 	l.tcp = l.newLinkTCP()
 	l.tls = l.newLinkTLS(l.tcp)
 	l.unix = l.newLinkUNIX()
@@ -522,17 +522,17 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 			if err != nil {
 				return
 			}
-			release, admitted := l.inboundSlot(conn) // yggtail: reserve before starting the worker.
+			permit, admitted := l.inboundSlot(conn) // yggtail: reserve before starting the worker.
 			if !admitted {
 				_ = conn.Close()
 				continue
 			}
 			go func(conn net.Conn) {
 				defer conn.Close()
-				if release != nil {
-					defer release()
+				if permit.release != nil {
+					defer permit.release()
 				}
-				if l.core.divertManifestPush(conn) { // yggtail: a manifest push never becomes a link.
+				if l.core.divertManifestPush(conn, permit.deadline) { // yggtail: a manifest push never becomes a link.
 					return
 				}
 
@@ -543,7 +543,7 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 				pu.Host = conn.RemoteAddr().String()
 				lu := urlForLinkInfo(pu)
 				info := linkInfo{uri: lu.String(), sintf: sintf, listener: li}
-				lc := &linkConn{Conn: conn, up: time.Now()}
+				lc := &linkConn{Conn: conn, up: time.Now(), preAuth: permit.deadline} // yggtail: one pre-authentication deadline.
 				state := &link{linkType: linkTypeIncoming, linkProto: strings.ToUpper(u.Scheme), _conn: lc}
 				var accepted bool
 				phony.Block(l, func() {
@@ -563,7 +563,7 @@ func (l *links) listen(u *url.URL, sintf string, local bool) (*Listener, error) 
 
 				// Give the connection to the handler. The handler will block
 				// for the lifetime of the connection.
-				switch err := l.handler(linkTypeIncoming, options, lc, release, local); {
+				switch err := l.handler(linkTypeIncoming, options, lc, permit.release, local); {
 				case err == nil:
 				case errors.Is(err, io.EOF):
 				case errors.Is(err, net.ErrClosed):
@@ -630,7 +630,7 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	if err != nil {
 		return fmt.Errorf("failed to generate handshake: %w", err)
 	}
-	if err := conn.SetDeadline(time.Now().Add(time.Second * 6)); err != nil {
+	if err := conn.SetDeadline(conn.handshakeDeadline()); err != nil { // yggtail: inbound ends by its permit's deadline.
 		return fmt.Errorf("failed to set handshake deadline: %w", err)
 	}
 	n, err := conn.Write(metaBytes)
@@ -804,7 +804,8 @@ type linkConn struct {
 	lastrx    uint64
 	lasttx    uint64
 	up        time.Time
-	remoteKey []byte // yggtail: authenticated peer, protected by the links actor.
+	remoteKey []byte    // yggtail: authenticated peer, protected by the links actor.
+	preAuth   time.Time // yggtail: pre-authentication deadline of an admitted inbound connection.
 	net.Conn
 }
 

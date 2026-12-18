@@ -87,6 +87,16 @@ func TestInviteFile(t *testing.T) {
 			t.Fatal("accepted", k)
 		}
 	}
+	// Audit finding S-14: log2n above 16 (128 MiB and more) is refused
+	// before the key derivation.
+	for _, n := range []int{17, 18} {
+		f := head
+		f.KDF = kdf{"scrypt", n, 8, 1}
+		b, _ := json.Marshal(f)
+		if _, _, err := Open(b, pass); err == nil || !strings.Contains(err.Error(), "KDF parameters") {
+			t.Fatal("log2n", n, err)
+		}
+	}
 	for _, edit := range []func(*file){func(f *file) { f.Salt[0] ^= 1 }, func(f *file) { f.Nonce[0] ^= 1 }, func(f *file) { f.CT[0] ^= 1 }, func(f *file) { f.Salt = f.Salt[1:] }, func(f *file) { f.V = 1 }, func(f *file) { f.V = 2 }} {
 		var f file
 		_ = json.Unmarshal(raw, &f)

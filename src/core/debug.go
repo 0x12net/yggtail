@@ -1,3 +1,8 @@
+//go:build debug
+
+// yggtail: pprof only in builds with the debug tag; it serves without
+// authentication and would otherwise start in the daemon and every CLI run.
+
 package core
 
 import (

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,14 +102,58 @@ func TestMissedRotation(t *testing.T) {
 	if missed == nil || missed.Serial != 3 || missed.From != "nas" || len(missed.SignerFPs) != 1 || missed.SignerFPs[0] != keys.RootFingerprint(root(1).RootID()) {
 		t.Fatalf("record = %+v", missed)
 	}
-	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{a, b}, root(0)), ""); err != nil || s.Missed() == nil {
-		t.Fatal("record cleared by a lower serial", err)
+	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{a, b}, root(0)), ""); err != nil || s.Missed() != nil {
+		t.Fatal("record survived an accepted manifest", err)
 	}
 	if s.Rejected(Hash(raw)) {
 		t.Fatal("cache survived root rotation")
 	}
 	if err := s.Accept(raw, member); err != nil || s.Missed() != nil {
-		t.Fatal("record survived an equal serial", err)
+		t.Fatal(err)
+	}
+}
+
+// Audit finding S-14: a member's relay of an envelope signed by its own key
+// with the highest serial neither outlives the next accepted manifest nor
+// hides a genuine record with a lower serial.
+func TestMissedRotationUnreachableSerial(t *testing.T) {
+	s := store(t)
+	a, b := root(0).RootID(), root(1).RootID()
+	member := node(10).IDHex()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	forged := signed(t, "a1b2c3", math.MaxUint64, []keys.RootID{a}, node(10))
+	genuine := signed(t, "a1b2c3", 3, []keys.RootID{b}, root(1))
+	if err := s.Accept(forged, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() == nil || s.Missed().Serial != math.MaxUint64 {
+		t.Fatal("forged record:", err, s.Missed())
+	}
+	if err := s.Accept(genuine, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed().Serial != 3 {
+		t.Fatal("lower genuine record not kept:", err, s.Missed())
+	}
+	for _, raw := range [][]byte{forged, genuine} {
+		if s.Accept(raw, member) == nil || s.Missed().Serial != 3 {
+			t.Fatal("a later record replaced the lowest:", s.Missed())
+		}
+	}
+	// Any accepted manifest clears the record; a rotation still missed is
+	// fetched and recorded again.
+	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0)), ""); err != nil || s.Missed() != nil {
+		t.Fatal("record survived an accepted manifest:", err, s.Missed())
+	}
+	if s.Rejected(Hash(genuine)) {
+		t.Fatal("missed rotation is not fetched again")
+	}
+	if err := s.Accept(genuine, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() == nil || s.Missed().Serial != 3 {
+		t.Fatal("missed rotation not recorded again:", err, s.Missed())
+	}
+	// Never over push.
+	s2 := store(t)
+	if err := s2.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.AcceptPushed(genuine); !errors.Is(err, manifest.ErrUnknownSigner) || s2.Missed() != nil {
+		t.Fatal("push recorded:", err, s2.Missed())
 	}
 }
 
@@ -365,5 +410,112 @@ func TestMissedRotationRequiresValidUnknownSignature(t *testing.T) {
 	}
 	if err := s.Accept(valid, member); !errors.Is(err, manifest.ErrUnknownSigner) || s.Missed() == nil {
 		t.Fatal("valid unknown signature was not recorded", err)
+	}
+}
+
+// Audit finding P-02: the rollback floor lives in trust.json, so an
+// unreadable manifest.signed does not let an older root-signed envelope back
+// in, neither by push nor by a member's relay.
+func TestFloorSurvivesUnreadableManifest(t *testing.T) {
+	s := store(t)
+	a := root(0).RootID()
+	member := node(10).IDHex()
+	old := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))
+	if err := s.Accept(old, ""); err != nil {
+		t.Fatal(err)
+	}
+	latest := signed(t, "a1b2c3", 5, []keys.RootID{a}, root(0))
+	if err := s.Accept(latest, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "manifest.signed"), []byte("{corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Store {
+		t.Helper()
+		r, err := Open(s.dir)
+		if err != nil || r.Ignored() == nil {
+			t.Fatal(err, r.Ignored())
+		}
+		if state, m, _ := r.Snapshot(); m != nil || state.Serial != 5 || state.Hash != Hash(latest) {
+			t.Fatalf("state %+v, manifest %v", state, m)
+		}
+		return r
+	}
+	r := open()
+	if err := r.AcceptPushed(old); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("push of an old envelope: %v", err)
+	}
+	if err := r.Accept(old, member); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("gossip of an old envelope: %v", err)
+	}
+	// Another envelope with the floor's serial is not the committed one.
+	other := signed(t, "a1b2c3", 5, []keys.RootID{a, root(1).RootID()}, root(0))
+	if err := r.Accept(other, member); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("other envelope at the floor: %v", err)
+	}
+	// The committed envelope itself restores the manifest, once.
+	r = open()
+	if err := r.AcceptPushed(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AcceptPushed(latest); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("second acceptance of the floor: %v", err)
+	}
+	if err := r.Accept(signed(t, "a1b2c3", 6, []keys.RootID{a}, root(0)), member); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A crash after trust.json of serial 2 is written leaves manifest 1 loaded:
+// the floor refuses serial 1 and other serial-2 envelopes, and still takes
+// the committed serial-2 envelope again.
+func TestFloorAfterCrashBetweenWrites(t *testing.T) {
+	s := store(t)
+	a := root(0).RootID()
+	first := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
+	if err := s.Accept(first, ""); err != nil {
+		t.Fatal(err)
+	}
+	second := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))
+	data, _ := json.Marshal(State{V: Version, ID: "a1b2c3", RootKeys: []keys.RootID{a}, Serial: 2, Hash: Hash(second)})
+	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, m, _ := r.Snapshot(); m == nil || m.Network.Serial != 1 {
+		t.Fatal(m)
+	}
+	for _, raw := range [][]byte{first, signed(t, "a1b2c3", 2, []keys.RootID{a, root(1).RootID()}, root(0))} {
+		if err := r.AcceptPushed(raw); !errors.Is(err, ErrNotNewer) {
+			t.Fatalf("below or beside the floor: %v", err)
+		}
+	}
+	if err := r.Accept(second, node(10).IDHex()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInitializeAtSetsFloor(t *testing.T) {
+	dir := t.TempDir()
+	a := root(0).RootID()
+	raw := signed(t, "a1b2c3", 7, []keys.RootID{a}, root(0))
+	if err := InitializeAt(dir, "a1b2c3", []keys.RootID{a}, 7, raw); err != nil {
+		t.Fatal(err)
+	}
+	// The joined node never got to store the manifest, or lost it.
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := signed(t, "a1b2c3", 3, []keys.RootID{a}, root(0))
+	if err := s.AcceptPushed(old); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("old envelope below the join floor: %v", err)
+	}
+	if err := s.AcceptPushed(raw); err != nil {
+		t.Fatalf("the floor envelope itself: %v", err)
 	}
 }

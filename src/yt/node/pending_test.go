@@ -3,14 +3,17 @@ package node
 import (
 	"context"
 	"encoding/hex"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gologme/log"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/linkmgr"
@@ -96,13 +99,77 @@ func TestPendingBootstrapDial(t *testing.T) {
 	}
 }
 
+// Entries of a v1 cache (Ed25519 keys) are never reused as node IDs: the
+// file is ignored with a warning and the node starts with an empty cache.
 func TestLegacyPeerCacheRejected(t *testing.T) {
-	n := runtimeNode{dir: t.TempDir()}
-	raw := []byte(`{"v":1,"bootstrap":["tls://203.0.113.11:443?key=` + hex.EncodeToString(testKey(2)) + `"],"records":{},"dial":{}}`)
+	n := runtimeNode{dir: t.TempDir(), log: log.New(io.Discard, "", 0)}
+	raw := []byte(`{"v":1,"bootstrap":["tls://203.0.113.11:443?key=` + hex.EncodeToString(testKey(2)) + `"],"records":{"x":{}},"dial":{"y":{}}}`)
 	if err := os.WriteFile(filepath.Join(n.dir, "peers.cache"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.loadCache(nil); err == nil {
-		t.Fatal("legacy Ed25519 peer cache accepted as node IDs")
+	if err := n.loadCache(nil); err != nil {
+		t.Fatal("legacy cache stops the node:", err)
 	}
+	if n.cache.Version != PeerCacheVersion || len(n.cache.Bootstrap) != 0 || len(n.cache.Records) != 0 || len(n.cache.Dial) != 0 || !n.dirty {
+		t.Fatal("legacy Ed25519 peer cache entries reused", n.cache)
+	}
+}
+
+// peers.cache is rebuildable: an empty, truncated or foreign-version file
+// and a cached hint that no longer validates do not stop the node (R-04);
+// a --bootstrap argument that does not validate still does.
+func TestUnreadablePeerCache(t *testing.T) {
+	good := "tls://203.0.113.11:443?key=" + hex.EncodeToString(testKey(2))
+	valid := `{"v":2,"bootstrap":["` + good + `"],"records":{},"dial":{}}`
+	for name, content := range map[string]string{
+		"empty":      "",
+		"truncated":  valid[:len(valid)/2],
+		"foreign":    `{"v":3,"bootstrap":["` + good + `"],"records":{},"dial":{}}`,
+		"not json":   "\x00\x01",
+		"wrong type": `{"v":2,"bootstrap":"tls://203.0.113.11:443"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged strings.Builder
+			n := runtimeNode{dir: t.TempDir(), log: warnLogger(&logged)}
+			if err := os.WriteFile(filepath.Join(n.dir, "peers.cache"), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.loadCache([]string{good}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(n.cache.Bootstrap, []string{good}) || n.cache.Records == nil || n.cache.Dial == nil || n.cache.Version != PeerCacheVersion {
+				t.Fatal("cache not reset", n.cache)
+			}
+			if !strings.Contains(logged.String(), "Ignoring the peer cache") {
+				t.Fatal("no warning:", logged.String())
+			}
+			// The next save replaces the bad file.
+			if err := n.saveCache(); err != nil {
+				t.Fatal(err)
+			}
+			reload := runtimeNode{dir: n.dir, log: n.log}
+			if err := reload.loadCache(nil); err != nil || !slices.Equal(reload.cache.Bootstrap, []string{good}) {
+				t.Fatal("rewritten cache", err, reload.cache)
+			}
+		})
+	}
+	// One bad cached hint is dropped, the others stay.
+	var logged strings.Builder
+	n := runtimeNode{dir: t.TempDir(), log: warnLogger(&logged)}
+	raw := `{"v":2,"bootstrap":["tcp://203.0.113.12:1","` + good + `"],"records":{},"dial":{}}`
+	if err := os.WriteFile(filepath.Join(n.dir, "peers.cache"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.loadCache(nil); err != nil || !slices.Equal(n.cache.Bootstrap, []string{good}) || !strings.Contains(logged.String(), "Dropping cached bootstrap hint") {
+		t.Fatal("bad cached hint:", err, n.cache.Bootstrap, logged.String())
+	}
+	if err := n.loadCache([]string{"tcp://203.0.113.12:1"}); err == nil {
+		t.Fatal("invalid --bootstrap argument accepted")
+	}
+}
+
+func warnLogger(w io.Writer) *log.Logger {
+	l := log.New(w, "", 0)
+	l.EnableLevel("warn")
+	return l
 }

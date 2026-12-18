@@ -39,26 +39,74 @@ func resolvContent(id, orig string, resolver netip.Addr, base string) []byte {
 }
 
 // writeInPlace truncates and rewrites path, so that only write access to the
-// file itself is needed (a sandbox may not allow creating files in /etc).
+// file itself is needed (a sandbox may not allow creating files in /etc),
+// and syncs it. A crash or a full disk between truncate and write leaves an
+// empty or cut file; [interrupted] and [restoring] recognize it.
 func writeInPlace(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
 	return errors.Join(err, f.Close())
 }
 
+// interrupted reports whether current is what an interrupted takeover of
+// this node leaves while the original is saved: an empty file, or a cut of
+// this network's marker line long enough to tell networks apart. Anything
+// else without the marker is another program's content (a DHCP client may
+// write a shorter file than before).
+func interrupted(current []byte, id string) bool {
+	return len(current) == 0 ||
+		len(current) > len(markerPrefix) && strings.HasPrefix(markerPrefix+id+")", string(current))
+}
+
+// restoring is where Restore keeps the original while it writes it back, so
+// that a cut file left by an interrupted restore is told from a rewrite by
+// another program.
+func restoring(orig string) string { return orig + ".restoring" }
+
+// readSaved returns the saved original, or nil when there is none.
+func readSaved(orig string) ([]byte, error) {
+	saved, err := os.ReadFile(orig)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil && saved == nil {
+		saved = []byte{}
+	}
+	return saved, err
+}
+
 // takeOver writes content to path. Foreign content is first saved to orig;
-// the node's own file (after a crash or on reclaim) never overwrites orig.
-// It reports whether foreign content was replaced.
+// the node's own file (after a crash or on reclaim) and what an interrupted
+// write of the node left never overwrite orig. It reports whether foreign
+// content was replaced.
 func takeOver(path, orig, id string, content []byte) (bool, error) {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return false, fmt.Errorf("%s is a symlink managed by another program; use dns.system \"resolved\" or \"off\"", path)
 	}
+	// An interrupted restore: the file holds a cut of the original, which
+	// must not replace the full one.
+	if _, err := os.Stat(restoring(orig)); err == nil {
+		if err := os.Rename(restoring(orig), orig); err != nil {
+			return false, err
+		}
+		return false, writeInPlace(path, content)
+	}
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
+	}
+	saved, err := readSaved(orig)
+	if err != nil {
+		return false, err
+	}
+	if saved != nil && interrupted(old, id) {
+		return false, writeInPlace(path, content)
 	}
 	switch o := owner(old); o {
 	case id:
@@ -77,25 +125,38 @@ func takeOver(path, orig, id string, content []byte) (bool, error) {
 }
 
 // Restore writes the saved original back to path and deletes it, if path
-// carries the marker of network id; otherwise it returns ErrNotOwned and
-// leaves both files alone.
+// carries the marker of network id, is what an interrupted takeover of the
+// node left (see [interrupted]) or an earlier Restore was interrupted;
+// otherwise it returns ErrNotOwned and leaves both files alone.
 func Restore(path, orig, id string) error {
 	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		return ErrNotOwned
 	}
-	current, err := os.ReadFile(path)
-	if err != nil {
-		return err
+	if _, err := os.Stat(restoring(orig)); err != nil {
+		current, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		saved, err := readSaved(orig)
+		if owner(current) != id && (saved == nil || !interrupted(current, id)) {
+			return ErrNotOwned
+		}
+		if err == nil && saved == nil {
+			err = fmt.Errorf("%s: %w", orig, os.ErrNotExist)
+		}
+		if err != nil {
+			return fmt.Errorf("saved original of %s: %w", path, err)
+		}
+		if err := os.Rename(orig, restoring(orig)); err != nil {
+			return err
+		}
 	}
-	if owner(current) != id {
-		return ErrNotOwned
-	}
-	saved, err := os.ReadFile(orig)
+	saved, err := os.ReadFile(restoring(orig))
 	if err != nil {
 		return fmt.Errorf("saved original of %s: %w", path, err)
 	}
 	if err := writeInPlace(path, saved); err != nil {
 		return err
 	}
-	return os.Remove(orig)
+	return os.Remove(restoring(orig))
 }

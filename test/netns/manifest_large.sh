@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Pad the signed JSON envelope with whitespace to the full transport limit.
-# The actual bytes, including the padding, must survive invite/join, push
-# and gossip.
+# Grow the signed envelope to the full transport limit: the payload padded
+# with whitespace inside the signature, plus seven untrusted signatures. The
+# actual bytes must survive invite/join, push and gossip.
 set -euo pipefail
 bin=${1:?expected yggtail binary}
 work=${2:?expected temporary directory}
 limit=${3:?expected envelope size limit}
+testbin=${4:?expected the bench test binary}
 here=$(cd "$(dirname "$0")" && pwd)
 prefix="yt-large-$$"
 nodes=(pub1 a1 b1)
@@ -56,15 +57,9 @@ all_current(){
     for n in "${nodes[@]}"; do current "$n" "$serial" || return 1; done
 }
 pad_envelope(){
-    python3 - "$work/admin/network.signed" "$limit" <<'PY'
-import sys
-from pathlib import Path
-p = Path(sys.argv[1])
-limit = int(sys.argv[2])
-raw = p.read_bytes()
-assert len(raw) <= limit
-p.write_bytes(raw + b" " * (limit - len(raw)))
-PY
+    YGGTAIL_PAD_ENVELOPE="$work/admin/network.signed" YGGTAIL_PAD_ROOT_KEY="$work/admin/root.key" \
+        "$testbin" -test.run '^TestLargeManifestTransfer$' >/dev/null
+    (($(stat -c %s "$work/admin/network.signed") == limit))
 }
 serial(){ admin verify --json | jq -er .serial; }
 ping_replies(){ grep -c 'bytes from' "$work/ping.log" || true; }

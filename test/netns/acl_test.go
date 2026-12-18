@@ -357,3 +357,164 @@ sys.exit(0 if s.recv(2) == b"ok" else 1)
 		}
 	}
 }
+
+// TestACLForwardSpoof: with forwarding enabled (a subnet router or a Docker
+// host) a LAN host must not inject packets into tun under the node's
+// identity (task 18.13). mesh0 stands for tun and member for the receiving
+// member, which attributes a packet to a node by its source. The LAN host
+// sends from the node address, from its own LAN address and from an address
+// of the node subnet; only the subnet source may reach the member, and only
+// under the manifest table. The node address as a source towards the node
+// itself is dropped too, while the plain LAN address still reaches it.
+func TestACLForwardSpoof(t *testing.T) {
+	m, ips := aclFixture()
+	id := strconv.Itoa(os.Getpid())
+	srv, member, lan := "yt-spoof-srv-"+id, "yt-spoof-member-"+id, "yt-spoof-lan-"+id
+	for _, ns := range []string{srv, member, lan} {
+		run(t, "ip", "netns", "add", ns)
+		t.Cleanup(func() { run(t, "ip", "netns", "delete", ns) })
+		run(t, "ip", "-n", ns, "link", "set", "lo", "up")
+	}
+	run(t, "ip", "netns", "exec", srv, "sysctl", "-qw", "net.ipv6.conf.all.forwarding=1")
+	run(t, "ip", "-n", srv, "link", "add", "mesh0", "type", "veth", "peer", "name", "mesh0", "netns", member)
+	macs := []string{"02:00:00:00:03:01", "02:00:00:00:03:02"}
+	for i, ns := range []string{srv, member} {
+		run(t, "ip", "-n", ns, "link", "set", "dev", "mesh0", "address", macs[i], "up")
+		run(t, "ip", "-n", ns, "addr", "add", ips[i]+"/128", "dev", "mesh0", "nodad")
+		run(t, "ip", "-n", ns, "-6", "route", "add", ips[1-i], "dev", "mesh0")
+		run(t, "ip", "-n", ns, "-6", "neigh", "replace", ips[1-i], "lladdr", macs[1-i], "nud", "permanent", "dev", "mesh0")
+	}
+	key, _ := hex.DecodeString(m.Nodes[0].Key)
+	subnet, _ := manifest.NodeSubnet("a1b2c3", key)
+	routerIP := subnet.Addr().Next()
+	subnetIP := routerIP.Next().String()
+	// The member routes the node subnet back through the node, as ipv6rwc does.
+	run(t, "ip", "-n", member, "-6", "route", "add", subnet.String(), "dev", "mesh0")
+	run(t, "ip", "-n", srv, "link", "add", "lan0", "type", "veth", "peer", "name", "lan0", "netns", lan)
+	run(t, "ip", "-n", srv, "link", "set", "dev", "lan0", "up")
+	run(t, "ip", "-n", lan, "link", "set", "dev", "lan0", "up")
+	run(t, "ip", "-n", srv, "addr", "add", "fd99::1/64", "dev", "lan0", "nodad")
+	run(t, "ip", "-n", srv, "addr", "add", routerIP.String()+"/64", "dev", "lan0", "nodad")
+	run(t, "ip", "-n", lan, "addr", "add", "fd99::2/64", "dev", "lan0", "nodad")
+	run(t, "ip", "-n", lan, "addr", "add", subnetIP+"/64", "dev", "lan0", "nodad")
+	// The LAN host claims the node address; nodad keeps it from defending it.
+	run(t, "ip", "-n", lan, "addr", "add", ips[0]+"/128", "dev", "lan0", "nodad")
+	run(t, "ip", "-n", lan, "-6", "route", "add", ips[1], "via", "fd99::1", "dev", "lan0")
+	receive := func(ns, addr string) (func() string, func()) {
+		cmd := exec.Command("ip", "netns", "exec", ns, "python3", "-c", `
+import socket, sys
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 2301))
+print("ready", flush=True)
+while True:
+    data, _ = s.recvfrom(64)
+    print(data.decode(), flush=True)
+`, addr)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(out)
+		if line, _ := reader.ReadString('\n'); line != "ready\n" {
+			_ = cmd.Process.Kill()
+			t.Fatalf("receiver in %s: %q", ns, line)
+		}
+		lines := make(chan string, 64)
+		go func() {
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					close(lines)
+					return
+				}
+				lines <- strings.TrimSpace(line)
+			}
+		}()
+		got := func() string {
+			select {
+			case l, ok := <-lines:
+				if ok {
+					return l
+				}
+			case <-time.After(time.Second):
+			}
+			return ""
+		}
+		return got, func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }
+	}
+	atMember, stopMember := receive(member, ips[1])
+	t.Cleanup(stopMember)
+	atNode, stopNode := receive(srv, "fd99::1")
+	t.Cleanup(stopNode)
+	send := func(src, dst, tag string) {
+		run(t, "ip", "netns", "exec", lan, "python3", "-c", `
+import socket, sys
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 0))
+s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
+`, src, dst, tag)
+	}
+	// arrived reports whether a datagram from src reaches dst; tags keep a
+	// late datagram of an earlier probe from counting.
+	probe := 0
+	arrived := func(src, dst string, got func() string) bool {
+		probe++
+		tag := strconv.Itoa(probe)
+		send(src, dst, tag)
+		for {
+			l := got()
+			if l == tag {
+				return true
+			}
+			if l == "" {
+				return false
+			}
+		}
+	}
+	sources := []struct {
+		name, ip string
+		allowed  bool
+	}{{"node address", ips[0], false}, {"LAN address", "fd99::2", false}, {"subnet address", subnetIP, true}}
+	for _, s := range sources {
+		if !arrived(s.ip, ips[1], atMember) {
+			t.Fatalf("without a table the %s does not reach the member: the bench does not model forwarding", s.name)
+		}
+	}
+	if !arrived(ips[0], "fd99::1", atNode) {
+		t.Fatal("without a table the node does not accept its own address from the LAN: the bench does not model the spoof")
+	}
+	fw := acl.Firewall{ID: "a1b2c3", Interface: "mesh0", Self: m.Nodes[0].Key}
+	policy, err := acl.Compile(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []*acl.Policy{nil, policy} {
+		script, err := fw.Script(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("ip", "netns", "exec", srv, "nft", "-f", "-")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("nft: %v %s", err, out)
+		}
+		name := "deny-all"
+		if p != nil {
+			name = "manifest"
+		}
+		for _, s := range sources {
+			if got := arrived(s.ip, ips[1], atMember); got != (s.allowed && p != nil) {
+				t.Errorf("%s table: %s into tun arrived=%v", name, s.name, got)
+			}
+		}
+		if arrived(ips[0], "fd99::1", atNode) {
+			t.Errorf("%s table: the node accepted its own address from the LAN", name)
+		}
+		if !arrived("fd99::2", "fd99::1", atNode) {
+			t.Errorf("%s table: the node lost ordinary LAN traffic", name)
+		}
+	}
+}

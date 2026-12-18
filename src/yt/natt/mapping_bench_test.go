@@ -39,7 +39,7 @@ func TestMiniUPnPd(t *testing.T) {
 		}
 	}
 	result := make(chan []string, 1)
-	m := StartMappings(context.Background(), "a1b2c3", []string{"quic://[::]:23235", "tls://[::]:23235"}, func(a []string) { result <- a })
+	m := StartMappings(context.Background(), "a1b2c3", "0123456789abcdef", []string{"quic://[::]:23235", "tls://[::]:23235"}, func(a []string) { result <- a })
 	done := false
 	t.Cleanup(func() {
 		if !done {

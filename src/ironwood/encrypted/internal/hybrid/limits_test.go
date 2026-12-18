@@ -84,17 +84,17 @@ func TestCandidateAndQueueLimits(t *testing.T) {
 	job := func() {}
 	for i := 0; i < 32; i++ {
 		id := limitID(i)
-		if !l.ReserveCandidate(id, setup) || !l.Queue(id, setup, job) {
+		if !l.ReserveCandidate(id, setup, i%2 == 0) || !l.Queue(id, setup, job) {
 			t.Fatal("setup limit early")
 		}
 	}
-	if l.ReserveCandidate(limitID(32), setup) || l.Queue(limitID(32), setup, job) {
+	if l.ReserveCandidate(limitID(32), setup, true) || l.ReserveCandidate(limitID(32), setup, false) || l.Queue(limitID(32), setup, job) {
 		t.Fatal("setup limit exceeded")
 	}
-	if !l.ReserveCandidate(limitID(32), rekey) || !l.Queue(limitID(32), rekey, job) {
+	if !l.ReserveCandidate(limitID(32), rekey, true) || !l.Queue(limitID(32), rekey, job) {
 		t.Fatal("rekey partition blocked")
 	}
-	if l.ReserveCandidate(limitID(0), rekey) || l.Queue(limitID(0), rekey, job) {
+	if l.ReserveCandidate(limitID(0), rekey, false) || l.Queue(limitID(0), rekey, job) {
 		t.Fatal("duplicate ID across partitions")
 	}
 	for i := 0; i < 2; i++ {
@@ -118,8 +118,43 @@ func TestCandidateAndQueueLimits(t *testing.T) {
 		t.Fatal("worker did not become available")
 	}
 	l.ReleaseCandidate(limitID(0))
-	if !l.ReserveCandidate(limitID(100), setup) {
-		t.Fatal("candidate slot not released")
+	if l.ReserveCandidate(limitID(100), setup, false) || !l.ReserveCandidate(limitID(100), setup, true) {
+		t.Fatal("candidate slot not released to its own origin")
+	}
+}
+
+// Regression for R-12: local attempts and inbound Inits have separate halves.
+func TestCandidateOriginsDoNotStarveEachOther(t *testing.T) {
+	l := NewLimits()
+	for i := 0; i < originCandidates; i++ {
+		if !l.ReserveCandidate(limitID(i), setup, true) {
+			t.Fatal("local limit early")
+		}
+	}
+	if l.ReserveCandidate(limitID(originCandidates), setup, true) || l.CandidateRoom(limitID(originCandidates), setup, true) {
+		t.Fatal("local limit exceeded")
+	}
+	// A full local half leaves the inbound half intact, and the reverse.
+	for i := 0; i < originCandidates; i++ {
+		id := limitID(100 + i)
+		if !l.CandidateRoom(id, setup, false) || !l.ReserveCandidate(id, setup, false) {
+			t.Fatal("inbound starved by local attempts")
+		}
+	}
+	if l.ReserveCandidate(limitID(200), setup, false) {
+		t.Fatal("inbound limit exceeded")
+	}
+	// An inbound Init replacing its own inbound candidate fits; one
+	// replacing a local attempt needs a free inbound slot.
+	if !l.CandidateRoom(limitID(100), setup, false) || l.CandidateRoom(limitID(0), setup, false) {
+		t.Fatal("replacement room")
+	}
+	if !l.HoldsCandidate(limitID(0)) || l.HoldsCandidate(limitID(200)) {
+		t.Fatal("holds")
+	}
+	l.ReleaseCandidate(limitID(0))
+	if l.ReserveCandidate(limitID(0), setup, false) || !l.ReserveCandidate(limitID(0), setup, true) {
+		t.Fatal("release crossed origins")
 	}
 }
 

@@ -88,15 +88,21 @@ func setPushClient(config *tls.Config, key ed25519.PublicKey, suite types.Identi
 }
 
 // divertManifestPush hands a push connection to the handler before the link
-// handshake. It returns false for a link connection.
-func (c *Core) divertManifestPush(conn net.Conn) bool {
+// handshake. It returns false for a link connection. The whole push, TLS
+// handshake included, ends by deadline (the admission deadline, or
+// ManifestPushTimeout from now without one): past it the connection is
+// closed whatever deadline the handler sets.
+func (c *Core) divertManifestPush(conn net.Conn, deadline time.Time) bool {
 	if !c.manifestPush {
 		return false
+	}
+	if deadline.IsZero() {
+		deadline = time.Now().Add(ManifestPushTimeout)
 	}
 	var proto string
 	switch tc := conn.(type) {
 	case *tls.Conn:
-		ctx, cancel := context.WithTimeout(c.ctx, ManifestPushTimeout)
+		ctx, cancel := context.WithDeadline(c.ctx, deadline)
 		err := tc.HandshakeContext(ctx)
 		cancel()
 		if err != nil {
@@ -110,6 +116,8 @@ func (c *Core) divertManifestPush(conn net.Conn) bool {
 	if proto != ManifestPushALPN {
 		return false
 	}
+	expire := time.AfterFunc(time.Until(deadline), func() { _ = conn.Close() })
+	defer expire.Stop()
 	if h := c.pushHandler.Load(); h != nil {
 		(*h)(conn, conn.RemoteAddr())
 	}

@@ -15,7 +15,20 @@ const (
 	pendingTimeout   = 15 * time.Second
 	pendingPeers     = 64 // peers with waiting datagrams, one MTU each
 	pendingDatagrams = 16 // per peer, within its MTU
+	// After a locally initiated setup attempt expires, the next one to that
+	// peer waits setupBackoffBase, doubling per consecutive failure up to
+	// setupBackoffCap. Any confirmed epoch resets it.
+	setupBackoffBase = time.Second
+	setupBackoffCap  = 16 * time.Second
 )
+
+func setupBackoff(failures int) time.Duration {
+	delay := setupBackoffBase
+	for i := 1; i < failures && delay < setupBackoffCap; i++ {
+		delay *= 2
+	}
+	return min(delay, setupBackoffCap)
+}
 
 type SessionSnapshot struct {
 	Peer   types.NodeID
@@ -34,6 +47,9 @@ type managerPeer struct {
 	pending     [][]byte // at most one MTU in total
 	demand      time.Time
 	rx, tx      uint64
+	// Consecutive expired local setup attempts and the earliest next start.
+	setupFailures int
+	setupRetry    time.Time
 }
 
 type cachedAck struct {
@@ -235,8 +251,15 @@ func (m *Manager) demand(now time.Time, p *managerPeer) bool {
 	return !p.demand.IsZero() && now.Sub(p.demand) < pendingTimeout
 }
 
+// start sends a Probe for a new local attempt. The attempt reserves a
+// candidate slot only when its Cookie arrives (queueCookie): an unreachable
+// destination never answers and so never holds a slot. The per-peer state cap
+// bounds waiting attempts; their retries use the cached-retransmit budget.
 func (m *Manager) start(now time.Time, id types.NodeID, p *managerPeer, mode byte) []emission {
 	if p.attempt != nil || !m.allowed(id, true, nil) {
+		return nil
+	}
+	if mode == setup && now.Before(p.setupRetry) {
 		return nil
 	}
 	var epoch EpochID
@@ -248,14 +271,10 @@ func (m *Manager) start(now time.Time, id types.NodeID, p *managerPeer, mode byt
 		}
 		epoch = parent.ID
 	}
-	if !m.limits.ReserveCandidate(id, mode) {
-		return nil
-	}
 	h := NewHeader(m.local, id, epoch)
 	a := NewAttempt(now, h, m.local)
 	packet, err := MarshalFlight(h, h.Probe(), parent)
 	if a == nil || err != nil {
-		m.limits.ReleaseCandidate(id)
 		return nil
 	}
 	p.attempt = a
@@ -281,10 +300,14 @@ func (m *Manager) advance(now time.Time, id types.NodeID, p *managerPeer, prospe
 		m.clearPending(p)
 	}
 	if a := p.attempt; a != nil && a.Expired(now) {
-		mode := a.Header.Mode
+		mode, local := a.Header.Mode, a.Header.Initiator == m.local
 		m.endAttempt(id, p)
 		if mode == rekey && p.epochs.Current != nil {
 			p.epochs.Current.Lifetime.RekeyFailed(now)
+		}
+		if mode == setup && local {
+			p.setupFailures++
+			p.setupRetry = now.Add(setupBackoff(p.setupFailures))
 		}
 	}
 	action := p.epochs.Tick(now, prospective, demand || m.demand(now, p))
@@ -523,10 +546,22 @@ func (m *Manager) receiveFlight(now time.Time, id types.NodeID, p *managerPeer, 
 
 func (m *Manager) queueCookie(now time.Time, id types.NodeID, p *managerPeer, a *Attempt, f Flight) {
 	h := f.Header
-	if _, busy := m.limits.jobs[id]; busy {
+	if _, busy := m.limits.jobs[id]; busy || !m.allowed(id, true, nil) {
 		return
 	}
+	// The first Cookie proves a responding peer; only now does the local
+	// attempt take a slot. Without one it keeps retrying its Probe.
+	reserved := false
+	if !m.limits.HoldsCandidate(id) {
+		if !m.limits.ReserveCandidate(id, h.Mode, true) {
+			return
+		}
+		reserved = true
+	}
 	if !m.limits.ChargeWork(now, id, h.Mode, 3) {
+		if reserved {
+			m.limits.ReleaseCandidate(id)
+		}
 		return
 	}
 	cookieBody := bytes.Clone(f.Body[headerSize:])
@@ -634,15 +669,13 @@ func (m *Manager) acceptsCompeting(p *managerPeer, h Header) bool {
 	return bytes.Compare(h.Initiator[:], old.Initiator[:]) < 0
 }
 
-func (m *Manager) candidateCapacity(p *managerPeer, mode byte) bool {
+// candidateCapacity checks the inbound half of the partition; a local attempt
+// that the Init would replace holds its slot in the other half.
+func (m *Manager) candidateCapacity(id types.NodeID, p *managerPeer, mode byte) bool {
 	if p == nil && len(m.peers) >= managerPeerLimit {
 		return false
 	}
-	count := m.limits.partitions[mode].candidates
-	if p != nil && p.attempt != nil && p.attempt.Header.Mode == mode {
-		count--
-	}
-	return count < partitionCandidates
+	return m.limits.CandidateRoom(id, mode, false)
 }
 
 func (m *Manager) queueInit(now time.Time, id types.NodeID, p *managerPeer, f Flight) []emission {
@@ -671,13 +704,13 @@ func (m *Manager) queueInit(now time.Time, id types.NodeID, p *managerPeer, f Fl
 		p := m.peers[id]
 		var a *Attempt
 		if valid && !m.closed && now.Sub(started) < attemptTimeout && m.allowed(id, false, nil) && m.allowed(id, true, nil) &&
-			m.parentMatches(p, h) && m.acceptsCompeting(p, h) && m.candidateCapacity(p, h.Mode) && !m.limits.Spent(now, h) &&
+			m.parentMatches(p, h) && m.acceptsCompeting(p, h) && m.candidateCapacity(id, p, h.Mode) && !m.limits.Spent(now, h) &&
 			m.limits.ChargeWork(now, id, h.Mode, 3) && m.limits.ReserveSpent(now, id, h, slot) {
 			p = m.peer(id)
 			if p != nil {
 				// Running job stays reserved when canceling the previous attempt.
 				m.endAttempt(id, p)
-				if m.limits.ReserveCandidate(id, h.Mode) {
+				if m.limits.ReserveCandidate(id, h.Mode, false) {
 					a = NewAttempt(started, h, m.local)
 					p.attempt = a
 				}
@@ -730,6 +763,7 @@ func (m *Manager) promote(now time.Time, id types.NodeID, p *managerPeer, a *Att
 	}
 	a.Candidate = nil
 	m.endAttempt(id, p)
+	p.setupFailures, p.setupRetry = 0, time.Time{}
 	return true
 }
 

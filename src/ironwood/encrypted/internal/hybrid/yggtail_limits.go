@@ -8,28 +8,45 @@ import (
 
 const (
 	partitionCandidates = 32
-	partitionSpent      = 256
-	partitionLimiters   = 512
-	partitionQueued     = 32
-	partitionWorkers    = 2
-	peerSpent           = 8
+	// Each partition splits its candidates evenly between locally initiated
+	// attempts and inbound Inits so that neither side can starve the other.
+	originCandidates  = partitionCandidates / 2
+	partitionSpent    = 256
+	partitionLimiters = 512
+	partitionQueued   = 32
+	partitionWorkers  = 2
+	peerSpent         = 8
 )
 
 // Limits belongs to the serialized session manager. Callers check admission and
 // validate mode 1 outer tags before passing work to it. It never starts jobs.
 type Limits struct {
 	partitions  [2]limitPartition
-	candidates  map[types.NodeID]byte
+	candidates  map[types.NodeID]candidateSlot
 	spent       map[Header]spentEntry
 	spentByPeer map[types.NodeID]int
 	jobs        map[types.NodeID]byte
 }
 
 type limitPartition struct {
-	work, retransmit           bucket
-	peers                      map[types.NodeID]*peerLimiter
-	candidates, spent, workers int
-	queue                      []queuedJob
+	work, retransmit bucket
+	peers            map[types.NodeID]*peerLimiter
+	candidates       [2]int // indexed by origin: inbound, local
+	spent, workers   int
+	queue            []queuedJob
+}
+
+// candidateSlot records the partition and origin a reservation was taken from.
+type candidateSlot struct {
+	mode  byte
+	local bool
+}
+
+func origin(local bool) int {
+	if local {
+		return 1
+	}
+	return 0
 }
 
 type peerLimiter struct {
@@ -49,7 +66,7 @@ type queuedJob struct {
 
 func NewLimits() *Limits {
 	l := &Limits{
-		candidates:  make(map[types.NodeID]byte),
+		candidates:  make(map[types.NodeID]candidateSlot),
 		spent:       make(map[Header]spentEntry),
 		spentByPeer: make(map[types.NodeID]int),
 		jobs:        make(map[types.NodeID]byte),
@@ -119,9 +136,10 @@ func (l *Limits) ChargeRetransmit(now time.Time, id types.NodeID, mode byte) boo
 	return charge(now, &l.partitions[mode].retransmit, &entry.retransmit, 64, 8, 1)
 }
 
-// ReserveCandidate reserves a slot for a new attempt. An existing reservation
-// for this ID must be released explicitly before accepting another attempt.
-func (l *Limits) ReserveCandidate(id types.NodeID, mode byte) bool {
+// ReserveCandidate reserves a slot for a new attempt from the local or inbound
+// half of the mode's partition. An existing reservation for this ID must be
+// released explicitly before accepting another attempt.
+func (l *Limits) ReserveCandidate(id types.NodeID, mode byte, local bool) bool {
 	if mode > rekey {
 		return false
 	}
@@ -129,17 +147,36 @@ func (l *Limits) ReserveCandidate(id types.NodeID, mode byte) bool {
 		return false
 	}
 	p := &l.partitions[mode]
-	if p.candidates >= partitionCandidates {
+	if p.candidates[origin(local)] >= originCandidates {
 		return false
 	}
-	p.candidates++
-	l.candidates[id] = mode
+	p.candidates[origin(local)]++
+	l.candidates[id] = candidateSlot{mode: mode, local: local}
 	return true
 }
 
+// CandidateRoom reports whether ReserveCandidate would succeed once the ID's
+// current reservation, if any, is released.
+func (l *Limits) CandidateRoom(id types.NodeID, mode byte, local bool) bool {
+	if mode > rekey {
+		return false
+	}
+	count := l.partitions[mode].candidates[origin(local)]
+	if slot, exists := l.candidates[id]; exists && slot == (candidateSlot{mode: mode, local: local}) {
+		count--
+	}
+	return count < originCandidates
+}
+
+// HoldsCandidate reports whether the ID has a reservation.
+func (l *Limits) HoldsCandidate(id types.NodeID) bool {
+	_, exists := l.candidates[id]
+	return exists
+}
+
 func (l *Limits) ReleaseCandidate(id types.NodeID) {
-	if mode, exists := l.candidates[id]; exists {
-		l.partitions[mode].candidates--
+	if slot, exists := l.candidates[id]; exists {
+		l.partitions[slot.mode].candidates[origin(slot.local)]--
 		delete(l.candidates, id)
 	}
 }

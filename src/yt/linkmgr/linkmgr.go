@@ -3,18 +3,21 @@ package linkmgr
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/invite"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/wirelimits"
 )
 
 type Core interface {
@@ -28,9 +31,101 @@ type DialState struct {
 	LastOK int64 `json:"last_ok"`
 	Fails  int   `json:"fails"`
 }
+
+// endpointID names the dial state of one endpoint as used for one member: an
+// endpoint listed by two members has two states, so a member cannot spend the
+// backoff of another member's endpoint (S-02). key is empty for a bootstrap
+// hint, raw is the endpoint or hint URI as listed.
+type endpointID struct{ key, raw string }
+
+// String is the endpoint's key in peers.cache: "<member key> <URI>", or the
+// hint URI alone. A URI holds no space, so the form parses back unambiguously.
+func (e endpointID) String() string {
+	if e.key == "" {
+		return e.raw
+	}
+	return e.key + " " + e.raw
+}
+
+func parseEndpointID(s string) (endpointID, bool) {
+	key, raw, pinned := strings.Cut(s, " ")
+	if !pinned {
+		key, raw = "", s
+	} else if b, err := hex.DecodeString(key); err != nil || len(b) != 32 {
+		return endpointID{}, false
+	}
+	return endpointID{key, raw}, invite.ValidateURI(raw) == nil
+}
+
+// linkID names a dial in flight: the member key it is pinned to (empty for an
+// unpinned or self-pinned hint) and the transport URI core reports for it.
+// Core holds one link per transport URI, so at most one dial per URI is in
+// flight whatever the key ([Manager.busy]).
+type linkID struct{ key, uri string }
+
+// RecordInterval is the shortest time between two endpoint lists of one
+// member that the manager uses (section 6.3). A node issues its own record
+// at most once per 10 s, so an honest member is not slowed down.
+const RecordInterval = 10 * time.Second
+
+// The dial budget of one member: a burst of one round over a full record,
+// then one dial per memberRefill (S-01).
+const (
+	memberBurst  = wirelimits.MaxEndpoints
+	memberRefill = 15 * time.Second
+)
+
+// member is the dial state of one member that survives changes of its
+// endpoint list, so a member reissuing its record with new addresses gets
+// neither fresh backoff nor fresh budget (S-01).
+type member struct {
+	adopted time.Time // when its current endpoint list was taken
+	fails   int       // failed backoff periods in a row
+	next    time.Time // no round of dials starts before
+	tokens  float64   // dial budget
+	filled  time.Time // when tokens was last refilled
+}
+
+func (m *Manager) member(key string) *member {
+	ms := m.members[key]
+	if ms == nil {
+		ms = &member{tokens: memberBurst}
+		m.members[key] = ms
+	}
+	return ms
+}
+
+// spend takes one dial from the budget of key, if any is left.
+func (m *Manager) spend(key string, now time.Time) bool {
+	ms := m.member(key)
+	if !ms.filled.IsZero() {
+		ms.tokens = min(memberBurst, ms.tokens+float64(now.Sub(ms.filled))/float64(memberRefill))
+	}
+	ms.filled = now
+	if ms.tokens < 1 {
+		return false
+	}
+	ms.tokens--
+	return true
+}
+
+// ready reports whether a new round of dials to key may start.
+func (m *Manager) ready(key string, now time.Time) bool {
+	ms := m.members[key]
+	return ms == nil || !now.Before(ms.next)
+}
+
+// backoff is the exponential backoff after the given number of failures in
+// a row, up to five minutes, plus up to a quarter of random jitter so nodes
+// do not retry in step.
+func backoff(fails int) time.Duration {
+	d := min(5*time.Minute, time.Second<<uint(min(fails, 10)-1))
+	return d + rand.N(d/4)
+}
+
 type attempt struct {
-	key, endpoint string
-	since         time.Time
+	endpoint string
+	since    time.Time
 }
 type candidate struct {
 	raw   string
@@ -49,13 +144,15 @@ type Manager struct {
 	self                   string
 	target                 int
 	idle                   time.Duration
-	records                map[string][]string
+	records                map[string][]string // endpoint lists in use
+	incoming               map[string][]string // endpoint lists from the last Update
+	members                map[string]*member
 	bootstrap              []string
 	local                  []netip.Prefix
-	dial                   map[string]DialState
-	retry                  map[string]time.Time
-	attempts               map[string]attempt // transport URI (without query), as reported by GetPeers
-	tasks                  map[string]*task   // empty key denotes bootstrap
+	dial                   map[endpointID]DialState
+	retry                  map[endpointID]time.Time
+	attempts               map[linkID]attempt
+	tasks                  map[string]*task // empty key denotes bootstrap
 	persistent             map[string]bool
 	direct                 map[string]string // on-demand outgoing link URI by key
 	latency                map[string]time.Duration
@@ -75,23 +172,28 @@ type Manager struct {
 func New(c Core, self string, persistent int, idle time.Duration, cache map[string]DialState) *Manager {
 	m := &Manager{
 		core: c, self: self, target: persistent, idle: idle,
-		dial: map[string]DialState{}, retry: map[string]time.Time{},
-		attempts: map[string]attempt{}, tasks: map[string]*task{},
+		records: map[string][]string{}, incoming: map[string][]string{}, members: map[string]*member{},
+		dial: map[endpointID]DialState{}, retry: map[endpointID]time.Time{},
+		attempts: map[linkID]attempt{}, tasks: map[string]*task{},
 		persistent: map[string]bool{}, direct: map[string]string{},
 		latency: map[string]time.Duration{}, rank: map[string]uint64{},
 		counters: map[string][2]uint64{}, active: map[string]time.Time{},
 		punchAfter: map[string]time.Time{}, punch: make(chan string, 8), wake: make(chan struct{}, 1),
 		ctx: context.Background(), pushing: map[string]bool{},
 	}
-	for raw, s := range cache {
-		if s.Fails >= 0 && invite.ValidateURI(raw) == nil {
+	for name, s := range cache {
+		if id, ok := parseEndpointID(name); ok && s.Fails >= 0 {
 			s.Fails = min(s.Fails, 10)
-			m.dial[raw] = s
+			m.dial[id] = s
 		}
 	}
 	return m
 }
 
+// Update hands the manager the members' endpoint lists, the bootstrap hints
+// and the prefixes of the node's own interfaces. A member that left is
+// forgotten at once; a member's changed list is used from the next step, but
+// at most once per [RecordInterval].
 func (m *Manager) Update(records map[string][]string, hints []string, local []netip.Prefix) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -106,19 +208,71 @@ func (m *Manager) Update(records map[string][]string, hints []string, local []ne
 			m.rank[k] = rand.Uint64()
 		}
 	}
-	m.records = next
-	m.bootstrap = validURIs(hints)
+	m.incoming = next
 	m.local = slices.Clone(local)
-	// Recompute tasks only when their endpoint list changes. Preserve pending dials
-	// for unchanged transports and cancel dials removed from the signed record.
-	for key, t := range m.tasks {
-		current := m.bootstrap
-		if key != "" {
-			current = m.records[key]
+	for key := range m.rank {
+		if _, ok := next[key]; !ok {
+			m.forget(key)
 		}
-		same := len(t.candidates) == len(current)
+	}
+	if hints := validURIs(hints); !slices.Equal(hints, m.bootstrap) {
+		m.bootstrap = hints
+		m.changed("")
+	}
+	// Dial state loaded from peers.cache for keys and hints no longer known.
+	m.prune(func(id endpointID) bool {
+		if id.key == "" {
+			return !slices.Contains(m.bootstrap, id.raw)
+		}
+		_, ok := next[id.key]
+		return !ok
+	})
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// adopt takes the members' new endpoint lists from the last [Manager.Update]:
+// a new member's list at once, a changed list once [RecordInterval] has
+// passed since the member's list last changed, so a member reissuing its
+// record cannot make the node recompute its dials more often. The first round
+// over an adopted list starts at once, whatever the member's backoff: a member
+// back with a new address is dialed without waiting minutes for it, and its
+// dial budget and RecordInterval still bound the dials of a churning record.
+// The member's failure count stays, so the next failure backs off further.
+func (m *Manager) adopt(now time.Time) {
+	for key, list := range m.incoming {
+		current, known := m.records[key]
+		if known && slices.Equal(current, list) {
+			continue
+		}
+		ms := m.member(key)
+		if known && now.Sub(ms.adopted) < RecordInterval {
+			continue
+		}
+		m.records[key] = list
+		ms.adopted = now
+		if ms.next.After(now) {
+			ms.next = now
+		}
+		m.changed(key)
+	}
+}
+
+// changed applies a new endpoint list of key (empty for the hints): the
+// round restarts on the new list, dials to endpoints that left it are
+// cancelled and their dial state is dropped. The member's own state
+// ([member]) stays.
+func (m *Manager) changed(key string) {
+	list := m.bootstrap
+	if key != "" {
+		list = m.records[key]
+	}
+	if t, ok := m.tasks[key]; ok {
+		same := len(t.candidates) == len(list)
 		for _, c := range t.candidates {
-			if !slices.Contains(current, c.raw) {
+			if !slices.Contains(list, c.raw) {
 				same = false
 				break
 			}
@@ -127,60 +281,63 @@ func (m *Manager) Update(records map[string][]string, hints []string, local []ne
 			delete(m.tasks, key)
 		}
 	}
-	var currentPeers []core.PeerInfo
-	for uri, a := range m.attempts {
-		list := m.bootstrap
-		if a.key != "" {
-			list = m.records[a.key]
-		}
-		if slices.Contains(list, a.endpoint) {
-			continue
-		}
-		if currentPeers == nil {
-			currentPeers = m.core.GetPeers()
-		}
-		established := slices.ContainsFunc(currentPeers, func(p core.PeerInfo) bool {
-			return p.URI == uri && p.Up && len(p.Key) == 32 && !p.Inbound
-		})
-		// Once authenticated, revocation belongs to the node. It keeps existing
-		// members connected briefly to deliver the manifest that excludes them.
-		if established {
-			delete(m.attempts, uri)
-		} else {
-			m.cancel(uri)
-		}
-	}
-	for key := range m.rank {
-		if _, ok := next[key]; !ok {
-			delete(m.rank, key)
-			delete(m.latency, key)
-			delete(m.active, key)
-			delete(m.persistent, key)
-			delete(m.direct, key)
-			delete(m.punchAfter, key)
-		}
-	}
-	valid := map[string]bool{}
-	for _, list := range next {
-		for _, uri := range list {
-			valid[uri] = true
-		}
-	}
-	for _, uri := range m.bootstrap {
-		valid[uri] = true
-	}
-	for uri := range m.dial {
-		if !valid[uri] {
-			delete(m.dial, uri)
-			delete(m.retry, uri)
-		}
-	}
+	m.dropAttempts(key, func(raw string) bool { return !slices.Contains(list, raw) })
+	m.prune(func(id endpointID) bool { return id.key == key && !slices.Contains(list, id.raw) })
+}
 
-	select {
-	case m.wake <- struct{}{}:
-	default:
+// prune drops the dial state of the endpoints drop selects.
+func (m *Manager) prune(drop func(endpointID) bool) {
+	for id := range m.dial {
+		if drop(id) {
+			delete(m.dial, id)
+		}
+	}
+	for id := range m.retry {
+		if drop(id) {
+			delete(m.retry, id)
+		}
 	}
 }
+
+// forget drops every state of a member that left the records.
+func (m *Manager) forget(key string) {
+	m.dropAttempts(key, func(string) bool { return true })
+	delete(m.records, key)
+	delete(m.tasks, key)
+	delete(m.members, key)
+	delete(m.rank, key)
+	delete(m.latency, key)
+	delete(m.active, key)
+	delete(m.persistent, key)
+	delete(m.direct, key)
+	delete(m.punchAfter, key)
+	m.prune(func(id endpointID) bool { return id.key == key })
+}
+
+// dropAttempts stops tracking the dials of key to the endpoints drop selects.
+// A pending dial is cancelled. An authenticated link is left alone: once
+// authenticated, revocation belongs to the node, which keeps a removed member
+// linked briefly to deliver the manifest that excludes it.
+func (m *Manager) dropAttempts(key string, drop func(raw string) bool) {
+	var peers []core.PeerInfo
+	for id, a := range m.attempts {
+		if id.key != key || !drop(a.endpoint) {
+			continue
+		}
+		if peers == nil {
+			peers = m.core.GetPeers()
+		}
+		established := slices.ContainsFunc(peers, func(p core.PeerInfo) bool {
+			return p.URI == id.uri && p.Up && len(p.Key) == 32 && !p.Inbound
+		})
+		if established {
+			delete(m.attempts, id)
+		} else {
+			m.cancel(id)
+		}
+	}
+}
+
 func validURIs(all []string) []string {
 	var result []string
 	for _, raw := range all {
@@ -194,8 +351,8 @@ func (m *Manager) DialCache() map[string]DialState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make(map[string]DialState, len(m.dial))
-	for k, v := range m.dial {
-		out[k] = v
+	for id, v := range m.dial {
+		out[id.String()] = v
 	}
 	return out
 }
@@ -222,8 +379,8 @@ func (m *Manager) Run(ctx context.Context) {
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		for uri := range m.attempts {
-			m.cancel(uri)
+		for id := range m.attempts {
+			m.cancel(id)
 		}
 	}()
 	for {
@@ -262,47 +419,75 @@ func linkURI(raw string) string {
 	u.RawQuery = ""
 	return u.String()
 }
-func (m *Manager) cancel(uri string) {
-	u, _ := url.Parse(uri)
+func (m *Manager) cancel(id linkID) {
+	u, _ := url.Parse(id.uri)
 	_ = m.core.RemovePeer(u, "")
-	delete(m.attempts, uri)
+	delete(m.attempts, id)
 }
-func (m *Manager) candidates(uris []string) []candidate {
-	out := make([]candidate, 0, len(uris))
-	for _, s := range uris {
-		out = append(out, candidate{raw: s})
+
+// busy reports whether a dial to the transport URI is in flight for any key.
+func (m *Manager) busy(uri string) bool {
+	for id := range m.attempts {
+		if id.uri == uri {
+			return true
+		}
 	}
-	order := func(raw string) (bool, int) {
+	return false
+}
+
+// candidates orders the endpoints of key (empty for the hints) for one round.
+func (m *Manager) candidates(key string, uris []string) []candidate {
+	type ranked struct {
+		candidate
+		lastOK int64
+		local  bool
+		proto  int
+	}
+	list := make([]ranked, 0, len(uris))
+	for _, raw := range uris {
 		u, _ := url.Parse(raw)
 		a, _ := netip.ParseAddr(u.Hostname())
-		local := slices.ContainsFunc(m.local, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) })
-		return local, map[string]int{"quic": 0, "tls": 1}[u.Scheme]
+		list = append(list, ranked{
+			candidate: candidate{raw: raw},
+			lastOK:    m.dial[endpointID{key, raw}].LastOK,
+			local:     slices.ContainsFunc(m.local, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) }),
+			proto:     map[string]int{"quic": 0, "tls": 1}[u.Scheme],
+		})
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i].raw, out[j].raw
-		okA, okB := m.dial[a].LastOK, m.dial[b].LastOK
-		if okA != okB {
-			return okA > okB
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.lastOK != b.lastOK {
+			return a.lastOK > b.lastOK
 		}
-		la, sa := order(a)
-		lb, sb := order(b)
-		if la != lb {
-			return la
+		if a.local != b.local {
+			return a.local
 		}
-		return sa < sb
+		return a.proto < b.proto
 	})
-	for i := 1; i < len(out); i++ {
-		_, proto := order(out[i].raw)
-		delay := []time.Duration{0, 250 * time.Millisecond, time.Second}[proto]
-		out[i].delay = max(out[i-1].delay, delay)
+	out := make([]candidate, len(list))
+	for i, r := range list {
+		out[i] = r.candidate
+		if i > 0 {
+			delay := []time.Duration{0, 250 * time.Millisecond, time.Second}[r.proto]
+			out[i].delay = max(out[i-1].delay, delay)
+		}
 	}
 	return out
 }
-func (m *Manager) fail(raw string, now time.Time) {
-	s := m.dial[raw]
+
+// fail backs off the endpoint and its member. The member's failures count
+// at most once per backoff period, so the dials of one round over many
+// endpoints raise its backoff by one step. A changed endpoint list ends the
+// member's backoff ([Manager.adopt]).
+func (m *Manager) fail(id endpointID, now time.Time) {
+	s := m.dial[id]
 	s.Fails = min(s.Fails+1, 10)
-	m.dial[raw] = s
-	m.retry[raw] = now.Add(min(5*time.Minute, time.Second<<uint(s.Fails-1)))
+	m.dial[id] = s
+	m.retry[id] = now.Add(backoff(s.Fails))
+	if ms := m.members[id.key]; id.key != "" && ms != nil && !now.Before(ms.next) {
+		ms.fails = min(ms.fails+1, 10)
+		ms.next = now.Add(backoff(ms.fails))
+	}
 }
 func (m *Manager) sample(now time.Time) {
 	if now.Before(m.nextSessions) {
@@ -336,18 +521,27 @@ func (m *Manager) sample(now time.Time) {
 	m.counters = counters
 }
 func (m *Manager) step(now time.Time) {
+	m.adopt(now)
 	m.sample(now)
 	peers := m.core.GetPeers()
 	up := map[string]bool{}
 	in := map[string]bool{}
 	byURI := map[string]core.PeerInfo{}
+	wide := map[peerID]bool{}
 	for _, p := range peers {
 		byURI[p.URI] = p
 		if !p.Up || len(p.Key) != 32 {
 			continue
 		}
+		if !linkLocal(p) {
+			wide[peerID{p.URI, p.Inbound}] = true
+		}
 		k := hex.EncodeToString(p.Key)
 		up[k] = true
+		// A linked member is reachable: its next outage starts a fresh backoff.
+		if ms := m.members[k]; ms != nil {
+			ms.fails, ms.next = 0, time.Time{}
+		}
 		if p.Inbound {
 			in[k] = true
 		}
@@ -357,31 +551,39 @@ func (m *Manager) step(now time.Time) {
 	}
 	// Resolve winners before cancelling the remaining attempts.
 	won := map[string]bool{}
-	winners := slices.Clone(peers)
+	var winners []linkID
+	for id := range m.attempts {
+		if p, ok := byURI[id.uri]; ok && !p.Inbound && p.Up && len(p.Key) == 32 {
+			winners = append(winners, id)
+		}
+	}
 	// If multiple handshakes finish between two samples, retain the oldest.
-	sort.SliceStable(winners, func(i, j int) bool { return winners[i].Uptime > winners[j].Uptime })
-	for _, p := range winners {
-		uri := p.URI
-		a, attempted := m.attempts[uri]
-		if !attempted || p.Inbound || !p.Up || len(p.Key) != 32 {
+	sort.Slice(winners, func(i, j int) bool {
+		a, b := byURI[winners[i].uri], byURI[winners[j].uri]
+		if a.Uptime != b.Uptime {
+			return a.Uptime > b.Uptime
+		}
+		return winners[i].uri < winners[j].uri
+	})
+	for _, id := range winners {
+		a := m.attempts[id]
+		k := hex.EncodeToString(byURI[id.uri].Key)
+		ep := endpointID{id.key, a.endpoint}
+		if id.key != "" && k != id.key {
+			m.cancel(id)
+			m.fail(ep, now)
 			continue
 		}
-		k := hex.EncodeToString(p.Key)
-		if a.key != "" && k != a.key {
-			m.cancel(uri)
-			m.fail(a.endpoint, now)
+		if won[id.key] {
+			m.cancel(id)
 			continue
 		}
-		if won[a.key] {
-			m.cancel(uri)
-			continue
-		}
-		won[a.key] = true
-		m.dial[a.endpoint] = DialState{LastOK: now.Unix()}
-		delete(m.retry, a.endpoint)
-		delete(m.attempts, uri)
-		if a.key != "" && !m.persistent[k] {
-			m.direct[k] = uri
+		won[id.key] = true
+		m.dial[ep] = DialState{LastOK: now.Unix()}
+		delete(m.retry, ep)
+		delete(m.attempts, id)
+		if id.key != "" && !m.persistent[k] {
+			m.direct[k] = id.uri
 			m.active[k] = now
 		}
 	}
@@ -390,30 +592,27 @@ func (m *Manager) step(now time.Time) {
 			continue
 		}
 		key := hex.EncodeToString(p.Key)
-		// A racing inbound session or another task may complete between samples.
-		// Retain ownership of authenticated outgoing direct links by key and URI.
-		if _, demand := m.active[key]; demand && !m.persistent[key] && m.direct[key] == "" {
-			for _, raw := range m.records[key] {
-				if linkURI(raw) == p.URI {
-					m.direct[key] = p.URI
-					break
-				}
-			}
+		// An outgoing link to a member with traffic that is no persistent
+		// target is an on-demand link, whoever made it: a task, a racing
+		// task, hole punching to an observed address (R-09).
+		if _, demand := m.active[key]; demand && !m.persistent[key] && m.direct[key] == "" && ownable(p) {
+			m.direct[key] = p.URI
 		}
 		if in[key] && m.self > key {
 			u, _ := url.Parse(p.URI)
 			_ = m.core.RemovePeer(u, "")
 			delete(m.direct, key)
+			delete(wide, peerID{p.URI, false})
 		}
 	}
-	for uri, a := range m.attempts {
-		if up[a.key] || a.key == "" && len(up) > 0 {
-			m.cancel(uri)
+	for id, a := range m.attempts {
+		if up[id.key] || id.key == "" && len(up) > 0 {
+			m.cancel(id)
 			continue
 		}
-		if _, exists := byURI[uri]; !exists || now.Sub(a.since) >= 10*time.Second {
-			m.cancel(uri)
-			m.fail(a.endpoint, now)
+		if _, exists := byURI[id.uri]; !exists || now.Sub(a.since) >= 10*time.Second {
+			m.cancel(id)
+			m.fail(endpointID{id.key, a.endpoint}, now)
 		}
 	}
 	for k := range m.tasks {
@@ -427,12 +626,10 @@ func (m *Manager) step(now time.Time) {
 			continue
 		}
 		if now.Sub(last) >= m.idle {
-			if uri, ok := m.direct[key]; ok {
-				u, _ := url.Parse(uri)
-				_ = m.core.RemovePeer(u, "")
+			if m.closeIdle(key, peers, wide) {
 				delete(m.direct, key)
+				delete(m.active, key)
 			}
-			delete(m.active, key)
 			continue
 		}
 		if !up[key] {
@@ -445,9 +642,9 @@ func (m *Manager) step(now time.Time) {
 	for key := range m.tasks {
 		if !desired[key] {
 			delete(m.tasks, key)
-			for uri, a := range m.attempts {
-				if a.key == key {
-					m.cancel(uri)
+			for id := range m.attempts {
+				if id.key == key {
+					m.cancel(id)
 				}
 			}
 		}
@@ -465,7 +662,11 @@ func (m *Manager) step(now time.Time) {
 			continue
 		}
 		if _, ok := m.tasks[key]; !ok {
-			m.tasks[key] = &task{candidates: m.candidates(uris), start: now, seen: map[string]bool{}, pushed: map[string]bool{}}
+			if key != "" && !m.ready(key, now) {
+				m.requestPunch(key, now)
+				continue
+			}
+			m.tasks[key] = &task{candidates: m.candidates(key, uris), start: now, seen: map[string]bool{}, pushed: map[string]bool{}}
 		}
 	}
 	for key, t := range m.tasks {
@@ -476,7 +677,8 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 	desired := map[string]bool{}
 	var candidates []string
 	for k, list := range m.records {
-		if slices.ContainsFunc(list, endpoints.Public) && (up[k] || slices.ContainsFunc(list, func(raw string) bool { return !now.Before(m.retry[raw]) })) {
+		ready := func(raw string) bool { return !now.Before(m.retry[endpointID{k, raw}]) }
+		if slices.ContainsFunc(list, endpoints.Public) && (up[k] || m.ready(k, now) && slices.ContainsFunc(list, ready)) {
 			candidates = append(candidates, k)
 		}
 	}
@@ -507,6 +709,7 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 			keep[key] = true
 		}
 	}
+	before := m.persistent
 	m.persistent = keep
 
 	for _, k := range candidates {
@@ -540,16 +743,13 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 			if worst != "" && !m.persistent[k] && !beacons[k] && m.latency[k] > 0 && m.latency[k] < 7*m.latency[worst]/10 {
 				delete(m.persistent, worst)
 				m.persistent[k] = true
-				for _, p := range peers {
-					if !p.Inbound && p.Up && hex.EncodeToString(p.Key) == worst {
-						m.direct[worst] = p.URI
-						if _, active := m.active[worst]; !active {
-							m.active[worst] = now.Add(-m.idle)
-						}
-					}
-				}
 				break
 			}
+		}
+	}
+	for k := range before {
+		if !m.persistent[k] {
+			m.demote(k, peers, now)
 		}
 	}
 	for k := range m.persistent {
@@ -557,11 +757,86 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 	}
 	return desired
 }
+
+// demote hands the outgoing link of a former persistent target to the
+// on-demand links: it is closed at once unless the member has traffic, then
+// when the traffic stops (R-09).
+func (m *Manager) demote(key string, peers []core.PeerInfo, now time.Time) {
+	if m.direct[key] == "" {
+		for _, p := range peers {
+			if ownable(p) && hex.EncodeToString(p.Key) == key {
+				m.direct[key] = p.URI
+				break
+			}
+		}
+	}
+	if _, active := m.active[key]; m.direct[key] != "" && !active {
+		m.active[key] = now.Add(-m.idle)
+	}
+}
+
+// peerID names a link in GetPeers: an inbound and an outgoing link may
+// report the same URI.
+type peerID struct {
+	uri     string
+	inbound bool
+}
+
+// closeIdle closes the on-demand links to key once its traffic stopped:
+// every authenticated outgoing link to it, not only the one in direct, so a
+// second link (a task dial and a punch probe both succeeding) does not
+// outlive the traffic. wide holds the node's up non-link-local links and
+// loses the closed ones. The node's last one is never closed: without it the
+// node would dial its bootstrap hints at once and so flap once per idle
+// period, losing gossip in each gap. Such a link stays, in direct and still
+// idle, and is closed once another link comes up. closeIdle reports whether
+// every link to key is closed.
+func (m *Manager) closeIdle(key string, peers []core.PeerInfo, wide map[peerID]bool) bool {
+	var own []core.PeerInfo
+	for _, p := range peers {
+		if ownable(p) && hex.EncodeToString(p.Key) == key {
+			own = append(own, p)
+		}
+	}
+	if uri := m.direct[key]; uri != "" && !slices.ContainsFunc(own, func(p core.PeerInfo) bool { return p.URI == uri }) {
+		// The link went down or is link-local: stop core from redialing it.
+		u, _ := url.Parse(uri)
+		_ = m.core.RemovePeer(u, "")
+	}
+	// The newest links go first, so the one kept is the oldest.
+	sort.Slice(own, func(i, j int) bool { return own[i].Uptime < own[j].Uptime })
+	for _, p := range own {
+		id := peerID{p.URI, false}
+		if wide[id] && len(wide) == 1 {
+			m.direct[key] = p.URI
+			return false
+		}
+		u, _ := url.Parse(p.URI)
+		_ = m.core.RemovePeer(u, "")
+		delete(wide, id)
+	}
+	return true
+}
+
+// linkLocal reports whether p runs over a link-local address, as the links of
+// multicast discovery do.
+func linkLocal(p core.PeerInfo) bool {
+	host, _, _ := net.SplitHostPort(p.RemoteAddr)
+	a, _ := netip.ParseAddr(host)
+	return a.IsLinkLocalUnicast()
+}
+
+// ownable reports whether p is an authenticated outgoing link the manager
+// may close when idle. Link-local links belong to multicast discovery.
+func ownable(p core.PeerInfo) bool {
+	return p.Up && !p.Inbound && len(p.Key) == 32 && !linkLocal(p)
+}
 func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 	waiting := false
 	eligible := false
 	for _, c := range t.candidates {
-		if t.seen[c.raw] || now.Before(m.retry[c.raw]) {
+		ep := endpointID{key, c.raw}
+		if t.seen[c.raw] || now.Before(m.retry[ep]) {
 			continue
 		}
 		eligible = true
@@ -570,7 +845,7 @@ func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 			continue
 		}
 		uri := linkURI(c.raw)
-		if _, used := m.attempts[uri]; used {
+		if m.busy(uri) {
 			waiting = true
 			continue
 		}
@@ -578,19 +853,33 @@ func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 			waiting = true
 			continue
 		}
-		t.seen[c.raw] = true
-		err := m.core.CallPeer(dialURI(c.raw, key), "")
-		if err != nil {
-			m.fail(c.raw, now)
+		if key != "" && !m.spend(key, now) {
+			waiting = true
 			continue
 		}
-		m.attempts[uri] = attempt{key, c.raw, now}
+		t.seen[c.raw] = true
+		err := m.core.CallPeer(dialURI(c.raw, key), "")
+		// Core already holds a link on this transport URI, to whichever key:
+		// the endpoint was not dialed, so it neither failed nor succeeded. It
+		// waits as long as a dial would, without a backoff step.
+		if errors.Is(err, core.ErrLinkAlreadyConfigured) {
+			m.retry[ep] = now.Add(10 * time.Second)
+			if key != "" {
+				m.members[key].tokens++
+			}
+			continue
+		}
+		if err != nil {
+			m.fail(ep, now)
+			continue
+		}
+		m.attempts[linkID{key, uri}] = attempt{c.raw, now}
 	}
 	if waiting {
 		return
 	}
-	for _, a := range m.attempts {
-		if a.key == key {
+	for id := range m.attempts {
+		if id.key == key {
 			return
 		}
 	}

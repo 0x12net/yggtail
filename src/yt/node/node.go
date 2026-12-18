@@ -48,6 +48,7 @@ type membership struct {
 	serial    uint64
 	hash      string
 	raw       []byte
+	manifest  *manifest.Manifest // nil without a manifest
 }
 
 // PeerCacheVersion identifies cached endpoint records and pins by digest node IDs.
@@ -78,7 +79,7 @@ type runtimeNode struct {
 	rwc                *ipv6rwc.ReadWriteCloser
 	store              *trust.Store
 	view               atomic.Pointer[membership]
-	device             atomic.Pointer[os.File]
+	device             atomic.Pointer[tunDevice]
 	mu                 sync.Mutex
 	cache              peerCache
 	dirty              bool
@@ -186,13 +187,8 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		if n.beacons != nil {
 			_ = n.beacons.Close()
 		}
-		n.stopDNS()
-		n.stopTun()
-		if n.firewall != nil {
-			if err := n.firewall.Remove(); err != nil {
-				logger.Errorln("Removing firewall:", err)
-			}
-		}
+		// The service worker has stopped (a later defer): DNS, tun, then the table.
+		n.stopServices()
 		n.core.Stop()
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -255,9 +251,13 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			}
 		}
 	}()
-	if err := n.syncServices(m); err != nil {
+	n.wake = make(chan struct{}, 1)
+	if err := n.syncServices(); err != nil {
 		return err
 	}
+	n.svcMu.Lock()
+	n.running = true // from now on a failed tun start is retried, never fatal
+	n.svcMu.Unlock()
 	idle, _ := time.ParseDuration(cfg.Links.DirectIdleTimeout)
 	n.manager = linkmgr.New(n.core, n.self, cfg.Links.Persistent, idle, n.cache.Dial)
 	n.manager.UseTraffic(traffic)
@@ -280,16 +280,13 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	n.core.SetExtHandler(n.receive)
 	go func() {
 		p := make([]byte, 65535)
+		var w tunWriter
 		for {
 			count, err := n.rwc.Read(p)
 			if err != nil {
 				return
 			}
-			n.packets.forward(func() {
-				if f := n.device.Load(); f != nil {
-					_, _ = f.Write(p[:count])
-				}
-			})
+			n.writeTun(&w, p[:count])
 		}
 	}()
 	adm, err := n.startAdmin()
@@ -314,6 +311,11 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 		defer poll.Stop()
 		firewallTick = poll.C
 	}
+	// Firewall, tun and DNS work runs on the service worker, never under n.mu.
+	svcCtx, cancelServices := context.WithCancel(ctx)
+	svcDone := make(chan struct{})
+	go func() { defer close(svcDone); n.serviceWorker(svcCtx, firewallChanges, firewallTick) }()
+	defer func() { cancelServices(); <-svcDone }()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -322,10 +324,6 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 			return nil
 		case err := <-n.fatal:
 			return err
-		case <-firewallChanges:
-			n.checkFirewall()
-		case <-firewallTick:
-			n.checkFirewall()
 		case k := <-n.manager.PunchRequests():
 			n.mu.Lock()
 			n.requestPunch(k)
@@ -342,7 +340,7 @@ func ipv6Only() bool {
 }
 
 func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
-	v := &membership{members: map[string]manifest.Node{}, addresses: map[address.Address]ed25519.PublicKey{}, subnets: map[address.Subnet]ed25519.PublicKey{}, raw: raw}
+	v := &membership{members: map[string]manifest.Node{}, addresses: map[address.Address]ed25519.PublicKey{}, subnets: map[address.Subnet]ed25519.PublicKey{}, raw: raw, manifest: m}
 	if m != nil {
 		if _, warnings, _ := manifest.Decode(raw); n.log != nil {
 			for _, warning := range warnings {
@@ -370,6 +368,11 @@ func (n *runtimeNode) beaconPeer(k ed25519.PublicKey) bool {
 	_, ok := v.members[hex.EncodeToString(k)]
 	return ok || v.hash == ""
 }
+
+// allowKey is the membership filter of links. It must stay free of side
+// effects (no logging, counters, dials or state changes): with
+// AuthenticatedHandshake core calls it on keys a peer merely claims, before
+// any proof, so anyone can call it with any key.
 func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 	v := n.view.Load()
 	key := hex.EncodeToString(k)
@@ -390,22 +393,42 @@ func (n *runtimeNode) allowKey(k ed25519.PublicKey, inbound bool) bool {
 	return ok
 }
 
+// loadCache reads peers.cache and adds the --bootstrap hints. The file is a
+// rebuildable cache: an unreadable, malformed or foreign-version file and a
+// cached hint that no longer validates are logged and dropped (entries of
+// another version are never reused), and the file is rewritten at the next
+// save. Only an invalid hint argument is an error.
 func (n *runtimeNode) loadCache(hints []string) error {
-	n.cache = peerCache{Version: PeerCacheVersion, Records: map[string]json.RawMessage{}, Dial: map[string]linkmgr.DialState{}}
-	data, err := os.ReadFile(filepath.Join(n.dir, "peers.cache"))
-	if err == nil {
-		if err = json.Unmarshal(data, &n.cache); err != nil {
-			return err
-		}
-		if n.cache.Version != PeerCacheVersion {
-			return errors.New("unknown peer cache version")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	empty := func() peerCache {
+		return peerCache{Version: PeerCacheVersion, Records: map[string]json.RawMessage{}, Dial: map[string]linkmgr.DialState{}}
 	}
-	orig := n.cache.Bootstrap
+	n.cache = empty()
+	path := filepath.Join(n.dir, "peers.cache")
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		n.log.Warnln("Ignoring the peer cache:", err)
+		n.dirty = true
+	default:
+		if err = json.Unmarshal(data, &n.cache); err == nil && n.cache.Version != PeerCacheVersion {
+			err = fmt.Errorf("version %d, expected %d", n.cache.Version, PeerCacheVersion)
+		}
+		if err != nil {
+			n.log.Warnf("Ignoring the peer cache %s: %s", path, err)
+			n.cache = empty()
+			n.dirty = true
+		}
+	}
+	cached := n.cache.Bootstrap
 	n.cache.Bootstrap = nil
-	for _, h := range append(slices.Clone(orig), hints...) {
+	for _, h := range cached {
+		if err := n.hint(h, false); err != nil {
+			n.log.Warnf("Dropping cached bootstrap hint %q: %s", h, err)
+			n.dirty = true
+		}
+	}
+	for _, h := range hints {
 		if err := n.hint(h, false); err != nil {
 			return err
 		}
@@ -510,12 +533,6 @@ func (n *runtimeNode) tick(now time.Time) {
 		}
 		return true
 	})
-	if (n.aclError != "" || n.dnsError != "") && !now.Before(n.retry) {
-		_, m, _ := n.store.Snapshot()
-		if err := n.syncServices(m); err != nil {
-			n.fail(err)
-		}
-	}
 	n.refreshRecords(now)
 	n.retryRequests(now)
 	if !now.Before(n.nextSave) {

@@ -101,12 +101,18 @@ func (f Firewall) Script(p *Policy) (string, error) {
 	// Linux accepts a packet for a local address on any interface: the node
 	// address is reachable only through tun, so the ACL cannot be bypassed from
 	// the LAN or another instance. The subnet may live on the LAN side.
-	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), f.Interface)
+	// The node address as a source is equally pinned: only the node itself
+	// (lo) or tun can carry it, never a LAN neighbor spoofing it.
+	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; iifname != { \"lo\", %q } ip6 saddr %s drop; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), f.Interface, self.addr.Addr(), f.Interface)
 	egress := badTCP
 	if p == nil {
 		egress = "drop"
 	}
-	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; oifname %q %s; }\n", f.Interface, f.Interface, egress)
+	// Receivers attribute a packet to the node by its source, so forwarding
+	// into tun takes only sources from the node subnet (a subnet router's
+	// LAN). This drops the node address too: it is never inside the subnet.
+	// Locally generated packets pass the output hook, not this one.
+	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; iifname != %q oifname %q ip6 saddr != %s drop; oifname %q %s; }\n", f.Interface, f.Interface, f.Interface, self.subnet, f.Interface, egress)
 	// A reply sent by the server after deletion must not create a reverse flow.
 	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; oifname %q %s; }\n", f.Interface, egress)
 	for _, c := range []struct {
@@ -199,7 +205,7 @@ func (f *Firewall) Apply(p *Policy) error {
 	if err := verifyInstall("yggtail_"+f.ID, echo, dump); err != nil {
 		return err
 	}
-	f.digest = sha256.Sum256([]byte(dump))
+	f.digest = digest(dump)
 	self, _ := derive(f.ID, f.Self)
 	mesh, _ := manifest.NetworkPrefix(f.ID)
 	filter := revoke{mesh, self, p, f.DNSPort}

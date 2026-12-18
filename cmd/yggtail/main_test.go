@@ -49,4 +49,10 @@ func TestConfigCommands(t *testing.T) {
 	if code := execute([]string{"config", "check", "--id", "../3c"}, &out, &stderr); code != 2 {
 		t.Fatalf("invalid id = %d", code)
 	}
+	// An explicit file that does not exist is an I/O error, not the defaults.
+	out.Reset()
+	missing := filepath.Join(t.TempDir(), "nonexistent.hjson")
+	if code := execute([]string{"config", "check", "--file", missing}, &out, &stderr); code != 3 || out.Len() != 0 {
+		t.Fatalf("missing file: check = %d, output %q", code, out.String())
+	}
 }

@@ -88,6 +88,9 @@ func configCommand(command string, args []string, stdout, stderr io.Writer) int 
 	cfg := config.Default()
 	var err error
 	if command == "check" {
+		// An explicit --file must exist; the instance's own path may be
+		// absent, and then the node runs on the defaults.
+		found := true
 		if file == "" {
 			if id == "" {
 				id, err = instanceID("/var/lib/yggtail")
@@ -97,8 +100,13 @@ func configCommand(command string, args []string, stdout, stderr io.Writer) int 
 				}
 			}
 			file = filepath.Join("/etc/yggtail", id, "config.hjson")
+			cfg, found, err = config.LoadOptional(file)
+		} else {
+			cfg, err = config.Load(file)
 		}
-		cfg, err = config.Load(file)
+		if err == nil && !found {
+			fmt.Fprintf(stderr, "No config file %s; the node runs on the defaults\n", file)
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			var pathErr *os.PathError

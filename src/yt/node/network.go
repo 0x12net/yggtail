@@ -1,10 +1,13 @@
 package node
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -98,26 +101,97 @@ func (n *runtimeNode) startTun(policy *acl.Policy) error {
 		}
 	}
 	n.rwc.SetMTU(uint64(mtu))
-	n.device.Store(f)
-	go func() {
-		p := make([]byte, 65535)
-		for {
-			count, err := f.Read(p)
-			if err != nil {
-				return
-			}
-			n.packets.forward(func() {
-				if n.device.Load() == f {
-					_, _ = n.rwc.Write(p[:count])
-				}
-			})
-		}
-	}()
+	d := &tunDevice{f}
+	n.device.Store(d)
+	go n.readTun(d)
 	return nil
 }
 
+// tunDevice is the open tun file. Its pointer identifies one device: a
+// reader or writer that fails acts only while it is still the current one.
+type tunDevice struct{ io.ReadWriteCloser }
+
+// maxTunWriteFailures consecutive write errors mark the device as dead even
+// when each error alone could be one of a single packet.
+const maxTunWriteFailures = 64
+
+// deadTun reports whether a write error means the device itself is gone (the
+// interface was deleted or the file closed), not a refused packet.
+func deadTun(err error) bool {
+	for _, e := range []error{unix.EBADFD, unix.EBADF, unix.ENODEV, unix.ENXIO, unix.EIO, os.ErrClosed} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// readTun copies packets from d into the overlay until d fails or is stopped.
+func (n *runtimeNode) readTun(d *tunDevice) {
+	p := make([]byte, 65535)
+	for {
+		count, err := d.Read(p)
+		if err != nil {
+			n.tunFailed(d, fmt.Errorf("read: %w", err))
+			return
+		}
+		n.packets.forward(func() {
+			if n.device.Load() == d {
+				_, _ = n.rwc.Write(p[:count])
+			}
+		})
+	}
+}
+
+// tunWriter writes overlay packets to the current device and counts the
+// consecutive failures of that device.
+type tunWriter struct {
+	dev      *tunDevice
+	failures int
+}
+
+func (n *runtimeNode) writeTun(w *tunWriter, p []byte) {
+	var failed error
+	var dead *tunDevice
+	n.packets.forward(func() {
+		d := n.device.Load()
+		if d == nil {
+			return
+		}
+		if d != w.dev {
+			w.dev, w.failures = d, 0
+		}
+		if _, err := d.Write(p); err != nil {
+			w.failures++
+			if deadTun(err) || w.failures >= maxTunWriteFailures {
+				dead, failed = d, err
+			}
+			return
+		}
+		w.failures = 0
+	})
+	// Outside the packet gate: the worker closes it for policy changes.
+	if dead != nil {
+		n.tunFailed(dead, fmt.Errorf("write: %w", failed))
+	}
+}
+
+// tunFailed closes a device that failed while still current and hands the
+// failure to the service worker, which closes DNS (it listens on the tun
+// address), records tun_error and rebuilds tun with its one-minute retry. A
+// device closed on purpose is no longer current. It takes no lock.
+func (n *runtimeNode) tunFailed(d *tunDevice, err error) {
+	if !n.device.CompareAndSwap(d, nil) {
+		return
+	}
+	_ = d.Close()
+	n.tunFault.Store(&err)
+	n.wakeServices()
+}
+
+// stopTun closes the current device; n.svcMu is held.
 func (n *runtimeNode) stopTun() {
-	if f := n.device.Swap(nil); f != nil {
-		_ = f.Close()
+	if d := n.device.Swap(nil); d != nil {
+		_ = d.Close()
 	}
 }

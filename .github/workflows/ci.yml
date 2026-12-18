@@ -57,23 +57,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.1.0
+        with:
+          fetch-depth: 0
+
+      # scripts/lint.py compares upstream files with the merge base.
+      - name: Fetch the upstream mirror branch
+        run: git fetch origin +develop:refs/remotes/origin/develop
 
       - name: Set up Go
         uses: actions/setup-go@v6.5.0
         with:
           go-version: ${{ matrix.goversion }}
 
-      - name: Build all packages
-        run: go build ./...
+      # gofmt, build, vet, unit tests, lint.py and the race detector;
+      # golangci-lint runs in the lint job.
+      - name: Project checks
+        run: scripts/check.sh
+
+      - name: Vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
       - name: Build Linux commands
         run: go build -o "$RUNNER_TEMP/bin/" ./cmd/yggdrasil ./cmd/yggtail
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Unit tests
-        run: go test ./...
 
       - name: Network namespace integration tests
         run: |

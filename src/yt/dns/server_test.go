@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -229,7 +230,7 @@ func TestForwardAndLocalServer(t *testing.T) {
 	if r := forward(new(wire.Msg).SetQuestion("internet.test.", wire.TypeA), nil); r.Rcode != wire.RcodeServerFailure {
 		t.Fatal(r)
 	}
-	if localClient(&net.UDPAddr{IP: net.ParseIP("192.0.2.199"), Port: 5050}) {
+	if localClient(&net.UDPAddr{IP: net.ParseIP("192.0.2.199"), Port: 5050}, s.addr.Addr()) {
 		t.Fatal("remote query accepted")
 	}
 }
@@ -441,5 +442,206 @@ func TestResolvConfMode(t *testing.T) {
 	s.claim()
 	if s.owned || !strings.Contains(s.problem, "symlink") || read(t, path) != "nameserver 10.0.0.1\n" {
 		t.Fatal(s.problem)
+	}
+}
+
+// fakeResolvectl puts a resolvectl on PATH that logs its arguments and fails
+// for the subcommands listed in the returned fail file, one per line.
+func fakeResolvectl(t *testing.T) (log, fail string) {
+	dir := t.TempDir()
+	log, fail = filepath.Join(dir, "log"), filepath.Join(dir, "fail")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n[ -f " + fail + " ] && grep -qx \"$1\" " + fail + " && { echo \"$1 failed\"; exit 1; }\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "resolvectl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log, fail
+}
+
+// TestResolvedRetry: a failed registration is retried by the ticker, not only
+// on the next manifest, and a partial registration is reverted (R-02).
+func TestResolvedRetry(t *testing.T) {
+	log, fail := fakeResolvectl(t)
+	saved := reclaimInterval
+	reclaimInterval = 50 * time.Millisecond
+	t.Cleanup(func() { reclaimInterval = saved })
+	setFail := func(steps string) {
+		if err := os.WriteFile(fail, []byte(steps), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := func() []string {
+		data, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return strings.Fields(strings.ReplaceAll(string(data), " ", "_"))
+	}
+	status := func(s *Server) (bool, string) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.registered, s.problem
+	}
+	waitRegistered := func(s *Server) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if ok, problem := status(s); ok && problem == "" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("registration not retried")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// resolved is not reachable at start: nothing registered, one warning.
+	setFail("default-route\n")
+	warnings := make(chan string, 16)
+	m := fixture()
+	s, err := Start(config.DNS{Enabled: true, Listen: "auto:" + freePort(t), System: "resolved"}, "lo", t.TempDir(), netip.IPv6Loopback(), m, func(w string) { warnings <- w })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if ok, problem := status(s); ok || !strings.Contains(problem, "default-route failed") {
+		t.Fatal(ok, problem)
+	}
+	time.Sleep(3 * reclaimInterval)
+	if len(warnings) != 1 {
+		t.Fatal("warning repeated or missing", len(warnings))
+	}
+	if c := calls(); len(c) < 2 || c[0] != "default-route_lo_no" {
+		t.Fatal("not retried", c)
+	}
+	setFail("")
+	waitRegistered(s)
+	c := calls()
+	if len(c) != 3 || c[1] != "dns_lo_[::1]:"+strconv.Itoa(int(s.addr.Port())) || !strings.HasPrefix(c[2], "domain_lo_~") || !strings.Contains(c[2], "_~mesh.lab_") {
+		t.Fatal(c)
+	}
+	if w := s.Status(); w["registered"] != true || w["warnings"] != nil {
+		t.Fatal(w)
+	}
+	time.Sleep(3 * reclaimInterval)
+	if c := calls(); len(c) != 0 {
+		t.Fatal("registered server re-registers", c)
+	}
+
+	// A partial registration is reverted; the next tick completes it.
+	setFail("domain\n")
+	if err := s.Update(m); err != nil {
+		t.Fatal(err)
+	}
+	if ok, problem := status(s); ok || problem == "" {
+		t.Fatal("partial registration kept", ok, problem)
+	}
+	if c := calls(); c[len(c)-1] != "revert_lo" {
+		t.Fatal(c)
+	}
+	// When the revert fails as well, the link stays marked registered with
+	// the problem and the retry completes the registration.
+	setFail("domain\nrevert\n")
+	time.Sleep(2 * reclaimInterval)
+	if ok, problem := status(s); !ok || problem == "" {
+		t.Fatal(ok, problem)
+	}
+	setFail("")
+	waitRegistered(s)
+	_ = calls()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if c := calls(); len(c) != 1 || c[0] != "revert_lo" {
+		t.Fatal(c)
+	}
+}
+
+// TestResolvConfInterrupted: a crash or ENOSPC inside writeInPlace leaves an
+// empty or cut file. At every cut point, of the takeover and of the restore,
+// Restore brings back the original and a new takeover keeps it (R-03).
+func TestResolvConfInterrupted(t *testing.T) {
+	dir := t.TempDir()
+	path, orig := filepath.Join(dir, "resolv.conf"), filepath.Join(dir, "resolv.conf.orig")
+	const original = "nameserver 192.168.1.1\nsearch home.lan\n"
+	content := resolvContent("a1b2c3", orig, netip.MustParseAddr("fda1:b2c3::1"), "mesh.lab")
+	write := func(name, s string) {
+		if err := os.WriteFile(name, []byte(s), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An interrupted takeover leaves an empty file or a cut of the content.
+	states := []string{""}
+	for i := len(markerPrefix) + 1; i < len(content); i++ {
+		states = append(states, string(content[:i]))
+	}
+	for _, state := range states {
+		write(path, original)
+		_ = os.Remove(orig)
+		if _, err := takeOver(path, orig, "a1b2c3", content); err != nil {
+			t.Fatal(err)
+		}
+		write(path, state)
+		if err := Restore(path, orig, "a1b2c3"); err != nil || read(t, path) != original {
+			t.Fatalf("restore from %q: %v %q", state, err, read(t, path))
+		}
+		if _, err := os.Stat(orig); !os.IsNotExist(err) {
+			t.Fatal("original kept", err)
+		}
+		write(path, state)
+		write(orig, original)
+		if replaced, err := takeOver(path, orig, "a1b2c3", content); err != nil || replaced || read(t, orig) != original || read(t, path) != string(content) {
+			t.Fatalf("takeover from %q: %v %v %q", state, replaced, err, read(t, orig))
+		}
+	}
+	// An interrupted restore leaves any cut of the original, the whole
+	// original included, and the original parked aside.
+	for i := range len(original) + 1 {
+		for _, again := range []bool{true, false} {
+			_ = os.Remove(orig)
+			write(path, original[:i])
+			write(restoring(orig), original)
+			if again {
+				if err := Restore(path, orig, "a1b2c3"); err != nil || read(t, path) != original {
+					t.Fatalf("second restore from %q: %v", original[:i], err)
+				}
+			} else {
+				if replaced, err := takeOver(path, orig, "a1b2c3", content); err != nil || replaced || read(t, orig) != original || read(t, path) != string(content) {
+					t.Fatalf("takeover after a cut restore %q: %v %v", original[:i], replaced, err)
+				}
+			}
+			if _, err := os.Stat(restoring(orig)); !os.IsNotExist(err) {
+				t.Fatal("parked original kept", err)
+			}
+		}
+	}
+	// A shorter rewrite by another program (a DHCP renewal that dropped a
+	// line) is foreign: it becomes the new original.
+	shorter := original[:strings.Index(original, "search")]
+	write(orig, original)
+	write(path, shorter)
+	if replaced, err := takeOver(path, orig, "a1b2c3", content); err != nil || !replaced || read(t, orig) != shorter {
+		t.Fatalf("shorter foreign rewrite: %v %v %q", replaced, err, read(t, orig))
+	}
+	write(path, shorter)
+	if err := Restore(path, orig, "a1b2c3"); err != ErrNotOwned {
+		t.Fatal(err)
+	}
+	// Without a saved original an empty file is foreign: it is saved as is.
+	_ = os.Remove(orig)
+	write(path, "")
+	if replaced, err := takeOver(path, orig, "a1b2c3", content); err != nil || !replaced || read(t, orig) != "" {
+		t.Fatal(replaced, err)
+	}
+	if err := Restore(path, orig, "a1b2c3"); err != nil || read(t, path) != "" {
+		t.Fatal(err)
+	}
+	if err := Restore(path, orig, "a1b2c3"); err != ErrNotOwned {
+		t.Fatal(err)
+	}
+	// A cut file of another network is not ours to restore.
+	write(orig, original)
+	other := resolvContent("d4e5f6", "x", netip.MustParseAddr("fdd4:e5f6::1"), "other.lab")
+	write(path, string(other[:len(markerPrefix)+3]))
+	if err := Restore(path, orig, "a1b2c3"); err != ErrNotOwned || read(t, orig) != original {
+		t.Fatal(err)
 	}
 }

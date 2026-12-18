@@ -25,9 +25,15 @@ type State struct {
 	V        int           `json:"v"`
 	ID       string        `json:"id"`
 	RootKeys []keys.RootID `json:"root_keys"`
+	// Serial and Hash are the rollback floor: the highest accepted serial
+	// and the SHA-256 of that envelope. They survive an unreadable
+	// manifest.signed; only trust reset lowers them. Absent reads as 0.
+	Serial uint64 `json:"serial,omitempty"`
+	Hash   string `json:"manifest_sha256,omitempty"`
 }
 
-// Missed is the last newer manifest that a member relayed and no trusted root signed.
+// Missed is the newer manifest with the lowest serial that a member relayed
+// since the last accepted one and no trusted root signed.
 type Missed struct {
 	Serial    uint64    `json:"serial"`
 	SignerFPs []string  `json:"signer_fps"`
@@ -65,6 +71,12 @@ func AtomicWrite(path string, data []byte, mode fs.FileMode) error {
 }
 
 func Initialize(dir, id string, roots []keys.RootID) error {
+	return InitializeAt(dir, id, roots, 0, nil)
+}
+
+// InitializeAt is Initialize with the rollback floor of the manifest the
+// caller stores next to trust.json (a join): its serial and envelope.
+func InitializeAt(dir, id string, roots []keys.RootID, serial uint64, raw []byte) error {
 	if !manifest.ValidID(id) {
 		return errors.New("invalid network id")
 	}
@@ -74,7 +86,11 @@ func Initialize(dir, id string, roots []keys.RootID) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(State{V: Version, ID: id, RootKeys: roots})
+	state := State{V: Version, ID: id, RootKeys: roots}
+	if raw != nil {
+		state.Serial, state.Hash = serial, Hash(raw)
+	}
+	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -146,11 +162,25 @@ func (s *Store) Snapshot() (State, *manifest.Manifest, []byte) {
 	state.RootKeys = slices.Clone(state.RootKeys)
 	return state, s.current.Clone(), bytes.Clone(s.raw)
 }
+
+// serial is the highest accepted serial: the loaded manifest's or the floor
+// in trust.json, whichever is higher.
 func (s *Store) serial() uint64 {
-	if s.current != nil {
+	if s.current != nil && s.current.Network.Serial > s.state.Serial {
 		return s.current.Network.Serial
 	}
-	return 0
+	return s.state.Serial
+}
+
+// newer reports whether an envelope with this serial and hash may replace
+// the accepted state. The floor's own envelope is accepted again while the
+// loaded manifest is older (lost or unreadable manifest.signed, or a crash
+// between the two writes of commit): it is the envelope the node committed.
+func (s *Store) newer(serial uint64, hash string) bool {
+	if s.current != nil && serial <= s.current.Network.Serial {
+		return false
+	}
+	return serial > s.state.Serial || serial == s.state.Serial && hash == s.state.Hash
 }
 func (s *Store) prune(now time.Time) {
 	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return !now.Before(r.at.Add(24 * time.Hour)) })
@@ -169,7 +199,7 @@ func (s *Store) Rejected(hash string) bool {
 	return false
 }
 
-// Missed returns the last missed rotation record, or nil.
+// Missed returns the missed rotation record, or nil.
 func (s *Store) Missed() *Missed {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -215,6 +245,12 @@ func (s *Store) record(raw []byte, rejected *rejection, from string, now time.Ti
 		}
 	}
 	if len(rejected.signerFPs) == 0 {
+		return
+	}
+	// Keep the lowest serial, so a record cannot carry a serial no manifest
+	// reaches. A member can still relay an envelope signed by a key of its
+	// own below a genuine one (invariant 24 lets members raise the record).
+	if s.missed != nil && s.missed.Serial <= rejected.unknownSerial {
 		return
 	}
 	s.missed = &Missed{Serial: rejected.unknownSerial, SignerFPs: slices.Clone(rejected.signerFPs),
@@ -272,7 +308,7 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 		switch {
 		case m.Network.ID != s.state.ID:
 			err = errors.New("foreign network id")
-		case m.Network.Serial <= s.serial():
+		case !s.newer(m.Network.Serial, hash):
 			if pushed {
 				return ErrNotNewer
 			}
@@ -294,7 +330,7 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 }
 
 func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
-	next := State{V: Version, ID: s.state.ID, RootKeys: m.RootKeys}
+	next := State{V: Version, ID: s.state.ID, RootKeys: m.RootKeys, Serial: m.Network.Serial, Hash: Hash(raw)}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -303,16 +339,20 @@ func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
 		return err
 	}
 	// Keep memory equal to disk if the second write fails: new roots, previous manifest.
-	rotated := !slices.Equal(s.state.RootKeys, next.RootKeys)
 	s.state = next
-	// Signatures rejected under an old trust set may now verify.
-	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknown && (rotated || r.unknownSerial <= m.Network.Serial) })
+	// Signatures rejected under an old trust set may now verify, and a
+	// rotation still missed must be fetched again to be recorded again
+	// (commit clears the record).
+	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknown })
 	if err := AtomicWrite(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
 		return err
 	}
 	s.current, s.raw = m, bytes.Clone(raw)
-	if s.missed != nil && m.Network.Serial >= s.missed.Serial {
-		s.missed = nil
-	}
+	// Any accepted manifest is newer than the serial the record was made
+	// at and comes from the current roots, so the node is not stuck there
+	// any more. Comparing with the recorded serial would let a member keep
+	// a record forever by relaying its own envelope with serial 2^64-1. A
+	// rotation still missed is recorded again on the next relay.
+	s.missed = nil
 	return nil
 }

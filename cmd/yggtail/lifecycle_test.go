@@ -142,13 +142,21 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err := unix.Flock(int(l.Fd()), unix.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
+	// A rollback floor far ahead is cleared by trust reset (section 15 item 50).
+	high, err := json.Marshal(trust.State{V: trust.Version, ID: "a1b2c3", RootKeys: []keys.RootID{other.RootID()}, Serial: 1 << 40, Hash: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "trust.json"), high, 0600); err != nil {
+		t.Fatal(err)
+	}
 	f.call(t, 0, "trust reset", "--root", pub)
 	s, err = trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st, m, _ := s.Snapshot()
-	if m != nil || st.RootKeys[0] != other.RootID() {
+	if m != nil || st.RootKeys[0] != other.RootID() || st.Serial != 0 || st.Hash != "" {
 		t.Fatal(st, m)
 	}
 	// The file is still verified against its own root_keys.
@@ -176,9 +184,12 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, m, _ = s.Snapshot()
+	st, m, raw := s.Snapshot()
 	if m == nil {
 		t.Fatal("manifest missing after reset")
+	}
+	if st.Serial != m.Network.Serial || st.Hash != trust.Hash(raw) {
+		t.Fatalf("rollback floor after reset: %+v", st)
 	}
 	hint := "tls://192.0.2.8:23235"
 	if err = os.WriteFile(filepath.Join(d, "admin.hjson"), []byte(`{bootstrap:["`+hint+`"]}`), 0600); err != nil {
@@ -576,5 +587,62 @@ func TestTrustResetRejectsLegacyNodeCredential(t *testing.T) {
 		if raw, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(raw) != "existing state" {
 			t.Fatalf("legacy node key caused destructive trust reset: %s, %v", name, err)
 		}
+	}
+}
+
+// A key outside root_keys must not overwrite the last valid manifest or
+// spend a serial (audit P-04), also through add-node and remove-node.
+func TestSignRefusesForeignKey(t *testing.T) {
+	f := testCLI(t)
+	d := t.TempDir()
+	foreign := filepath.Join(t.TempDir(), "foreign.key")
+	f.call(t, 0, "keygen", "--root", "--out", foreign)
+	f.call(t, 0, "net init", "--dir", d, "--base-domain", "test.lab", "--id", "a1b2c3")
+	f.call(t, 0, "net add-node", "--dir", d, "--name", "n1", "--generate-key")
+	f.call(t, 0, "net add-node", "--dir", d, "--name", "n2", "--generate-key")
+	signed, source := filepath.Join(d, "network.signed"), filepath.Join(d, "network.hjson")
+	read := func(path string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before, beforeSource := read(signed), read(source)
+	m, _, err := localManifest(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(what string) {
+		t.Helper()
+		if !bytes.Equal(read(signed), before) || !bytes.Equal(read(source), beforeSource) {
+			t.Fatal(what, "changed network.signed or network.hjson")
+		}
+		if !strings.Contains(f.err.String(), "Warning: signer") || !strings.Contains(f.err.String(), "not in root_keys") {
+			t.Fatal(what, "printed no warning:", f.err.String())
+		}
+	}
+	f.call(t, 1, "net sign", "--dir", d, "--root-key", foreign)
+	unchanged("net sign")
+	f.call(t, 1, "net add-node", "--dir", d, "--name", "n3", "--generate-key", "--root-key", foreign)
+	unchanged("net add-node")
+	if exists(nodeKeyPath(d, "n3")) {
+		t.Fatal("failed add-node left its generated key")
+	}
+	f.call(t, 1, "net remove-node", "--dir", d, "--name", "n1", "--root-key", foreign)
+	unchanged("net remove-node")
+	if !exists(nodeKeyPath(d, "n1")) {
+		t.Fatal("failed remove-node deleted the node key")
+	}
+
+	// A foreign key next to a listed root signs with a warning.
+	f.call(t, 0, "net sign", "--dir", d, "--root-key", filepath.Join(d, "root.key"), "--root-key", foreign)
+	if !strings.Contains(f.err.String(), "not in root_keys") {
+		t.Fatal("no warning for the foreign co-signer:", f.err.String())
+	}
+	next, _, err := localManifest(signed)
+	if err != nil || next.Network.Serial <= m.Network.Serial {
+		t.Fatalf("signature with a listed root: %+v, %v", next, err)
 	}
 }

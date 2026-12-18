@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -37,7 +38,12 @@ func TestACLCheckOutput(t *testing.T) {
 	}{{"tcp/22", "allow (acl[0])", false}, {"udp/22", "deny", true}} {
 		o := options{args: []string{"nas", "nas", tt.port}}
 		f.out.Reset()
-		err := f.checkACL(o, raw)
+		// As the admin socket returns it: indented.
+		var indented bytes.Buffer
+		if err := json.Indent(&indented, raw, "", "  "); err != nil {
+			t.Fatal(err)
+		}
+		err := f.checkACL(o, indented.Bytes())
 		if errors.Is(err, errDenied) != tt.denied || (err != nil && !tt.denied) {
 			t.Fatal(err)
 		}

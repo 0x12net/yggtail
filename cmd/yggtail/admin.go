@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -49,17 +49,14 @@ func (c cli) online(cmd string, o options) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(c.configFile(id))
+	cfg, _, err := config.LoadOptional(c.configFile(id))
 	if err != nil {
 		return err
 	}
 	sock := filepath.Join(c.run, "yggtail", id+".sock")
 	if cfg.Admin != "" {
-		u, err := url.Parse(cfg.Admin)
-		if err != nil {
-			return err
-		}
-		sock = u.Path
+		// Parse has validated it.
+		sock, _ = config.AdminPath(cfg.Admin)
 	}
 	args := map[string]any{}
 	method := map[string]string{"status": "getStatus", "peers": "getLinks", "nodes": "getNodes", "connect": "connect", "acl show": "aclShow", "acl check": "getManifest", "net publish": "publishManifest"}[cmd]
@@ -176,7 +173,13 @@ func (c cli) waitForManifest(sock string, serial uint64) error {
 var errDenied = errors.New("access denied")
 
 func (c cli) checkACL(o options, raw json.RawMessage) error {
-	m, _, err := manifest.Decode(raw)
+	// The admin socket encodes its answers indented; the envelope parser
+	// takes only the signer's compact form (spec 5.2).
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return err
+	}
+	m, _, err := manifest.Decode(compact.Bytes())
 	if err != nil {
 		return err
 	}

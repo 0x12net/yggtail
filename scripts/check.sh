@@ -2,8 +2,8 @@
 # Usage: scripts/check.sh [--quick | --full]
 #   --quick  gofmt, go vet, unit tests, lint (~15 s). Inner loop, end of a task.
 #   default  + golangci-lint and the race detector (~1 min). Before a commit.
-#   --full   + the netns bench in a privileged container (test/netns/docker.sh,
-#            up to an hour). Before closing a block. Other benches (test/init,
+#   --full   + govulncheck (needs the network) and the netns bench in a
+#            privileged container (test/netns/docker.sh, up to an hour). Before closing a block. Other benches (test/init,
 #            test/resolved, test/proxy, test/router, test/upgrade) are run by
 #            the task that needs them; see docs/spec/14-testbench.md.
 set -eu
@@ -20,7 +20,8 @@ if [ -n "$unformatted" ]; then
 fi
 go build ./...
 go vet ./...
-go vet -tags netns ./test/...
+# Bench code behind build tags must keep compiling.
+go vet -tags 'netns resolved mappingbench' ./test/... ./src/yt/natt/
 run() {   # quiet on success, full output on failure
     out=$("$@" 2>&1) || { echo "$out" | grep -v -e '^ok ' -e 'no test files' >&2; exit 1; }
 }
@@ -37,6 +38,11 @@ if [ "$mode" != "--quick" ]; then
 fi
 
 if [ "$mode" = "--full" ]; then
+    if command -v govulncheck >/dev/null; then
+        govulncheck ./...
+    else
+        echo "check: govulncheck not installed, skipped" >&2
+    fi
     test/netns/docker.sh
 fi
 echo "check: ok${mode:+ ($mode)}"

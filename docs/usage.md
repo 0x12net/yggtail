@@ -183,7 +183,7 @@ On a node:
 | --- | --- |
 | `/etc/yggtail/<id>/config.hjson` | machine settings ([section 6](#6-node-configuration-confighjson)) |
 | `/var/lib/yggtail/<id>/node.key` | node private key, the only file that needs a backup |
-| `/var/lib/yggtail/<id>/trust.json` | network id and trusted root keys |
+| `/var/lib/yggtail/<id>/trust.json` | network id, trusted root keys and the rollback floor (serial and hash of the last accepted manifest) |
 | `/var/lib/yggtail/<id>/manifest.signed` | last accepted manifest |
 | `/var/lib/yggtail/<id>/peers.cache` | known node addresses and bootstrap hints |
 | `/run/yggtail/<id>.sock` | admin socket; root and the `yggtail` group: read the state, `connect`, `net publish --local` of a manifest a trusted root signed |
@@ -235,7 +235,7 @@ Writes `<name>.invite` (mode `0600`) for a node in `network.signed`. It carries 
 yggtail net sign [--root-key F]...
 ```
 
-Run it after editing `network.hjson` by hand. It validates the file, raises `serial` and writes `network.signed`, signed with `root.key` or the given keys. Errors stop it (duplicate names, unknown names in the ACL, conflicting domains, an address collision between two nodes: regenerate one key); doubtful settings only warn.
+Run it after editing `network.hjson` by hand. It validates the file, raises `serial` and writes `network.signed`, signed with `root.key` or the given keys. Errors stop it (duplicate names, unknown names in the ACL, conflicting domains, an address collision between two nodes: regenerate one key); doubtful settings only warn. At least one signing key must be listed in the `root_keys` of the manifest being signed; otherwise it exits with 1 and writes nothing. A signing key outside `root_keys` gets a warning and still signs: nodes that trust it now accept the manifest. `add-node` and `remove-node` sign the same way.
 
 ### `net verify`
 
@@ -348,6 +348,7 @@ root_fps: [
 - `endpoints`: ready bootstrap URIs for `admin.hjson`; use those with `scope: public`. `source` says how the address was found (`advertise` from the config, `upnp`, `observed` by other members, `local`).
 - `acl`: `nftables`, `none` (`firewall: "none"`, nothing is filtered) or `error` with the reason in `acl_error`.
 - `dns`: `off`, the resolver settings, or `state: error` with the reason; resolver problems show up in `warnings`.
+- `tun_error`: present when the tun interface failed (for example, it was deleted); the node closes tun and DNS and creates them again within a minute.
 - `missed_rotation`: present only when a member offered a newer manifest signed by an unknown key; `status` also prints a warning, see [`trust reset`](#trust-reset).
 
 ### `peers`
@@ -464,7 +465,7 @@ yggtail config check [--id ID | --file F]
 ```
 
 - `config default` prints the commented config template (with `--json`, the effective defaults).
-- `config check` validates a config and prints the effective values with defaults filled in.
+- `config check` validates a config and prints the effective values with defaults filled in. A missing `--file` is an error (exit 3). When the instance has no `config.hjson`, it says so and prints the defaults: the node runs on them and logs a warning at start.
 
 ### `trust reset`
 
@@ -484,7 +485,7 @@ Use it when `status` reports a missed root rotation.
 yggtail dns restore [--id ID]
 ```
 
-Restores `/etc/resolv.conf` from the saved original if the file still carries this network's marker. Init scripts call it after the daemon stops; run it by hand after a crash if DNS is broken.
+Restores `/etc/resolv.conf` from the saved original if the file still carries this network's marker, or is empty or cut short by an interrupted write of the node. Init scripts call it after the daemon stops; run it by hand after a crash if DNS is broken.
 
 ### `run`
 
@@ -533,7 +534,7 @@ The daemon, started by the init system. `--bootstrap` adds hints like `connect`.
 | --- | --- |
 | `network.id` | 6 lowercase hex digits; set by `net init`, never changes |
 | `network.base_domain` | DNS name for node names, lowercase, no trailing dot |
-| `network.nameservers` | 0–4 upstream DNS servers for the whole network: `IP`, `IP:port`, `[IPv6]:port` |
+| `network.nameservers` | 0–4 upstream DNS servers for the whole network: `IP`, `IP:port`, `[IPv6]:port`; no zone (`%eth0`), not `0.0.0.0` or `::`, not inside the network prefix |
 | `network.serial` | set by `net sign`; do not edit |
 | `root_keys` | 1–8 ML-DSA-65 root IDs (SHA-256 of raw public keys) |
 | `nodes` | 1–250 nodes; `net init` writes an empty list, the first `net add-node` fills it |
@@ -605,14 +606,14 @@ Check a decision before publishing: `yggtail acl check laptop nas tcp/445`.
 | `multicast.include` | `[]` | if set, only these interfaces |
 | `links.persistent` | `3` | how many standing links to keep |
 | `links.direct_idle_timeout` | `"5m"` | when to close an idle direct link |
-| `tun.name` | `""` = `yggtail-<id>` | interface name, up to 15 characters of `A-Za-z0-9_.-` |
+| `tun.name` | `""` = `yggtail-<id>` | interface name, up to 15 characters of `A-Za-z0-9_.-`, not `lo`; it must not name an existing non-TUN interface |
 | `tun.mtu` | `65535` | MTU, at least 1280 |
 | `dns.enabled` | `true` | run the node's DNS resolver |
 | `dns.listen` | `"auto"` | `[<node address>]:53`; set `"auto:5353"` if port 53 is taken |
 | `dns.system` | `"resolved"` | how the machine's DNS reaches the resolver, see [6.1](#61-dns-modes) |
-| `dns.nameservers` | `[]` | upstream servers for this machine; if set, replaces `network.nameservers` |
+| `dns.nameservers` | `[]` | upstream servers for this machine; if set, replaces `network.nameservers`; same syntax |
 | `firewall` | `"nftables"` | `"none"` disables filtering: every member reaches every port |
-| `admin` | `""` = `unix:///run/yggtail/<id>.sock` | admin socket |
+| `admin` | `""` = `unix:///run/yggtail/<id>.sock` | admin socket: a `unix://` URI with an absolute path |
 | `log_level` | `"info"` | `error`, `warn`, `info`, `debug` |
 
 TLS and QUIC share 32 slots for pending incoming handshakes and manifest pushes. If an active listener fails, the daemon logs the error and retries on the original address and port.
@@ -789,6 +790,8 @@ yggtail net publish
 mv root2.key root.key                          # the new key becomes the default
 ```
 
+The second `net sign` needs `--root-key root2.key`: `root.key` is no longer in `root_keys`, so without it the command exits with 1 and writes nothing.
+
 A node that was offline during the first step rejects the second manifest. Its `status` reports a missed rotation. Repair it with the node stopped:
 
 ```sh
@@ -872,7 +875,7 @@ sysctl -w net.ipv6.conf.all.forwarding=1
 ip -6 addr add <subnet>::1/64 dev lan0          # <subnet> from yggtail status
 ```
 
-LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static) and a route to `fd<id>::/32` via the router. Advertise it with an RA route option or configure it statically. Then allow access in the manifest, for example `{ from: ["tag:admin"], to: ["subnet:router"], ports: ["*"] }`.
+LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static) and a route to `fd<id>::/32` via the router. Advertise it with an RA route option or configure it statically. Then allow access in the manifest, for example `{ from: ["tag:admin"], to: ["subnet:router"], ports: ["*"] }`. The node forwards into the network only packets whose source is inside the `/64`: a LAN, a Docker bridge or a container masqueraded to the node address is dropped.
 
 ### 8.8. Back up and restore a node
 

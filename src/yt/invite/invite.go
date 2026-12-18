@@ -214,7 +214,7 @@ func Open(data, pass []byte) (Invite, *manifest.Manifest, error) {
 		return i, nil, fmt.Errorf("invalid invite file: %w", err)
 	}
 	k := f.KDF
-	if f.V != Version || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 18 || k.R != 8 || k.P != 1 {
+	if f.V != Version || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 16 || k.R != 8 || k.P != 1 {
 		return i, nil, errors.New("unsupported invite file version or KDF parameters")
 	}
 	if len(f.Salt) != saltLen || len(f.Nonce) != chacha20poly1305.NonceSizeX || len(f.CT) < chacha20poly1305.Overhead {

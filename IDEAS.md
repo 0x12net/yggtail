@@ -29,6 +29,37 @@ why, keep the entry so it is not proposed again).
 
 ---
 
+## IDEA-07 [ ] Re-register split DNS after systemd-resolved restarts (2026-12-18)
+- problem: since task 18.17 the 30 s ticker retries a failed registration,
+  but when systemd-resolved itself restarts its per-link settings may be
+  lost while the node still counts as registered (`registered` in
+  `src/yt/dns/server.go`); names under `base_domain` would then go to the
+  machine's normal DNS until the next manifest. Not verified.
+- idea: the ticker reads `resolvectl dns <tun>` and registers again when the
+  setting is gone; first reproduce it in `test/resolved`.
+- cost / risk: small; one more `resolvectl` call per 30 s. No invariant at
+  stake (invariant 29 is about the resolver's own answers).
+- decision:
+
+## IDEA-06 [ ] The listener proves its key only after the dialer did (2026-12-18)
+- problem: task 18.6 applies `KeyFilter` to the claimed key before the
+  listener signs its link proof, which saves the signature for non-members
+  but makes the answer a membership oracle: a stranger that completes TLS
+  or QUIC learns whether a key it does not own is a member (proof sent, or
+  closed without one; section 15 item 129, spec 11 item 1). The listener
+  also still signs and sends its 5.3 KB ML-DSA metadata before it reads
+  anything (`links.handler` in `src/core/link.go`).
+- idea: on inbound, read the dialer's metadata and verify the dialer's proof
+  first, with `KeyFilter` on the claim before the verification, then sign
+  and send. A refused claim and a bad proof end the same way and the
+  listener never signs for an unproven key. No bytes or formats change,
+  only the order: spec 11 item 10 (diagram), section 13 invariant 11.
+- cost / risk: small in code, but a protocol ordering change in core; the
+  dialer waits half a round trip more; the oracle on the dialing side (a
+  listener that a member dials) stays unless the dialer drops its early
+  check.
+- decision:
+
 ## IDEA-05 [ ] Manifest exchange at the link level (2026-12-10)
 - problem: manifest gossip between two neighbors uses ext messages over
   ironwood (spec 6.2), and ironwood looks up the path along the spanning tree

@@ -29,7 +29,7 @@ func (c cli) runNode(o options) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(c.configFile(id))
+	cfg, found, err := config.LoadOptional(c.configFile(id))
 	if err != nil {
 		return err
 	}
@@ -40,6 +40,9 @@ func (c cli) runNode(o options) error {
 		if level == cfg.LogLevel {
 			break
 		}
+	}
+	if !found {
+		logger.Warnf("No config file %s; running on the defaults", c.configFile(id))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -115,7 +118,7 @@ func (c cli) join(o options) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err = trust.Initialize(stage, i.ID, m.RootKeys); err != nil {
+	if err = trust.InitializeAt(stage, i.ID, m.RootKeys, m.Network.Serial, i.Manifest); err != nil {
 		return err
 	}
 	if err = keys.SaveMLDSA65(filepath.Join(stage, "node.key"), key); err != nil {
@@ -224,6 +227,7 @@ func (c cli) reset(o options) error {
 		roots = append(roots, id)
 	}
 	var raw []byte
+	var serial uint64
 	if o.file != "" {
 		var m *manifest.Manifest
 		m, raw, err = localManifest(o.file)
@@ -234,6 +238,7 @@ func (c cli) reset(o options) error {
 			return errors.New("manifest belongs to a different network")
 		}
 		roots = m.RootKeys
+		serial = m.Network.Serial
 	}
 	if err = manifest.ValidateRoots(roots); err != nil {
 		return err
@@ -248,7 +253,13 @@ func (c cli) reset(o options) error {
 	if err = syncDir(dir); err != nil {
 		return err
 	}
-	b, err := json.Marshal(trust.State{V: trust.Version, ID: id, RootKeys: roots})
+	// The new trust.json replaces the rollback floor: none, or the serial of
+	// the supplied manifest, which may be lower (section 15 item 50).
+	state := trust.State{V: trust.Version, ID: id, RootKeys: roots}
+	if raw != nil {
+		state.Serial, state.Hash = serial, trust.Hash(raw)
+	}
+	b, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}

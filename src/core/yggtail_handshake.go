@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 	"io"
@@ -91,12 +92,16 @@ func linkProofMessageContext(context string, role byte, binding []byte, dialer, 
 	return append(msg, listener.publicKey...)
 }
 
-// authenticate exchanges proofs after both metadata blocks: each side signs the
-// channel binding and both nonces and keys under its role, and verifies the
-// peer's proof under the opposite role.
+// authenticate exchanges proofs after both metadata blocks: once the claimed
+// key passes checkClaimedKey, each side signs the channel binding and both
+// nonces and keys under its role, and verifies the peer's proof under the
+// opposite role.
 func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version_metadata) error {
 	if len(theirs.nonce) != linkNonceSize {
 		return ErrHandshakeMissingNonce
+	}
+	if err := l.checkClaimedKey(theirs.publicKey, inbound); err != nil {
+		return err
 	}
 	suite := l.core.identity.Suite()
 	context, label := linkProofContext, linkBindingLabel
@@ -130,6 +135,25 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 	}
 	if !suite.Verify(types.NodeID(theirs.publicKey), theirs.signerPublic(), context, linkProofMessageContext(context, 1-role, binding, dialer, listener), proof) {
 		return ErrHandshakeInvalidProof
+	}
+	return nil
+}
+
+// checkClaimedKey applies KeyFilter to the key the peer claims in its
+// metadata, before this side signs its proof, so a key the filter refuses
+// costs no signature and no verification (audit finding S-12). The filter
+// runs again on the proven key in links.handler. A claim of our own key is
+// refused at once inbound; outbound it is left to the proof, because
+// ErrLinkToSelf ends redialing and must not follow from a claim.
+func (l *links) checkClaimedKey(key ed25519.PublicKey, inbound bool) error {
+	if key.Equal(l.core.public) {
+		if inbound {
+			return ErrLinkToSelf
+		}
+		return nil
+	}
+	if f := l.core.keyFilter.Load(); f != nil && !(*f)(key, inbound) {
+		return errors.New("key not allowed")
 	}
 	return nil
 }

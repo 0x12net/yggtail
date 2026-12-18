@@ -22,9 +22,20 @@
 //   - input: drops packets for the node address that arrive on any interface
 //     other than tun and lo, then sends tun traffic to in_ygg. Linux uses the
 //     weak host model and would otherwise deliver LAN or other-instance
-//     traffic to the node address around the ACL. The subnet is not pinned,
-//     because on a subnet router it lives on the LAN side.
+//     traffic to the node address around the ACL. The node address as a
+//     source is pinned the same way: from another interface it is a
+//     spoof. The subnet is not pinned, because on a subnet router it lives
+//     on the LAN side.
 //   - forward: tun traffic goes to fwd_ygg (the subnet behind the node).
+//     Traffic forwarded into tun from any other interface must have a source
+//     inside the node subnet. Receivers attribute a packet to a node by its
+//     source and ipv6rwc passes the node's own address and subnet, so with
+//     forwarding enabled (a subnet router, a Docker host) a LAN host or a
+//     container could otherwise speak as the node, or as nobody the manifest
+//     knows. The node address is outside the subnet and so never forwarded;
+//     LAN hosts reach the network only from subnet addresses (NAT of other
+//     sources to the node address is not supported). Packets the node
+//     sends itself pass the output hook and are not affected.
 //   - in_ygg and fwd_ygg: drop invalid and non-SYN new TCP, accept
 //     established/related and ICMPv6 errors, then one accept line per rule
 //     and port entry, each with an explicit `ip6 daddr` of the node address or
@@ -53,7 +64,8 @@
 // packet sees a half-built table. The caller runs [Firewall.Remove] only
 // after tun is down. Apply verifies the rules, sets, hooks and handles against the
 // transaction acknowledgment and saves a digest
-// of the stateless kernel listing. The node verifies it on table events and
+// of the stateless kernel listing without its metainfo object (the nft
+// version, so an nftables upgrade is not drift). The node verifies it on table events and
 // by polling, then closes tun and reinstalls the policy on a discrepancy.
 //
 // # Revoking open connections

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -75,11 +76,10 @@ func Default() Config {
 	}
 }
 
+// Load reads and validates the file. A missing file is an error; see
+// LoadOptional for the instance's own config path.
 func Load(file string) (Config, error) {
 	data, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
-		return Default(), nil
-	}
 	if err != nil {
 		return Config{}, err
 	}
@@ -88,6 +88,16 @@ func Load(file string) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", file, err)
 	}
 	return cfg, nil
+}
+
+// LoadOptional is Load for the instance's own config path, which may be
+// absent: then it returns Default and found is false.
+func LoadOptional(file string) (cfg Config, found bool, err error) {
+	cfg, err = Load(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), false, nil
+	}
+	return cfg, err == nil, err
 }
 
 func Parse(data []byte) (Config, error) {
@@ -164,6 +174,10 @@ func (c Config) validate() error {
 	if c.Tun.Name != "" && (!tunName.MatchString(c.Tun.Name) || c.Tun.Name == "." || c.Tun.Name == "..") {
 		return fmt.Errorf("invalid tun.name %q: 1-15 letters, digits, '_', '.' or '-'", c.Tun.Name)
 	}
+	// lo exists on every machine; the kernel refuses a TUN of that name.
+	if c.Tun.Name == "lo" {
+		return errors.New(`invalid tun.name "lo": the loopback interface`)
+	}
 	if c.Tun.MTU < 1280 || c.Tun.MTU > 65535 {
 		return errors.New("tun.mtu must be between 1280 and 65535")
 	}
@@ -189,11 +203,13 @@ func (c Config) validate() error {
 		}
 	}
 	for _, server := range c.DNS.Nameservers {
-		if _, err := netip.ParseAddr(server); err == nil {
-			continue
+		if !validNameserver(server) {
+			return fmt.Errorf("invalid DNS nameserver %q: expected IP or IP:port without a zone, not unspecified", server)
 		}
-		if addr, err := netip.ParseAddrPort(server); err != nil || addr.Port() == 0 {
-			return fmt.Errorf("invalid DNS nameserver %q", server)
+	}
+	if c.Admin != "" {
+		if _, err := AdminPath(c.Admin); err != nil {
+			return err
 		}
 	}
 	for _, entry := range c.Listen {
@@ -214,6 +230,31 @@ func (c Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// A zoned address would pass the resolver's guard against forwarding to
+// its own address, because netip.Prefix.Contains is false for zoned
+// addresses; an unspecified address reaches the local machine.
+func validNameserver(server string) bool {
+	addr, err := netip.ParseAddr(server)
+	if err != nil {
+		ap, err := netip.ParseAddrPort(server)
+		if err != nil || ap.Port() == 0 {
+			return false
+		}
+		addr = ap.Addr()
+	}
+	return addr.Zone() == "" && !addr.Unmap().IsUnspecified()
+}
+
+// AdminPath returns the socket path of an admin URI, which must be
+// unix:// with an absolute path.
+func AdminPath(uri string) (string, error) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) {
+		return "", errors.New("admin requires an absolute unix socket URI")
+	}
+	return u.Path, nil
 }
 
 func validPort(port string) bool {

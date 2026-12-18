@@ -120,7 +120,7 @@ func TestListenerAdmission(t *testing.T) {
 	for _, scheme := range authSchemes {
 		t.Run(scheme, func(t *testing.T) {
 			server, client := newAuthCore(t, ManifestPush(true), SharedQUIC(true)), newAuthCore(t)
-			server.links.pending = make(chan struct{}, 1)
+			server.links.admission.limit = 1
 			ln, err := server.Listen(&url.URL{Scheme: scheme, Host: "127.0.0.1:0"}, "")
 			require_NoError(t, err)
 			u := &url.URL{Scheme: scheme, Host: ln.Addr().String()}
@@ -132,7 +132,7 @@ func TestListenerAdmission(t *testing.T) {
 			}
 			require_NoError(t, err)
 			defer idle.Close()
-			waitListener(t, func() bool { return len(server.links.pending) == 1 })
+			waitListener(t, func() bool { return server.links.admission.inFlight() == 1 })
 			other, err := server.Listen(&url.URL{Scheme: "tls", Host: "127.0.0.1:0"}, "")
 			require_NoError(t, err)
 			over, err := net.Dial("tcp4", other.Addr().String())
@@ -156,10 +156,10 @@ func TestListenerAdmission(t *testing.T) {
 				t.Fatalf("QUIC connection at capacity: %v", err)
 			}
 			_ = idle.Close()
-			waitListener(t, func() bool { return len(server.links.pending) == 0 })
+			waitListener(t, func() bool { return server.links.admission.inFlight() == 0 })
 			require_NoError(t, client.CallPeer(u, ""))
 			waitListener(t, func() bool {
-				return authenticatedLinks(server, client.PublicKey(), true) == 1 && len(server.links.pending) == 0
+				return authenticatedLinks(server, client.PublicKey(), true) == 1 && server.links.admission.inFlight() == 0
 			})
 		})
 	}
@@ -189,7 +189,7 @@ func TestListenerPushSlot(t *testing.T) {
 				close(resume)
 				t.Fatal("push handler did not start")
 			}
-			n := len(server.links.pending)
+			n := server.links.admission.inFlight()
 			close(resume)
 			if n != 1 {
 				t.Fatalf("pending while push handler active: %d", n)
@@ -200,7 +200,7 @@ func TestListenerPushSlot(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("push did not complete")
 			}
-			waitListener(t, func() bool { return len(server.links.pending) == 0 })
+			waitListener(t, func() bool { return server.links.admission.inFlight() == 0 })
 		})
 	}
 }

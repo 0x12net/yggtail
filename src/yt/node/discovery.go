@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/linkmgr"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
@@ -25,7 +27,21 @@ type discovery struct {
 	flush             *time.Timer
 	nextScan          time.Time
 	shown             []endpoints.Endpoint
+	prefixes          []netip.Prefix // localPrefixes, read at prefixesAt
+	prefixesAt        time.Time
 }
+
+// scanInterval is how often the own endpoint set and the local prefixes
+// given to linkmgr are read from the interfaces.
+const scanInterval = 30 * time.Second
+
+// Hooks for tests that count the costly steps of endpoint gossip.
+var (
+	verifyRecord  = endpoints.VerifyIf
+	localIPs      = endpoints.LocalIPs
+	scanPrefixes  = localPrefixes
+	managerUpdate = (*linkmgr.Manager).Update
+)
 
 func (n *runtimeNode) initRecords(key *keys.MLDSA65Identity) {
 	n.key = key
@@ -35,6 +51,13 @@ func (n *runtimeNode) initRecords(key *keys.MLDSA65Identity) {
 		n.cache.Records = make(map[string]json.RawMessage)
 	}
 	for k, raw := range n.cache.Records {
+		// The strict envelope form is for the network; a cache file that a
+		// tool re-indented still holds the signer's bytes once compacted.
+		var compact bytes.Buffer
+		if json.Compact(&compact, raw) == nil {
+			raw = compact.Bytes()
+			n.cache.Records[k] = raw
+		}
 		r, err := endpoints.Verify(raw, n.id, n.member)
 		if err != nil || r.Key != k {
 			delete(n.cache.Records, k)
@@ -57,12 +80,13 @@ func (n *runtimeNode) refreshRecords(now time.Time) {
 	if !n.view.Load().active || now.Before(n.nextScan) {
 		return
 	}
-	local, err := endpoints.LocalIPs(n.tunName())
+	// Set first: a failing read is retried and logged once per interval.
+	n.nextScan = now.Add(scanInterval)
+	local, err := localIPs(n.tunName())
 	if err != nil {
 		n.log.Warnln("Reading interface addresses:", err)
 		return
 	}
-	n.nextScan = now.Add(30 * time.Second)
 	n.updateManager()
 	n.summarize(local)
 	punch := n.cfg.NAT.HolePunching && len(n.core.QUICTransports()) > 0
@@ -111,11 +135,14 @@ func (n *runtimeNode) showEndpoints(list []endpoints.Endpoint, seq uint64) {
 	}
 	n.log.Infoln(b.String())
 }
+
+// saveRecord stores a newer record and schedules its forwarding. The caller
+// updates linkmgr once for a batch of records (updateManager); the own record
+// is not given to linkmgr.
 func (n *runtimeNode) saveRecord(r endpoints.Record, raw []byte, from string) {
 	n.records[r.Key] = r
 	n.cache.Records[r.Key] = slices.Clone(raw)
 	n.dirty = true
-	n.updateManager()
 	n.forward[r.Key] = from
 	if n.flush == nil {
 		n.flush = time.AfterFunc(200*time.Millisecond, func() {
@@ -232,22 +259,28 @@ func (n *runtimeNode) receiveRecord(from ed25519.PublicKey, sub byte, body []byt
 		if json.Unmarshal(body, &msg) != nil || len(msg.R) > 250 {
 			return
 		}
-		// One record per key and message: further copies are refused before
-		// their signature is checked, so replays cannot hold n.mu.
+		// Only a newer record of a member other than ourselves is verified,
+		// and only its first copy in a message: replays and duplicates are
+		// refused before the signature is checked, so they cannot hold n.mu.
 		seen := make(map[string]bool, len(msg.R))
-		fresh := func(key string) bool {
-			if seen[key] || !n.member(key) {
+		fresh := func(key string, seq uint64) bool {
+			if seen[key] || key == n.self || !n.member(key) || seq <= n.records[key].Seq {
 				return false
 			}
 			seen[key] = true
 			return true
 		}
+		saved := false
 		for _, raw := range msg.R {
-			r, err := endpoints.Verify(raw, n.id, fresh)
-			if err != nil || r.Key == n.self || r.Seq <= n.records[r.Key].Seq {
+			r, err := verifyRecord(raw, n.id, fresh)
+			if err != nil {
 				continue
 			}
 			n.saveRecord(r, raw, hex.EncodeToString(from))
+			saved = true
+		}
+		if saved {
+			n.updateManager()
 		}
 	}
 }
@@ -279,7 +312,16 @@ func (n *runtimeNode) updateManager() {
 			}
 		}
 	}
-	n.manager.Update(records, n.cache.Bootstrap, localPrefixes())
+	managerUpdate(n.manager, records, n.cache.Bootstrap, n.localPrefixes(time.Now()))
+}
+
+// localPrefixes caches the package function for scanInterval: it dumps the
+// interface addresses over netlink, and record batches update linkmgr often.
+func (n *runtimeNode) localPrefixes(now time.Time) []netip.Prefix {
+	if n.prefixesAt.IsZero() || now.Sub(n.prefixesAt) >= scanInterval || now.Before(n.prefixesAt) {
+		n.prefixes, n.prefixesAt = scanPrefixes(), now
+	}
+	return n.prefixes
 }
 
 // localPrefixes returns the dialable prefixes of this machine's interfaces.

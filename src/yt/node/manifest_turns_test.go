@@ -66,20 +66,19 @@ func turnsNode(t *testing.T) (n *runtimeNode, bad, honest *keys.MLDSA65Identity)
 	return n, bad, honest
 }
 
-// Only one request per serial is open. A neighbor that stalls it, answers with
-// junk or switches serials must not keep it away from the neighbor that has
-// the manifest.
+// Only one request per serial and hash is open. A neighbor that repeats an
+// honest offer and then stalls it, answers with junk or switches serials must
+// not keep it away from the neighbor that has the manifest.
 func TestManifestRequestTurns(t *testing.T) {
 	n, bad, honest := turnsNode(t)
 	b, h := bad.IDHex(), honest.IDHex()
+	offered := offerOf(2, "real")
 	var now time.Time
 	have := func(key string, o offer) {
 		n.offers[key] = o
 		n.requestFrom(key, o, now)
 	}
-	junk := func(serial uint64, raw string) {
-		have(b, offerOf(serial, raw))
-		hash, _ := offerHash(offerOf(serial, raw))
+	send := func(raw string, hash [sha256.Size]byte) {
 		manifestDataChunks([]byte(raw), hash, allManifestChunks, func(chunk []byte) {
 			n.receive(bad.NodeBytes(), ext.ManifestData, chunk)
 		})
@@ -91,8 +90,18 @@ func TestManifestRequestTurns(t *testing.T) {
 			now = now.Add(manifestRequestTTL)
 			_ = n.takeManifestChunk(b, now, []byte("late"))
 		},
-		"junk":          func() { junk(2, "bogus junk") },
-		"higher serial": func() { junk(3, "junk3") },
+		// Chunks under the offered hash that do not hash to it.
+		"junk": func() {
+			hash, _ := offerHash(offered)
+			send("junk", hash)
+			now = now.Add(manifestRequestTTL)
+		},
+		"higher serial": func() {
+			o := offerOf(3, "junk3")
+			have(b, o)
+			hash, _ := offerHash(o)
+			send("junk3", hash)
+		},
 		"reconnect": func() {
 			n.peers[b] = false
 			n.retryRequests(now)
@@ -104,13 +113,13 @@ func TestManifestRequestTurns(t *testing.T) {
 			clear(n.failed)
 			clear(n.offers)
 			now = time.Now()
-			have(b, offerOf(2, "bogus "+name))
-			have(h, offerOf(2, "good"))
+			have(b, offered)
+			have(h, offered)
 			if n.requests[b] == nil || n.requests[h] != nil {
-				t.Fatal("more than one request per serial")
+				t.Fatal("more than one request per serial and hash")
 			}
 			attack()
-			have(b, offerOf(2, "again"))
+			have(b, offered)
 			n.retryRequests(now)
 			if n.requests[b] != nil || n.requests[h] == nil {
 				t.Fatal("honest neighbor did not get its turn")
@@ -130,13 +139,37 @@ func TestManifestRequestTurns(t *testing.T) {
 	clear(n.failed)
 	clear(n.offers)
 	now = time.Now()
-	have(h, offerOf(2, "good"))
+	have(h, offered)
 	now = now.Add(manifestRequestTTL)
 	have(b, offerOf(9, "x"))
-	have(b, offerOf(2, "other"))
+	have(b, offered)
 	n.retryRequests(now)
 	if n.requests[h] == nil {
 		t.Fatal("waiting for a neighbor that cannot be asked")
+	}
+}
+
+// The next serial is predictable, so any member can announce it with a
+// random hash. That false offer must not delay a different offer of the same
+// serial (S-11), and the false neighbor still holds one reassembly only.
+func TestManifestFalseOfferDoesNotBlock(t *testing.T) {
+	n, bad, honest := turnsNode(t)
+	b, h := bad.IDHex(), honest.IDHex()
+	now := time.Now()
+	have := func(key string, o offer) {
+		n.offers[key] = o
+		n.requestFrom(key, o, now)
+	}
+	have(b, offerOf(2, "false"))
+	now = now.Add(time.Second)
+	have(h, offerOf(2, "real"))
+	if n.requests[b] == nil || n.requests[h] == nil || n.requests[h].Hash != offerOf(2, "real").Hash {
+		t.Fatal("honest offer not requested while a false one is pending")
+	}
+	have(b, offerOf(2, "false again"))
+	n.retryRequests(now)
+	if len(n.requests) != 2 || n.requests[b].Hash != offerOf(2, "false").Hash {
+		t.Fatal("a neighbor holds more than one request", len(n.requests))
 	}
 }
 

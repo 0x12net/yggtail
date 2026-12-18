@@ -3,9 +3,9 @@
 //
 // # State on disk
 //
-// Two files live in the state directory: trust.json ([State]: network id and
-// the ML-DSA-65 root IDs trusted now) and manifest.signed (the accepted envelope as
-// received), formats in section 5.5. trust.json is never created from network input: [Initialize]
+// Two files live in the state directory: trust.json ([State]: network id, the
+// ML-DSA-65 root IDs trusted now and the rollback floor) and manifest.signed
+// (the accepted envelope as received), formats in section 5.5. trust.json is never created from network input: [Initialize]
 // writes it once, from an invite at join or from trust reset, and publishes it
 // with link(2) so two concurrent initializers cannot overwrite each other.
 // There is no trust on first use (section 2, item 4).
@@ -30,22 +30,42 @@
 // by push is judged again when a member relays it, so the push path cannot
 // suppress a missed rotation record.
 //
+// # Rollback floor
+//
+// The serial alone in manifest.signed would make the floor 0 whenever that
+// file is lost or does not decode, and an old envelope signed by a trusted
+// root (from a removed member, by push or gossip) would be accepted again.
+// So every commit also writes the accepted serial and the SHA-256 of its
+// envelope into trust.json, and acceptance requires a serial above both the
+// loaded manifest's and the floor's. The envelope whose hash is the floor's
+// is accepted again while the loaded manifest is older: it restores a lost
+// manifest and finishes a commit interrupted between its two writes. Only
+// trust reset lowers the floor (section 15, item 50): it writes none, or the
+// serial and hash of the manifest it installs. An absent floor reads as 0.
+//
 // # Rejected cache
 //
 // Rejected envelopes are remembered by hash (bounded, 24 h, memory only) so
 // gossip does not fetch and verify the same bytes again (section 6.2). Entries
-// rejected for an unknown signer are dropped once the roots change or a manifest
-// with an equal or higher serial is accepted, because they may verify now.
+// rejected for an unknown signer are dropped whenever a manifest is accepted:
+// after a rotation they may verify, and a rotation still missed must be
+// fetched again to be recorded again.
 //
 // # Missed rotation
 //
 // A node that slept through the first manifest of a rotation rejects the second
-// one and stays on the old manifest. [Store.Missed] keeps the last such
-// envelope (serial, signer fingerprints, relaying member, time) so status can
-// tell the admin to run trust reset. Only a member of the current manifest can
-// raise the record, and never over the push protocol, so a stranger cannot
-// prompt an admin into resetting trust. The record lives in memory and is
-// cleared by accepting a manifest at least as new (section 15, items 56, 80).
+// one and stays on the old manifest. [Store.Missed] keeps such an envelope
+// (serial, signer fingerprints, relaying member, time) so status can tell the
+// admin to run trust reset. Only a member of the current manifest can raise
+// the record, and never over the push protocol, so a stranger cannot prompt
+// an admin into resetting trust. A member can still relay an envelope signed
+// by a key of its own with any serial, so the record keeps the lowest serial
+// seen (a forged 2^64-1 cannot hide a genuine one) and is cleared by any
+// accepted manifest, not only by one reaching the recorded serial (which a
+// forged serial would make unreachable). A member that forges a serial below
+// the genuine one still shows its own record; that is within invariant 24,
+// which trusts members with this diagnostic. The record lives in memory
+// (section 15, items 56, 80).
 //
 // # Crash order
 //
@@ -54,5 +74,6 @@
 // manifest.signed without re-verifying its signatures (section 15, item 55):
 // the node verified it when it was accepted, and its signer may have rotated
 // out since. A stored manifest that fails parsing or carries a foreign id is
-// ignored and reported by [Store.Ignored]; the node then starts without one.
+// ignored and reported by [Store.Ignored]; the node then starts without one,
+// still bound by the floor in trust.json.
 package trust

@@ -15,8 +15,10 @@
 // count toward the target: a LAN neighbor already connects the node. Members
 // with measured latency come first, the rest in a random order fixed per
 // member, so nodes do not all pick the same few targets. Every ten minutes the
-// slowest persistent target is swapped for a candidate that is clearly faster;
-// the old link is not cut but becomes an on-demand link that ages out when idle.
+// slowest persistent target is swapped for a candidate that is clearly faster.
+// A target that loses its slot (by the swap, while it cools down, when a
+// multicast neighbor takes the slot or its record loses its public endpoint)
+// is not cut but becomes an on-demand link that ages out when idle.
 //
 // # On-demand links
 //
@@ -25,7 +27,16 @@
 // ([Traffic]) when the node provides them, because ironwood's session counters
 // include gossip and would keep every link alive (section 15, item 45). The
 // link is closed after links.direct_idle_timeout without traffic unless the
-// member is also a persistent target. When no endpoint of the member can be
+// member is also a persistent target. Any authenticated outgoing link to such
+// a member counts, whoever made it and whatever its URI: a link from hole
+// punching goes to an observed address that is in no record, and a link left
+// over from a race must age out too, so the idle close cuts every such link
+// to the member, not only the first one adopted. Only link-local links are
+// left alone, since multicast discovery owns them. The node's last up
+// non-link-local link (in either direction) is never closed as idle: without
+// it the node would dial its bootstrap hints at once and so flap once per idle
+// period, losing gossip in each gap; it is closed once another link is up.
+// When no endpoint of the member can be
 // dialed, the key is offered on [Manager.PunchRequests] for hole punching
 // (section 6.6), at most once per two minutes.
 //
@@ -39,6 +50,30 @@
 // after failures up to minutes; the counters persist in peers.cache through
 // [Manager.DialCache]. A global cap on parallel attempts bounds the work a large
 // or hostile record can cause.
+//
+// Dial state is kept per member and endpoint, not per URI: a member may list
+// any address, including another member's endpoint, and a URI-keyed state
+// would let its failing dials push the other member's endpoint into backoff.
+// Core holds one link per transport URI, so a dial of a URI that already
+// carries a link (to whichever key) is refused with ErrLinkAlreadyConfigured;
+// that is no failure, the endpoint is only skipped for as long as a dial
+// would take.
+//
+// A member chooses the addresses in its record and may reissue it at will,
+// so per-endpoint state alone would give each new address a fresh start.
+// Three limits are kept per member and survive changes of its list: a changed
+// list is used at most once per [RecordInterval] (section 6.3), the newest
+// one waiting; a failed dial also backs off the member as a whole, at most
+// one step per backoff period, and a new round of dials to it starts only
+// after that, or when a changed list is used: a member back with a new
+// address is dialed within RecordInterval, not after a backoff of minutes;
+// and every dial spends from a budget of one full record (16 dials) refilled
+// at one dial per 15 s. The budget and RecordInterval, not the backoff, bound
+// a churning record: a member is so dialed at most about four times a minute
+// whatever its records say. A changed list keeps the member's failure count,
+// so its next failure backs off further; a link to the member, in either
+// direction, clears its backoff. All backoffs carry up to 25% random jitter
+// so nodes do not retry in step.
 //
 // When endpoints leave a record, pending dials to them are cancelled, but
 // established links are left alone: revoking a member is the node's job, and

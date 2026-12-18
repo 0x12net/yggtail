@@ -130,8 +130,9 @@ func TestACLFailureDenyAll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n.device.Store(device)
-		if err := n.syncServices(m); err != nil {
+		n.device.Store(&tunDevice{device})
+		n.setView(m, nil)
+		if err := n.syncServices(); err != nil {
 			t.Fatal(err)
 		}
 		if n.aclError != "" || !strings.Contains(fake.last(), `comment "acl[0]"`) {
@@ -139,7 +140,8 @@ func TestACLFailureDenyAll(t *testing.T) {
 		}
 		fake.nft, fake.revoke, fake.all = tc.nft, tc.revoke, tc.all
 		before := time.Now()
-		if err := n.syncServices(tc.m); err != nil {
+		n.setView(tc.m, nil)
+		if err := n.syncServices(); err != nil {
 			t.Fatal(err)
 		}
 		if n.device.Load() != nil || !n.packets.blocked {
@@ -154,8 +156,9 @@ func TestACLFailureDenyAll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n.device.Store(device)
-		if err := n.syncServices(m); err != nil {
+		n.device.Store(&tunDevice{device})
+		n.setView(m, nil)
+		if err := n.syncServices(); err != nil {
 			t.Fatal(err)
 		}
 		n.stopTun()

@@ -8,4 +8,11 @@
 // root ID are checked, and each public key must hash to that ID.
 // Envelope.Header reads exact root keys for VerifyLocal and the id and
 // serial that label a possible missed rotation.
+//
+// Envelopes are stored and gossiped verbatim, so ParseEnvelope accepts only
+// the compact encoding the signer wrote, with well-formed signature entries
+// (section 5.2): a relay cannot inflate or vary the bytes. Entries of
+// unknown signers stay allowed, since a rotation carries roots a node does
+// not trust yet. A payload key repeated at any depth is refused, so Header,
+// the unknown-field check and the struct decoder read the same values.
 package manifest

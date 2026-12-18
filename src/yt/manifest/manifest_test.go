@@ -40,6 +40,8 @@ func TestValidation(t *testing.T) {
 		"mesh nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"fda1:b2c3::53"} }, "mesh nameserver with port": func(m *Manifest) { m.Network.Nameservers = []string{"[fda1:b2c3:1abc::1]:5353"} },
 		"too many labels": func(m *Manifest) { m.Network.BaseDomain = strings.Repeat("a.", 10) + "a" }, "empty dns label": func(m *Manifest) { m.Network.BaseDomain = "x..y" }, "trailing dot": func(m *Manifest) { m.Network.BaseDomain = "x." },
 		"bad nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"example.test"} }, "many nameservers": func(m *Manifest) { m.Network.Nameservers = make([]string, 5) },
+		"zoned mesh nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"fda1:b2c3::53%eth0"} }, "zoned nameserver with port": func(m *Manifest) { m.Network.Nameservers = []string{"[fe80::1%eth0]:53"} },
+		"unspecified nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"0.0.0.0"} }, "unspecified ipv6 nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"[::]:53"} }, "mapped unspecified nameserver": func(m *Manifest) { m.Network.Nameservers = []string{"::ffff:0.0.0.0"} },
 		"zero serial": func(m *Manifest) { m.Network.Serial = 0 }, "no roots": func(m *Manifest) { m.RootKeys = nil }, "many roots": func(m *Manifest) { m.RootKeys = make([]keys.RootID, 9) },
 		"invalid root": func(m *Manifest) { m.RootKeys[0] = "x" }, "repeated root": func(m *Manifest) { m.RootKeys = append(m.RootKeys, m.RootKeys[0]) },
 		"no nodes": func(m *Manifest) { m.Nodes = nil }, "many nodes": func(m *Manifest) { m.Nodes = make([]Node, 251) }, "bad name": func(m *Manifest) { m.Nodes[0].Name = "foo-" },

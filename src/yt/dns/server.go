@@ -43,7 +43,8 @@ type Server struct {
 	done              chan struct{}
 }
 
-// reclaimInterval is how often "resolv.conf" mode checks the file.
+// reclaimInterval is how often "resolv.conf" mode checks the file and
+// "resolved" mode retries a failed registration.
 var reclaimInterval = 30 * time.Second
 
 // Start runs the resolver on addr and connects the machine's DNS to it.
@@ -110,12 +111,18 @@ func Start(cfg config.DNS, tun, dir string, addr netip.Addr, m *manifest.Manifes
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				if s.cfg.System == "resolv.conf" {
-					s.mu.Lock()
+				s.mu.Lock()
+				switch {
+				case s.cfg.System == "resolv.conf":
 					s.claim()
 					s.report()
-					s.mu.Unlock()
+				case s.cfg.System == "resolved" && (!s.registered || s.problem != ""):
+					// Until registration succeeds the network's names go to
+					// the machine's other DNS: do not wait for a new manifest.
+					s.register(s.current.Load().zone)
+					s.report()
 				}
+				s.mu.Unlock()
 			}
 		}
 	}()
@@ -212,7 +219,10 @@ func resolved(args ...string) (string, error) {
 }
 
 // register routes the network's domains and reverse zones to the resolver
-// in systemd-resolved; s.mu is held.
+// in systemd-resolved; s.mu is held. default-route goes first, so no partial
+// state makes tun the machine's default DNS route. A failed step reverts the
+// link; if the revert fails too, registered stays set with the problem, and
+// the ticker repeats the whole registration.
 func (s *Server) register(z *zone) {
 	s.problem = ""
 	route := []string{"domain", s.tun}
@@ -223,7 +233,7 @@ func (s *Server) register(z *zone) {
 	if s.addr.Port() != 53 {
 		addr = s.addr.String()
 	}
-	for _, args := range [][]string{{"dns", s.tun, addr}, route, {"default-route", s.tun, "no"}} {
+	for _, args := range [][]string{{"default-route", s.tun, "no"}, {"dns", s.tun, addr}, route} {
 		if _, err := resolved(args...); err != nil {
 			s.problem = fmt.Sprintf("%v; is systemd-resolved running? Otherwise set dns.system to \"resolv.conf\" or \"off\"", err)
 			if s.registered {
@@ -310,7 +320,9 @@ func upstreams(local, network []string, own netip.AddrPort) ([]string, []string)
 	return result, skipped
 }
 
-func localClient(remote net.Addr) bool {
+// localClient reports whether remote is an address of this machine; own, the
+// resolver's address, is the usual source and skips the interface listing.
+func localClient(remote net.Addr, own netip.Addr) bool {
 	host, _, err := net.SplitHostPort(remote.String())
 	if err != nil {
 		return false
@@ -320,7 +332,7 @@ func localClient(remote net.Addr) bool {
 		return false
 	}
 	ip = ip.WithZone("").Unmap()
-	if ip.IsLoopback() {
+	if ip == own || ip.IsLoopback() {
 		return true
 	}
 	addrs, err := net.InterfaceAddrs()
@@ -336,7 +348,7 @@ func localClient(remote net.Addr) bool {
 }
 
 func (s *Server) serve(w wire.ResponseWriter, q *wire.Msg) {
-	if !localClient(w.RemoteAddr()) {
+	if !localClient(w.RemoteAddr(), s.addr.Addr()) {
 		return
 	}
 	cfg := s.current.Load()

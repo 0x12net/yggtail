@@ -251,6 +251,9 @@ func localManifest(path string) (*manifest.Manifest, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// A copy that an editor or a transfer ended with a newline is still the
+	// signer's envelope; the strict form (spec 5.2) is for the bytes inside.
+	raw = bytes.TrimSpace(raw)
 	m, _, err := manifest.VerifyLocal(raw)
 	return m, raw, err
 }
@@ -419,6 +422,21 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 			return err
 		}
 		signers = append(signers, k)
+	}
+	// A signer outside root_keys still signs: nodes that trust it now
+	// accept the manifest. Without one listed root the manifest would not
+	// even verify against itself, so nothing is written and no serial is
+	// spent.
+	rooted := false
+	for _, k := range signers {
+		if slices.Contains(m.RootKeys, k.RootID()) {
+			rooted = true
+		} else {
+			fmt.Fprintf(c.stderr, "Warning: signer %s is not in root_keys of this manifest\n", keys.RootFingerprint(k.RootID()))
+		}
+	}
+	if !rooted {
+		return negative(errors.New("no signer is in root_keys; pass --root-key with a key listed there"))
 	}
 	raw, err := manifest.Sign(m, signers...)
 	if err != nil {

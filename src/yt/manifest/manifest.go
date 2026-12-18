@@ -172,6 +172,11 @@ func (m *Manifest) Validate() ([]string, error) {
 			}
 			a = ap.Addr()
 		}
+		// A zone would also defeat the prefix check below: Prefix.Contains
+		// is false for any zoned address.
+		if a.Zone() != "" || a.Unmap().IsUnspecified() {
+			return nil, fmt.Errorf("invalid nameserver %q: no zone or unspecified address", s)
+		}
 		if prefix.Contains(a.Unmap()) {
 			return nil, fmt.Errorf("nameserver %q is inside the network prefix %s", s, prefix)
 		}

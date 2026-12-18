@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,15 +114,21 @@ func TestInviteFiles(t *testing.T) {
 }
 
 func TestJoinMaximumEnvelope(t *testing.T) {
-	root, err := keys.GenerateMLDSA65()
-	if err != nil {
-		t.Fatal(err)
+	// The envelope must be in compact form, so the maximum comes from eight
+	// signatures over a payload padded inside the signature.
+	var rootKeys []*keys.MLDSA65Identity
+	var roots []keys.RootID
+	for range 8 {
+		root, err := keys.GenerateMLDSA65()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rootKeys, roots = append(rootKeys, root), append(roots, root.RootID())
 	}
 	node, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := []keys.RootID{root.RootID()}
 	m := &manifest.Manifest{
 		V:        manifest.Version,
 		Network:  manifest.Network{ID: "a1b2c3", BaseDomain: "test.lab", Serial: 1},
@@ -129,11 +136,15 @@ func TestJoinMaximumEnvelope(t *testing.T) {
 		Nodes:    []manifest.Node{{Name: "worker", Key: node.IDHex()}},
 		ACL:      []manifest.Rule{},
 	}
-	raw, err := manifest.Sign(m, root)
+	body, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw = append(raw, bytes.Repeat([]byte(" "), manifest.MaxEnvelope-len(raw))...)
+	body = append(body, bytes.Repeat([]byte(" "), manifest.MaxPayload-len(body))...)
+	raw, err := manifest.SignRootEnvelope(body, rootKeys...)
+	if err != nil || len(raw) != manifest.MaxEnvelope {
+		t.Fatal(len(raw), err)
+	}
 	i := invite.Invite{V: invite.Version, ID: m.Network.ID, Name: "worker", RootKeys: roots, Manifest: raw, Key: hex.EncodeToString(node.Seed())}
 	pass := "maximum invite passphrase"
 	file, err := i.Seal([]byte(pass))

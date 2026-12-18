@@ -84,7 +84,18 @@ func Valid(raw string) bool {
 	}
 	return true
 }
+
+// Verify parses and verifies one record of network id whose key passes
+// member.
 func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
+	return VerifyIf(raw, id, func(key string, _ uint64) bool { return member(key) })
+}
+
+// VerifyIf is Verify with the cheap checks first: accept sees the claimed key
+// and seq after the payload is parsed and before the signature is checked, so
+// a caller can refuse non-members and records that are not newer without an
+// ML-DSA-65 verification.
+func VerifyIf(raw []byte, id string, accept func(key string, seq uint64) bool) (Record, error) {
 	var r Record
 	if len(raw) > MaxRecord {
 		return r, fmt.Errorf("endpoint record exceeds %d bytes", MaxRecord)
@@ -99,7 +110,7 @@ func Verify(raw []byte, id string, member func(string) bool) (Record, error) {
 	if _, err := keys.ParseNodeID(r.Key); err != nil {
 		return r, err
 	}
-	if r.V != Version || r.ID != id || !member(r.Key) || r.Seq == 0 || r.Endpoints == nil || len(r.Endpoints) > wirelimits.MaxEndpoints || len(e.Sigs) != 1 {
+	if r.V != Version || r.ID != id || r.Seq == 0 || r.Endpoints == nil || len(r.Endpoints) > wirelimits.MaxEndpoints || len(e.Sigs) != 1 || !accept(r.Key, r.Seq) {
 		return r, errors.New("invalid endpoint identity, sequence or address list")
 	}
 	if !slices.Contains([]string{"none", "cone", "symmetric", "unknown"}, r.NAT) {

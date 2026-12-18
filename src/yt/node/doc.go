@@ -23,7 +23,36 @@
 // grace expiry, retries and the peer cache. Manifest gossip requests one
 // bounded chunk reassembly per authenticated neighbor; missing chunks are
 // retried within the original deadline and the full envelope hash is checked
-// before passing it to trust.
+// before passing it to trust. An endpoint record is signature-checked only
+// when it is newer than the known one, and linkmgr is updated once per
+// received message with interface prefixes cached for the scan interval, so
+// replayed batches cost neither verifications nor netlink dumps under n.mu.
+//
+// # Locks and the service worker
+//
+// n.mu guards the gossip, discovery, NAT, peer cache and admin state: the
+// ext handlers, push acceptance, the tick and the admin handlers take it.
+// It is never held while an external program runs. Firewall, tun and DNS
+// (nft, conntrack, netlink, resolvectl) belong to the service worker, one
+// goroutine under its own lock svcMu, which guards the firewall, the
+// resolver, the service errors, the retry time and the installed views
+// (field list in services.go). Under n.mu a manifest change only closes the
+// packet gate, swaps the view (both under swapMu) and wakes the worker;
+// requests made while a pass runs collapse into one pass over the latest
+// view. The worker installs the policy of the view it read and reopens the
+// gate only if that view is still current, so packets never pass under a
+// view whose policy is not installed. The table watch and the 5 s drift poll
+// also run on the worker. A hung nft therefore stalls only the worker:
+// gossip, the admin API and the grace expiry of removed keys go on. The
+// worker publishes a status snapshot after each pass, so getStatus does not
+// wait for it either; aclShow waits for the pass in progress, never for
+// n.mu.
+//
+// A pass redoes only what changed or failed: the ACL when the view changed
+// or it failed, tun when it is missing, DNS when the view changed or it
+// failed. A DNS error (port 53 taken) is retried each minute without
+// touching the firewall, the gate or conntrack. Whatever closes both closes
+// DNS before tun: `resolvectl revert <tun>` needs the interface.
 //
 // # States
 //
@@ -37,10 +66,19 @@
 // relies on pinned bootstrap keys against eclipse.
 //
 // Active links only with member keys other than its own, at most
-// maxInboundPerKey inbound links per key. Becoming active applies the manifest ACL, brings tun up and starts DNS.
-// A policy error closes tun until installation and revocation succeed. Becoming pending (the node was removed)
-// detaches DNS, brings tun down, falls back to the deny-all table and closes
-// all links; the node then reconnects to members to learn of a later re-add.
+// maxInboundPerKey inbound links per key. Becoming active applies the
+// manifest ACL, brings tun up and starts DNS (on the service worker).
+// A policy error closes tun until installation and revocation succeed. A tun
+// device that fails while current (a read error, a write error of the
+// dead-device class such as EBADFD after the interface was deleted, or
+// maxTunWriteFailures failed writes in a row) is closed with DNS, its error
+// shows as tun_error in status, and the one-minute service retry creates it
+// again. After startup any failed tun start (a failed device, or tun closed
+// by an ACL error) is retried, never fatal; only the first start during
+// startup stops the node. Becoming pending (the node was removed) closes the
+// packet gate and all links at once; the worker then detaches DNS, brings
+// tun down and falls back to the deny-all table; the node then reconnects to
+// members to learn of a later re-add.
 //
 // When a manifest removes another key, allowKey refuses new links with it at
 // once, but existing links stay for a 10 s grace in which the removed node may
@@ -56,12 +94,16 @@
 // checks the id. The network id goes to address.SetNetwork before core exists,
 // because core and ipv6rwc use the global address scheme. Conflicts that would
 // change host state are refused before anything is touched: the network
-// prefix routed on another interface, an invalid config. The deny-all table is
+// prefix routed on another interface, an invalid config, a tun name that
+// belongs to an existing interface other than a tun (the deny-all table
+// filters tun by name and would cut the machine off it; a tun left over from
+// a crashed run is accepted). The deny-all table is
 // installed before core and tun and a failure is fatal (section 13, item 6).
 // Then come core with its filters, the listeners, NAT, the ACL, tun when active and DNS, linkmgr, beacons, the ext handler and last the admin API, so
 // the socket appears only when the node can answer.
 //
-// Shutdown runs the deferred steps in reverse: admin API, linkmgr, NAT
+// Shutdown runs the deferred steps in reverse: the service worker (after
+// its pass in progress), the table monitor, admin API, linkmgr, NAT
 // workers and port mappings, beacons, then DNS before tun (the system resolver
 // configuration must not point at a vanished server), tun before the table
 // (section 13, item 6), core and its links, and the peer cache last. After a

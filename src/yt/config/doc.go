@@ -11,9 +11,12 @@
 //
 // # Loading
 //
-// A missing file is the same as {}, and a missing key takes its value from
-// Default. Parse is strict, because a silently ignored typo in a firewall or
-// DNS setting is worse than a node that does not start:
+// Load treats a missing file as an error, so an explicit "config check
+// --file" with a typo in the path fails instead of printing the defaults.
+// LoadOptional is for the instance's own path, which may be absent: the
+// daemon then logs that it runs on the defaults. A missing key takes its
+// value from Default. Parse is strict, because a silently ignored typo in a
+// firewall or DNS setting is worse than a node that does not start:
 //   - unknown keys, at any depth, are an error; keys are case-sensitive
 //     (encoding/json alone would accept any spelling);
 //   - null, a duplicate key, a list with a non-string element or an object
@@ -24,6 +27,10 @@
 //   - tun.name is at most 15 characters of A-Za-z0-9_.-, and not "." or "..";
 //     the kernel would expand "%d" and the nft table must name exactly the
 //     interface the kernel creates;
+//   - tun.name is not "lo", which exists on every machine. Other existing
+//     interfaces cannot be seen without probing the system, which validation
+//     does not do: the node refuses to start when tun.name names an existing
+//     interface that is not a tun device (its firewall filters tun by name);
 //   - tun.mtu is 1280..65535 (the IPv6 minimum, and the upstream maximum for
 //     Linux);
 //   - dns.listen is "auto" or "auto:<port>": the address is always the node's
@@ -31,6 +38,11 @@
 //   - listen and advertise entries are quic:// or tls:// URIs with a port, or
 //     shorthands (see ValidateEndpoint). A shorthand in listen must be an IP
 //     address, while advertise also takes a DNS name;
+//   - dns.nameservers entries are IP or IP:port without a zone and not
+//     unspecified: a zoned own address would pass the resolver's guard
+//     against forwarding to itself, because netip.Prefix.Contains is false
+//     for zoned addresses;
+//   - admin is a unix:// URI with an absolute path (AdminPath);
 //   - multicast.exclude and multicast.include are path.Match globs.
 //
 // What the values mean for the running node is documented where they are

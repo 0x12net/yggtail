@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 )
@@ -33,11 +33,10 @@ import (
 func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 	path := filepath.Join("/run/yggtail", n.id+".sock")
 	if n.cfg.Admin != "" {
-		u, err := url.Parse(n.cfg.Admin)
-		if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) {
-			return nil, errors.New("admin requires an absolute unix socket URI")
+		var err error
+		if path, err = config.AdminPath(n.cfg.Admin); err != nil {
+			return nil, err
 		}
-		path = u.Path
 	}
 	dir := filepath.Dir(path)
 	gid := os.Getegid()
@@ -100,12 +99,15 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 // {"request":"<name>","arguments":{...}} on the unix socket, each answered
 // with the response below.
 // The upstream handlers (getPeers, getSessions, ...) stay registered next to
-// these. Every handler runs under n.mu and fails once the instance is
-// stopping.
+// these. Every handler fails once the instance is stopping. Handlers run
+// under n.mu except aclShow, which waits only for a service pass in
+// progress, and the dns part of getStatus, so neither ever holds n.mu while
+// nft or resolvectl runs.
 //
 //	getStatus              -> {id, state, serial, missed_rotation, root_fps[],
 //	                           self{key,fp,name,address,subnet}, endpoints[],
-//	                           nat, acl, acl_error, acl_last_drift, dns, links_count}
+//	                           nat, acl, acl_error, acl_last_drift, tun_error,
+//	                           dns, links_count}
 //	getNodes               -> [{name, key, address, tags[], domains[],
 //	                           has_record, online}] for the manifest nodes
 //	getLinks               -> [{key, name, uri, up, inbound, remote_addr,
@@ -122,28 +124,38 @@ func (n *runtimeNode) startAdmin() (*admin.AdminSocket, error) {
 func (n *runtimeNode) handlers(a *admin.AdminSocket) error {
 	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getManifestPropagation", "publishManifest", "connect", "aclShow", "getEndpoints"} {
 		if err := a.AddHandler(name, name, nil, func(raw json.RawMessage) (any, error) {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			if n.stopped {
-				return nil, errors.New("instance is stopping")
-			}
-			return n.handle(name, raw)
+			return n.request(name, raw)
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// request answers one admin request.
+func (n *runtimeNode) request(name string, raw json.RawMessage) (any, error) {
+	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
+		return nil, errors.New("instance is stopping")
+	}
+	if name == "aclShow" {
+		n.mu.Unlock()
+		return n.aclShow()
+	}
+	res, err := n.handle(name, raw)
+	n.mu.Unlock()
+	if status, ok := res.(map[string]any); ok && name == "getStatus" {
+		status["dns"] = n.dnsStatus()
+	}
+	return res, err
+}
+
 func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 	v := n.view.Load()
 	switch name {
 	case "getEndpoints":
 		return n.recordPayloads(), nil
-	case "aclShow":
-		if n.firewall == nil {
-			return "firewall disabled", nil
-		}
-		return n.firewall.Show()
 	case "getManifest":
 		if v.raw == nil {
 			return nil, errors.New("no manifest")
@@ -191,7 +203,8 @@ func (n *runtimeNode) handle(name string, raw json.RawMessage) (any, error) {
 			}
 		}
 		subnet := n.core.Subnet()
-		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": n.firewallStatus(), "acl_error": n.aclError, "acl_last_drift": n.lastACLDrift, "dns": n.dnsStatus(), "endpoints": append([]endpoints.Endpoint{}, n.shown...), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.NodeFingerprint(n.core.NodeID()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
+		svc := n.serviceState()
+		return map[string]any{"id": n.id, "serial": v.serial, "missed_rotation": n.store.Missed(), "state": state, "root_fps": fps, "acl": svc.acl, "acl_error": svc.aclError, "acl_last_drift": svc.aclLastDrift, "tun_error": svc.tunError, "endpoints": append([]endpoints.Endpoint{}, n.shown...), "nat": n.natType, "links_count": count, "self": map[string]string{"key": n.self, "fp": keys.NodeFingerprint(n.core.NodeID()), "address": n.core.Address().String(), "subnet": subnet.String(), "name": v.members[n.self].Name}}, nil
 	case "getLinks":
 		return n.links(n.core.GetPeers()), nil
 	case "getNodes":

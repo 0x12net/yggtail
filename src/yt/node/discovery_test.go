@@ -1,13 +1,20 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/netip"
 	"testing"
+	"time"
 
+	"github.com/gologme/log"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/linkmgr"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
@@ -130,5 +137,130 @@ func TestEndpointRecordsOnePerKey(t *testing.T) {
 	deliver(copies...)
 	if n.records[r1.Key].Seq != r1.Seq || n.records[r2.Key].Seq != r2.Seq {
 		t.Fatal("valid records of different members were not saved")
+	}
+}
+
+// A batch of new records costs one verification per record, one linkmgr
+// update and at most one interface scan; the same batch replayed costs no
+// verification and no update (S-10, F-01).
+func TestEndpointRecordBatchCost(t *testing.T) {
+	self, _ := keys.GenerateMLDSA65()
+	sender, _ := keys.GenerateMLDSA65()
+	nodes := []manifest.Node{{Key: self.IDHex()}, {Key: sender.IDHex()}}
+	var batch []json.RawMessage
+	dir := t.TempDir()
+	for range 64 {
+		k, _ := keys.GenerateMLDSA65()
+		nodes = append(nodes, manifest.Node{Key: k.IDHex()})
+		_, raw, err := endpoints.Issue(dir, "a1b2c3", k, []string{"tls://203.0.113.10:23235"}, "unknown", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch = append(batch, raw)
+	}
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: nodes}
+	n := &runtimeNode{id: "a1b2c3", self: self.IDHex(), raw: [3]byte{0xa1, 0xb2, 0xc3}}
+	n.setView(m, nil)
+	n.initRecords(self)
+	n.sendRecordMessage = func(ed25519.PublicKey, byte, []byte) error { return nil }
+	n.manager = linkmgr.New(&dialRecorder{}, n.self, 1, time.Minute, nil)
+
+	var verified, updates, scans int
+	defer func(v func([]byte, string, func(string, uint64) bool) (endpoints.Record, error), s func() []netip.Prefix, u func(*linkmgr.Manager, map[string][]string, []string, []netip.Prefix)) {
+		verifyRecord, scanPrefixes, managerUpdate = v, s, u
+	}(verifyRecord, scanPrefixes, managerUpdate)
+	verifyRecord = func(raw []byte, id string, accept func(string, uint64) bool) (endpoints.Record, error) {
+		return endpoints.VerifyIf(raw, id, func(k string, seq uint64) bool {
+			ok := accept(k, seq)
+			if ok {
+				verified++
+			}
+			return ok
+		})
+	}
+	scanPrefixes = func() []netip.Prefix { scans++; return nil }
+	update := managerUpdate
+	managerUpdate = func(m *linkmgr.Manager, r map[string][]string, b []string, p []netip.Prefix) {
+		updates++
+		update(m, r, b, p)
+	}
+
+	n.mu.Lock()
+	defer func() {
+		n.stopped = true
+		if n.flush != nil {
+			n.flush.Stop()
+		}
+		n.mu.Unlock()
+	}()
+	deliver := func(rs []json.RawMessage) {
+		body, _ := json.Marshal(map[string]any{"r": rs})
+		n.receiveRecord(sender.NodeBytes(), ext.EndpointRecords, body)
+	}
+	// Four messages of 16 records: one update per message.
+	for start := 0; start < len(batch); start += 16 {
+		deliver(batch[start : start+16])
+	}
+	if len(n.records) != 64 || verified != 64 || updates != 4 || scans != 1 {
+		t.Fatalf("new batch: %d records, %d verifications, %d updates, %d scans", len(n.records), verified, updates, scans)
+	}
+	verified, updates = 0, 0
+	for range 10 {
+		for start := 0; start < len(batch); start += 16 {
+			deliver(batch[start : start+16])
+		}
+	}
+	if verified != 0 || updates != 0 || scans != 1 {
+		t.Fatalf("replayed batch: %d verifications, %d updates, %d scans", verified, updates, scans)
+	}
+	// The prefixes are read again once the scan interval has passed.
+	n.prefixesAt = time.Now().Add(-scanInterval)
+	n.updateManager()
+	if scans != 2 {
+		t.Fatal("prefix cache not refreshed after the scan interval")
+	}
+}
+
+// A failing interface read is retried after the scan interval, not on every
+// tick (F-01).
+func TestRefreshRecordsReadErrorWaits(t *testing.T) {
+	self, _ := keys.GenerateMLDSA65()
+	n := &runtimeNode{id: "a1b2c3", self: self.IDHex(), raw: [3]byte{0xa1, 0xb2, 0xc3}, log: log.New(io.Discard, "", 0)}
+	n.setView(&manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Key: self.IDHex()}}}, nil)
+	n.initRecords(self)
+	reads := 0
+	defer func(f func(string) ([]netip.Addr, error)) { localIPs = f }(localIPs)
+	localIPs = func(string) ([]netip.Addr, error) { reads++; return nil, errors.New("netlink") }
+	now := time.Now()
+	n.refreshRecords(now)
+	n.refreshRecords(now.Add(time.Second))
+	if reads != 1 {
+		t.Fatal("interface reads within the interval:", reads)
+	}
+	n.refreshRecords(now.Add(scanInterval))
+	if reads != 2 {
+		t.Fatal("no retry after the interval:", reads)
+	}
+}
+
+// A peers.cache re-indented by a tool (jq, an editor) keeps its records.
+func TestIndentedCacheRecordsLoad(t *testing.T) {
+	a, _ := keys.GenerateMLDSA65()
+	other, _ := keys.GenerateMLDSA65()
+	m := &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Key: a.IDHex()}, {Key: other.IDHex()}}}
+	r, raw, err := endpoints.Issue(t.TempDir(), "a1b2c3", other, []string{"tls://203.0.113.10:23235"}, "unknown", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, raw, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	n := &runtimeNode{id: "a1b2c3", self: a.IDHex(), raw: [3]byte{0xa1, 0xb2, 0xc3}}
+	n.setView(m, nil)
+	n.cache.Records = map[string]json.RawMessage{r.Key: indented.Bytes()}
+	n.initRecords(a)
+	if n.records[r.Key].Seq != r.Seq || !bytes.Equal(n.cache.Records[r.Key], raw) {
+		t.Fatal("indented cached record dropped")
 	}
 }

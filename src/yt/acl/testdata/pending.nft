@@ -1,8 +1,8 @@
 add table inet yggtail_a1b2c3
 delete table inet yggtail_a1b2c3
 table inet yggtail_a1b2c3 {
- chain input { type filter hook input priority filter; policy accept; iifname != { "lo", "yggtail-a1b2c3" } ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855 drop; iifname "yggtail-a1b2c3" jump in_ygg; }
- chain forward { type filter hook forward priority filter; policy accept; iifname "yggtail-a1b2c3" jump fwd_ygg; oifname "yggtail-a1b2c3" drop; }
+ chain input { type filter hook input priority filter; policy accept; iifname != { "lo", "yggtail-a1b2c3" } ip6 daddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855 drop; iifname != { "lo", "yggtail-a1b2c3" } ip6 saddr fda1:b2c3:402:a6d4:9c8b:76f0:d9a0:2855 drop; iifname "yggtail-a1b2c3" jump in_ygg; }
+ chain forward { type filter hook forward priority filter; policy accept; iifname "yggtail-a1b2c3" jump fwd_ygg; iifname != "yggtail-a1b2c3" oifname "yggtail-a1b2c3" ip6 saddr != fda1:b2c3:1402:a6d4::/64 drop; oifname "yggtail-a1b2c3" drop; }
  chain output { type filter hook output priority filter; policy accept; oifname "yggtail-a1b2c3" drop; }
  chain in_ygg {
   drop

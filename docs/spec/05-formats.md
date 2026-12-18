@@ -26,6 +26,8 @@ Manifest envelope v2:
 - Endpoint records use the same ML-DSA-65 envelope v2 with context `yggtail-endpoint-v2` and exactly one node signature.
 - The `payload` bytes are verified as is. JSON canonicalization is not needed and is not done.
 - `sigs`: 1 to 8 signatures. The envelope is valid if at least one signature is made by a trusted key and is correct. Signatures by unknown keys are ignored.
+- Strict form. Envelopes are stored and relayed verbatim, so a relaying member must not be able to change their bytes: the envelope must be exactly its compact encoding as written by the signer (keys in the order `v`, `payload`, `sigs` and `key`, `pub`, `sig`; no whitespace, unknown or repeated keys, trailing data or line breaks inside base64), and every signature entry must be well-formed: a 64-character lowercase hex ID equal to SHA-256 of its 1,952-byte `pub`, a 3,309-byte `sig`, no ID twice (`net sign` refuses a key given twice). Anything else is rejected, not repaired. The order of the entries is not fixed, so a relay can still reorder them; that changes the hash, not the meaning. An entry of an unknown signer is not verified and stays allowed: during a rotation an envelope legitimately carries roots that a node does not trust yet. A relay can therefore still add well-formed entries of keys of its own up to the limit of 8, which bounds the envelope at 111,517 bytes.
+- The manifest payload must not repeat a key in any object at any depth. The pre-signature header (id, serial, root keys) and the full parse would otherwise read different values from it.
 - Multiple signatures are applied in a single call: `net sign --root-key a.key --root-key b.key`. Adding a signature to an already signed envelope is not needed and not supported.
 
 ## 5.3. Manifest
@@ -81,7 +83,7 @@ The payload is the same document in JSON, as produced by `encoding/json` from a 
 | `v` | int | yes | 3 |
 | `network.id` | string | yes | `^[0-9a-f]{6}$` |
 | `network.base_domain` | string | yes | valid DNS name, 1–10 labels, no trailing dot, lowercase |
-| `network.nameservers` | []string | no | 0–4 elements; each is an IP or `IP:port`, or `[IPv6]:port` |
+| `network.nameservers` | []string | no | 0–4 elements; each is an IP or `IP:port`, or `[IPv6]:port`; no zone, not unspecified (`0.0.0.0`, `::`) |
 | `network.serial` | uint64 | yes | > 0 |
 | `root_keys` | []string | yes | 1–8 unique root IDs |
 | `nodes` | []object | yes | 1–250 elements (`net init` writes an empty list; `net sign` fails until a node is added) |
@@ -111,7 +113,7 @@ Errors at `net sign`:
 - the same wildcard in `domains` of two nodes;
 - an entry in `domains` (exact name or wildcard suffix) equals `base_domain` or lies under it: that namespace holds only the automatic names `<name>.<base_domain>` and `*.<name>.<base_domain>` (package dns);
 - an entry in `domains` equals or lies under `ip6.arpa` or `in-addr.arpa`: with `"resolved"` it would take over reverse DNS of the whole machine;
-- an entry in `network.nameservers` is inside the network prefix `fd<id>::/32`;
+- an entry in `network.nameservers` is inside the network prefix `fd<id>::/32`, has a zone (`%eth0`, which would also slip past that check) or is unspecified;
 - two nodes have the same address or the same subnet (section 5.8; regenerate the key of one of them);
 - an ACL selector refers to a nonexistent name or tag;
 - invalid port entry.
@@ -197,19 +199,23 @@ Directory permissions `0700`.
 | File | Format | Contents |
 | --- | --- | --- |
 | `node.key` | PEM | node private key, `0600` |
-| `trust.json` | JSON | `{"v":3,"id":"a1b2c3","root_keys":["<hex>"]}` |
+| `trust.json` | JSON | `{"v":3,"id":"a1b2c3","root_keys":["<hex>"],"serial":7,"manifest_sha256":"<hex>"}` |
 | `manifest.signed` | envelope | last accepted manifest |
 | `peers.cache` | JSON | see below |
 | `seq` | text | last `seq` of its own endpoint record |
-| `resolv.conf.orig` | text | only with `dns.system: "resolv.conf"` while the node owns `/etc/resolv.conf` (package dns) |
+| `resolv.conf.orig` | text | only with `dns.system: "resolv.conf"` while the node owns `/etc/resolv.conf` ; named `resolv.conf.orig.restoring` while a restore writes it back (package dns) |
+
+`trust.json` holds the trusted root IDs and the rollback floor: `serial` is the highest accepted manifest serial and `manifest_sha256` the SHA-256 of that envelope, both written with every accepted manifest (package trust). A manifest is accepted only with a serial above the loaded manifest's and above `serial`; the envelope with hash `manifest_sha256` is accepted again while the loaded manifest is older, so a lost or undecodable `manifest.signed` never lowers the floor. `join` writes the serial and hash of the invite's manifest; absent fields read as 0. Only `trust reset` replaces the floor: with no manifest it writes none, with `--manifest` the serial and hash of that file (section 15, item 50).
 
 Backup: only `node.key` identifies the node (its address and subnet derive from it, section 5.8). To restore a node on a clean machine, the admin issues `net invite --name <name>` and the node joins with `--key node.key`; `peers.cache` and `seq` are rebuilt. Losing `node.key` means a new key, a new address and `net add-node` with the new key.
 
 `peers.cache`:
 
 ```json
-{"v":2,"records":{"<hex key>":<endpoint record envelope>},"dial":{"quic://203.0.113.5:23235":{"last_ok":1796292000,"fails":0}},"bootstrap":["quic://203.0.113.5:23235"]}
+{"v":2,"records":{"<hex key>":<endpoint record envelope>},"dial":{"<hex key> quic://203.0.113.5:23235":{"last_ok":1796292000,"fails":0},"tls://192.0.2.1:443":{"last_ok":0,"fails":3}},"bootstrap":["quic://203.0.113.5:23235"]}
 ```
+
+- `dial`: linkmgr's state of each endpoint as used for one member, keyed `<hex key> <URI>`, so an endpoint listed by two members has two states (package linkmgr); a bootstrap hint's state is keyed by the hint alone. Entries that match no current record or hint are dropped.
 
 - `bootstrap`: address hints, pinned to a key with `?key=` or not: from the invite, `run --bootstrap`, `connect`. Up to 8 are kept (new ones evict old ones), they survive restarts. Used when the node has no links at all (in `pending` and in `active`, package linkmgr). `yggtail connect --forget <URI>` removes a hint.
 
@@ -217,6 +223,7 @@ Write rules:
 - All files are written atomically: first to a temporary file, then `fsync` and `rename`.
 - The cache is saved no more often than once per 30 s and when the node stops.
 - On load, records of nodes that are not in the manifest are discarded.
+- The cache never stops the node: an unreadable, malformed or other-version file is ignored with a warning (its entries are not reused) and replaced at the next save; a cached hint that no longer validates is dropped with a warning. An invalid `run --bootstrap` argument is still an error.
 
 ## 5.6. Invite
 
@@ -228,7 +235,7 @@ File (JSON, at most 216,723 bytes):
 {"v":3,"kdf":{"alg":"scrypt","log2n":16,"r":8,"p":1},"salt":"<base64 std, 16 bytes>","nonce":"<base64 std, 24 bytes>","ct":"<base64 std>"}
 ```
 
-- key: `scrypt(passphrase, salt, N=2^log2n, r, p, len=32)`; generated with `log2n = 16, r = 8, p = 1`; the decoder accepts `log2n` 15–18, `r` 8, `p` 1 and `alg` only `scrypt`;
+- key: `scrypt(passphrase, salt, N=2^log2n, r, p, len=32)`; generated with `log2n = 16, r = 8, p = 1`; the decoder accepts `log2n` 15–16 (at most 64 MiB of memory for a received file), `r` 8, `p` 1 and `alg` only `scrypt`;
 - cipher: XChaCha20-Poly1305;
 - AD: `yggtail-invite-v3` followed by the bytes `log2n`, `r`, `p`;
 - the passphrase is at least 8 characters (checked when generating; section 15, item 67).

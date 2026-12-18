@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -61,7 +62,13 @@ func SignEnvelope(context string, payload []byte, privateKeys ...*keys.MLDSA65Id
 		return nil, errors.New("expected 1 to 8 signing keys")
 	}
 	e := Envelope{V: EnvelopeVersion, Payload: payload}
+	seen := make(map[string]bool, len(privateKeys))
 	for _, key := range privateKeys {
+		// ParseEnvelope refuses a repeated signer: fail before anything is written.
+		if seen[key.IDHex()] {
+			return nil, errors.New("the same signing key is given twice")
+		}
+		seen[key.IDHex()] = true
 		sig, err := key.SignContext(context, payload)
 		if err != nil {
 			return nil, err
@@ -71,6 +78,14 @@ func SignEnvelope(context string, payload []byte, privateKeys ...*keys.MLDSA65Id
 	return json.Marshal(e)
 }
 
+// ParseEnvelope accepts only the compact encoding [SignEnvelope] writes:
+// exactly the bytes json.Marshal gives for the decoded envelope, and every
+// signature entry well-formed (lowercase hex ID that is the hash of its
+// public key, signature of the exact ML-DSA-65 size, no repeated ID). Envelopes are stored and
+// relayed verbatim, so a relay cannot inflate one with whitespace, unknown
+// fields, ignored base64 line breaks or malformed entries (section 5.2).
+// Entries of unknown signers stay allowed within the 1 to 8 limit: during a
+// rotation an envelope carries roots this node does not trust yet.
 func ParseEnvelope(raw []byte) (*Envelope, error) {
 	if len(raw) > MaxEnvelope {
 		return nil, fmt.Errorf("envelope exceeds %d bytes", MaxEnvelope)
@@ -84,6 +99,23 @@ func ParseEnvelope(raw []byte) (*Envelope, error) {
 	}
 	if len(e.Payload) > MaxPayload {
 		return nil, errors.New("manifest payload exceeds 40 KiB")
+	}
+	seen := make(map[string]bool, len(e.Sigs))
+	suite := keys.MLDSA65Suite{}
+	for _, sig := range e.Sigs {
+		id, err := keys.ParseNodeID(sig.Key)
+		actual, ok := suite.ID(sig.Pub)
+		if err != nil || seen[sig.Key] || !ok || actual != id || len(sig.Sig) != keys.MLDSA65SignatureSize {
+			return nil, fmt.Errorf("%w: malformed or repeated signature entry", ErrBadSignature)
+		}
+		seen[sig.Key] = true
+	}
+	canonical, err := json.Marshal(&e)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(canonical, raw) {
+		return nil, errors.New("envelope is not in compact form")
 	}
 	return &e, nil
 }
@@ -151,6 +183,9 @@ func parsePayload(data []byte, strict bool) (*Manifest, []string, error) {
 	if len(data) > MaxPayload {
 		return nil, nil, errors.New("manifest payload exceeds 40 KiB")
 	}
+	if err := uniqueKeys(data); err != nil {
+		return nil, nil, err
+	}
 	var m Manifest
 	var fields any
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -186,6 +221,44 @@ func parsePayload(data []byte, strict bool) (*Manifest, []string, error) {
 		return nil, nil, err
 	}
 	return &m, append(warnings, w...), nil
+}
+
+// uniqueKeys rejects a JSON object with a repeated key at any depth. The
+// payload is read by a map (Header), a generic tree (inspectFields) and the
+// struct decoder; with a repeated key they would disagree on its value.
+func uniqueKeys(data []byte) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	// One entry per open container: the keys seen, or nil for an array.
+	var stack []map[string]bool
+	key := false // a string token now is an object key
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if name, ok := tok.(string); ok && key {
+			top := stack[len(stack)-1]
+			if top[name] {
+				return fmt.Errorf("duplicate key %q", name)
+			}
+			top[name] = true
+			key = false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, map[string]bool{})
+		case json.Delim('['):
+			stack = append(stack, nil)
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+		}
+		key = len(stack) > 0 && stack[len(stack)-1] != nil
+	}
 }
 
 // inspectFields detects unknown keys at each nesting level. encoding/json's
@@ -360,6 +433,9 @@ func (e *Envelope) Header() (Header, error) {
 	}
 	if len(e.Payload) > MaxPayload {
 		return h, errors.New("manifest payload exceeds 40 KiB")
+	}
+	if err := uniqueKeys(e.Payload); err != nil {
+		return h, err
 	}
 	var fields, network map[string]json.RawMessage
 	if err := json.Unmarshal(e.Payload, &fields); err != nil {

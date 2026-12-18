@@ -127,9 +127,6 @@ func (n *runtimeNode) apply(store func() error) error {
 			return err
 		}
 	}
-	if n.firewall != nil {
-		n.packets.setBlocked(true)
-	}
 	// Publish removal grace before the new membership view so sessions never
 	// observe a removal without its authorized fetch window.
 	peers := n.core.GetPeers()
@@ -151,7 +148,9 @@ func (n *runtimeNode) apply(store func() error) error {
 			n.grace.Delete(key)
 		}
 	}
-	n.setView(m, envelope)
+	// The gate closes before the view swap; the service worker installs the
+	// policy, tun and DNS of the new view and reopens it.
+	n.swapView(m, envelope)
 	v := n.view.Load()
 	for key, r := range n.requests {
 		k, _ := keys.ParseNodeBytes(key)
@@ -159,14 +158,7 @@ func (n *runtimeNode) apply(store func() error) error {
 			delete(n.requests, key)
 		}
 	}
-	if old.active && !v.active {
-		n.stopDNS()
-		n.stopTun()
-	}
-	if err := n.syncServices(m); err != nil {
-		n.fail(err)
-		return err
-	}
+	n.prunePushed(v)
 	n.refreshRecords(time.Now())
 	n.updateManager()
 	for _, p := range n.core.GetPeers() {

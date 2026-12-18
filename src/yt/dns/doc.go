@@ -44,9 +44,10 @@
 //
 // The resolver forwards, so it answers only queries whose source is an
 // address of this machine (loopback or any local interface address) and
-// silently drops the rest. The check is in the server itself, so it holds
-// with firewall "none"; package acl additionally closes the port to the
-// network (section 13).
+// silently drops the rest. The resolver's own address, the usual source, is
+// checked before listing the interface addresses. The check is in the
+// server itself, so it holds with firewall "none"; package acl additionally
+// closes the port to the network (section 13).
 //
 // It listens on the node address on tun, port 53 or the port from
 // dns.listen "auto:<port>". Loopback does not work: systemd-resolved sends a
@@ -64,8 +65,12 @@
 //   - "resolved": resolvectl registers the resolver on tun with routing
 //     domains for base_domain, every exact name and wildcard suffix in
 //     domains, and both reverse zones, and sets default-route no, so the
-//     machine's other DNS never depends on the node (split DNS). The list is
-//     re-registered on every manifest; Close runs resolvectl revert. Without
+//     machine's other DNS never depends on the node (split DNS).
+//     default-route is set first, so a partial registration never makes tun
+//     the machine's default DNS route; a failed step reverts the link. The
+//     list is re-registered on every manifest, and every 30 s while the last
+//     registration failed, because until it succeeds the network's names go
+//     to the machine's other DNS. Close runs resolvectl revert. Without
 //     resolved the server still runs and a warning names the other modes.
 //   - "resolv.conf": the node owns /etc/resolv.conf (nameserver = the
 //     resolver, search = base_domain), all machine DNS goes through it with
@@ -79,6 +84,15 @@
 //     DHCP client rewrote the file, the new content becomes the original and
 //     the file is taken over again. Restore writes the original back only
 //     while the file still carries this network's marker; `yggtail dns
-//     restore` and the init scripts call it after a crash.
+//     restore` and the init scripts call it after a crash. The in-place
+//     write truncates first and syncs after writing; a crash or a full disk
+//     in between leaves an empty or cut file without a complete marker.
+//     While the original is saved, an empty file or a cut of the marker
+//     line counts as the node's: Restore writes the original back, and a
+//     takeover keeps the saved original. Restore parks the original as
+//     resolv.conf.orig.restoring while it writes, so a restore cut short is
+//     finished by the next restore or takeover. Any other file without the
+//     marker is another program's (a DHCP client may write a shorter file
+//     than before) and becomes the new original.
 //   - "off": nothing on the machine is touched; the admin routes queries.
 package dns

@@ -190,16 +190,16 @@ func (n *runtimeNode) requestFailed(key string, now time.Time) {
 	n.failed[key] = now
 }
 
-// mayRequest takes turns between the neighbors that offer one serial: the one
-// whose last failure is oldest goes first. Otherwise a neighbor could hold the
-// only request of a serial forever and keep back, for example, its own removal.
-// The failure counts for every serial and outlives the link, so neither other
-// offers nor a reconnect reset it. A neighbor busy with another serial is not
-// waited for.
-func (n *runtimeNode) mayRequest(key string, serial uint64) bool {
-	for other, o := range n.offers {
-		if other != key && o.Serial == serial && n.requests[other] == nil &&
-			n.failed[other].Before(n.failed[key]) && !n.store.Rejected(o.Hash) {
+// mayRequest takes turns between the neighbors that offer one serial and
+// hash: the one whose last failure is oldest goes first. Otherwise a neighbor
+// that repeats an honest offer could hold its only request forever and keep
+// back, for example, its own removal. The failure counts for every serial and
+// outlives the link, so neither other offers nor a reconnect reset it. A
+// neighbor busy with another serial is not waited for.
+func (n *runtimeNode) mayRequest(key string, o offer) bool {
+	for other, oo := range n.offers {
+		if other != key && oo == o && n.requests[other] == nil &&
+			n.failed[other].Before(n.failed[key]) && !n.store.Rejected(oo.Hash) {
 			return false
 		}
 	}
@@ -216,12 +216,16 @@ func (n *runtimeNode) requestFrom(key string, o offer, now time.Time) {
 		}
 		n.requestFailed(key, now) // expired or given up for a higher serial
 	}
+	// One request per serial and hash: a false offer for the next serial
+	// (predictable, any member can make one) cannot delay a different offer,
+	// and each neighbor still holds at most one reassembly.
+	hash, _ := offerHash(o)
 	for _, pending := range n.requests {
-		if pending.Serial == o.Serial && now.Before(pending.expires) {
+		if pending.Serial == o.Serial && pending.hash == hash && now.Before(pending.expires) {
 			return
 		}
 	}
-	if !n.mayRequest(key, o.Serial) {
+	if !n.mayRequest(key, o) {
 		return
 	}
 	k, err := keys.ParseNodeBytes(key)

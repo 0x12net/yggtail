@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -147,9 +148,11 @@ func TestAuthHandshakeRejectsReplay(t *testing.T) {
 	for _, scheme := range authSchemes {
 		t.Run(scheme, func(t *testing.T) {
 			x := newAuthCore(t)
-			var filtered atomic.Bool
+			// The filter sees the claimed key once per handshake, before any
+			// proof; it never sees it again as a proven key.
+			var filtered atomic.Int32
 			y := newAuthCore(t, KeyFilter(func(key ed25519.PublicKey, _ bool) bool {
-				filtered.Store(true)
+				filtered.Add(1)
 				return true
 			}))
 			meta, proof := captureHandshake(t, x, scheme)
@@ -188,8 +191,8 @@ func TestAuthHandshakeRejectsReplay(t *testing.T) {
 					t.Fatalf("replayed outbound handshake with pinned key: %v", err)
 				}
 			})
-			if filtered.Load() {
-				t.Fatal("KeyFilter saw an unauthenticated key")
+			if n := filtered.Load(); n != 2 {
+				t.Fatalf("KeyFilter calls for two replayed handshakes: %d, want 2 claims", n)
 			}
 		})
 	}
@@ -373,5 +376,101 @@ func TestAuthHandshakeRequiresNonce(t *testing.T) {
 	err = a.links.handler(linkTypeIncoming, linkOptions{}, &linkConn{Conn: ca}, nil, false)
 	if !errors.Is(err, ErrHandshakeMissingNonce) {
 		t.Fatalf("handshake without nonce: %v", err)
+	}
+}
+
+// noProof completes the metadata exchange with meta and reports an error
+// unless the other side then closes without sending a proof.
+func noProof(conn net.Conn, meta []byte) error {
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := conn.Write(meta); err != nil {
+		return err
+	}
+	// Closing a QUIC connection may discard the metadata still in flight;
+	// a close before or after it is the same verdict.
+	var theirs version_metadata
+	if err := theirs.decode(conn, nil); err != nil {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return err
+		}
+		return nil
+	}
+	n, err := io.Copy(io.Discard, conn)
+	var timeout net.Error
+	if n != 0 || (errors.As(err, &timeout) && timeout.Timeout()) {
+		return fmt.Errorf("peer sent %d bytes after metadata (%v), want a close without proof", n, err)
+	}
+	return nil
+}
+
+// yggtail: a key refused by KeyFilter gets no proof signature (audit finding S-12).
+func TestAuthHandshakeFiltersClaimedKey(t *testing.T) {
+	for _, scheme := range authSchemes {
+		t.Run(scheme, func(t *testing.T) {
+			m := newAuthCore(t)
+			var inboundSeen, outboundSeen atomic.Int32
+			y := newAuthCore(t, KeyFilter(func(key ed25519.PublicKey, inbound bool) bool {
+				if inbound {
+					inboundSeen.Add(1)
+				} else {
+					outboundSeen.Add(1)
+				}
+				return !key.Equal(m.PublicKey())
+			}))
+
+			t.Run("inbound", func(t *testing.T) {
+				ln, u := rawListen(t, y, scheme)
+				errc := acceptHandler(y, ln)
+				conn, err := rawDial(m, u)
+				require_NoError(t, err)
+				defer conn.Close()
+				require_NoError(t, noProof(conn, testMetadata(t, m)))
+				if err := handshakeResult(t, errc); err == nil || err.Error() != "key not allowed" {
+					t.Fatalf("inbound handshake of a refused key: %v", err)
+				}
+			})
+
+			t.Run("outbound", func(t *testing.T) {
+				ln, u := rawListen(t, m, scheme)
+				meta := testMetadata(t, m)
+				result := make(chan error, 1)
+				go func() {
+					conn, err := ln.Accept()
+					if err == nil {
+						defer conn.Close()
+						err = noProof(conn, meta)
+					}
+					result <- err
+				}()
+				conn, err := rawDial(y, u)
+				require_NoError(t, err)
+				defer conn.Close()
+				err = handshakeResult(t, dialHandler(y, conn, linkOptions{}))
+				if err == nil || err.Error() != "key not allowed" {
+					t.Fatalf("outbound handshake to a refused key: %v", err)
+				}
+				_ = conn.Close() // the link worker closes a failed connection
+				require_NoError(t, <-result)
+			})
+			if inboundSeen.Load() != 1 || outboundSeen.Load() != 1 {
+				t.Fatalf("filter calls inbound %d outbound %d, want one claim each", inboundSeen.Load(), outboundSeen.Load())
+			}
+		})
+	}
+}
+
+// yggtail: a claim of our own key never stops an outbound redial before the
+// proof, and an inbound one is refused before signing.
+func TestAuthHandshakeClaimedSelf(t *testing.T) {
+	y := newAuthCore(t)
+	ok := version_metadata{publicKey: y.PublicKey()}
+	if err := y.links.checkClaimedKey(ok.publicKey, false); err != nil {
+		t.Fatalf("outbound self claim decided before proof: %v", err)
+	}
+	if err := y.links.checkClaimedKey(ok.publicKey, true); !errors.Is(err, ErrLinkToSelf) {
+		t.Fatalf("inbound self claim: %v", err)
 	}
 }
