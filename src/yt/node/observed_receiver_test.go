@@ -56,7 +56,7 @@ func TestStoreObservedChunksAndRefresh(t *testing.T) {
 	}
 }
 
-func TestStoreObservedRequiresUnambiguousLink(t *testing.T) {
+func TestStoreObservedRequiresLinkID(t *testing.T) {
 	const peer = "observer"
 	now := time.Now()
 	remote := netip.MustParseAddrPort("203.0.113.3:23235")
@@ -72,8 +72,9 @@ func TestStoreObservedRequiresUnambiguousLink(t *testing.T) {
 	}{
 		{"unknown ID", []string{"quic"}, []string{"missing"}, 2, netip.AddrPort{}},
 		{"mismatched transport", []string{"tls"}, []string{"a"}, 2, netip.AddrPort{}},
-		{"ambiguous legacy", nil, nil, 2, netip.AddrPort{}},
-		{"unambiguous legacy", nil, nil, 1, links[0].socket},
+		{"row without ID", []string{"quic"}, []string{""}, 1, netip.AddrPort{}},
+		{"rows without types or IDs", nil, nil, 1, netip.AddrPort{}},
+		{"first QUIC socket", []string{"quic"}, []string{"a"}, 2, links[0].socket},
 		{"second QUIC socket", []string{"quic"}, []string{"b"}, 2, links[1].socket},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

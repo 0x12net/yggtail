@@ -3,9 +3,10 @@
 //
 // # State on disk
 //
-// Two files live in the state directory: trust.json ([State]: network id, the
-// ML-DSA-65 root IDs trusted now and the rollback floor) and manifest.signed
-// (the accepted envelope as received), formats in section 5.5. trust.json is never created from network input: [Initialize]
+// One file lives in the state directory: trust.json ([State]: network id, the
+// ML-DSA-65 root IDs trusted now, the rollback floor and the accepted
+// envelope as received), format in section 5.5. trust.json is never created
+// from network input: [Initialize]
 // writes it once, from an invite at join or from trust reset, and publishes it
 // with link(2) so two concurrent initializers cannot overwrite each other.
 // There is no trust on first use (section 2, item 4).
@@ -32,14 +33,13 @@
 //
 // # Rollback floor
 //
-// The serial alone in manifest.signed would make the floor 0 whenever that
-// file is lost or does not decode, and an old envelope signed by a trusted
-// root (from a removed member, by push or gossip) would be accepted again.
-// So every commit also writes the accepted serial and the SHA-256 of its
-// envelope into trust.json, and acceptance requires a serial above both the
-// loaded manifest's and the floor's. The envelope whose hash is the floor's
-// is accepted again while the loaded manifest is older: it restores a lost
-// manifest and finishes a commit interrupted between its two writes. Only
+// The serial alone in the stored envelope would make the floor 0 whenever
+// it does not decode, and an old envelope signed by a trusted root (from a
+// removed member, by push or gossip) would be accepted again. So every
+// commit also writes the accepted serial and the SHA-256 of its envelope,
+// and acceptance requires a serial above both the loaded manifest's and the
+// floor's. The envelope whose hash is the floor's is accepted again while
+// the loaded manifest is older: it restores an ignored manifest. Only
 // trust reset lowers the floor (section 15, item 50): it writes none, or the
 // serial and hash of the manifest it installs. An absent floor reads as 0.
 //
@@ -67,13 +67,17 @@
 // which trusts members with this diagnostic. The record lives in memory
 // (section 15, items 56, 80).
 //
-// # Crash order
+// # Writes
 //
-// Both files are written atomically, trust.json first. A crash between the two
-// writes leaves new roots with the previous manifest. [Open] therefore parses
-// manifest.signed without re-verifying its signatures (section 15, item 55):
-// the node verified it when it was accepted, and its signer may have rotated
-// out since. A stored manifest that fails parsing or carries a foreign id is
-// ignored and reported by [Store.Ignored]; the node then starts without one,
-// still bound by the floor in trust.json.
+// A commit replaces trust.json in one atomic write, so a crash leaves either
+// the old or the new roots, floor and manifest, never a mix (section 15, item
+// 120). A failed write changes nothing in memory, and for writeBackoff no
+// commit of that serial or a lower one writes again: every offer of the
+// envelope would otherwise repeat the write and its sync. A newer envelope
+// still writes, so an older one that failed cannot hold the node back. [Open] parses the stored envelope without
+// re-verifying its signatures (section 15, item 55): the node verified it
+// when it was accepted, and its signer may have rotated out since. A stored
+// manifest that fails parsing, carries a foreign id or does not match the
+// floor's hash is ignored and reported by [Store.Ignored]; the node then
+// starts without one, still bound by the floor.
 package trust

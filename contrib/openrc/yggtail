@@ -3,11 +3,20 @@ description="yggtail private IPv6 network"
 id=${RC_SVCNAME#yggtail.}
 command=/usr/bin/yggtail
 command_args="run --id $id"
-command_background=yes
+# supervise-daemon starts the daemon again 5 s after it exits on its own and
+# sends its output to syslog; a crash leaves /etc/resolv.conf to the next
+# start, which takes its own file back, and stop gives it back (stop_post).
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=0
+# Shutdown removes the nft table, tun and DNS: give it 30 s as BusyBox does.
+retry="TERM/30/KILL/5"
+output_logger="logger -t yggtail.$id -p daemon.info"
+error_logger="logger -t yggtail.$id -p daemon.err"
 # Group yggtail, as Group= in the systemd unit: the daemon hands its socket to
 # that group without CAP_CHOWN.
 command_user="root:yggtail"
-pidfile="/run/yggtail/$id.pid"
+pidfile="/run/yggtail/$id.supervisor.pid"
 # The daemon runs as root but keeps only CAP_NET_ADMIN (tun, routes, nftables,
 # conntrack) and CAP_NET_BIND_SERVICE (resolver on port 53): every other
 # capability leaves the bounding set, also for the nft and resolvectl it runs.

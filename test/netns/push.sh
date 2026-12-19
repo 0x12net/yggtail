@@ -107,6 +107,5 @@ echo "Publishing from the bench host added b1 and removed a2."
 
 # Publishing through a node's admin socket still waits for propagation.
 admin sign
-receipt=$(node a1 net publish --local "$work/admin/network.signed" --wait 2>&1)
-if [[ $receipt == *"has not been confirmed"* ]]; then echo "$receipt" >&2; exit 1; fi
+node a1 net publish --local "$work/admin/network.signed" --wait # exits 5 without a confirmation
 poll 90 all_have "$(serial)" pub1 a1 b1

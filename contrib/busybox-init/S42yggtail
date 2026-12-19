@@ -2,7 +2,11 @@
 # Manage every joined instance using BusyBox start-stop-daemon.
 # Unsandboxed: BusyBox has no way to drop capabilities or set no_new_privs, so
 # the daemon runs as root with full privileges.
+# Each instance runs under a supervisor (this script, "supervise <id>"): it
+# sends the daemon's output to syslog through logger, gives /etc/resolv.conf
+# back after every exit and starts the daemon again 5 s after a crash.
 set -eu
+self=$(readlink -f "$0")
 case "${1:-}" in
     start)
         mkdir -p /run/yggtail
@@ -10,9 +14,47 @@ case "${1:-}" in
         chmod 0750 /run/yggtail
         ;;
     stop) ;;
-    restart) "$0" stop; exec "$0" start ;;
+    restart) "$self" stop; exec "$self" start ;;
+    supervise)
+        id=$2
+        log="/run/yggtail/$id.log"
+        stopping=0
+        child=
+        trap 'stopping=1; test -z "$child" || kill -TERM "$child" 2>/dev/null || true' TERM INT
+        while test "$stopping" = 0; do
+            # A new FIFO and logger for each run: a logger that died never
+            # takes the next run down with SIGPIPE.
+            rm -f "$log"
+            mkfifo -m 0600 "$log"
+            logger -t "yggtail.$id" <"$log" &
+            /usr/bin/yggtail run --id "$id" >"$log" 2>&1 &
+            child=$!
+            # A TERM that came before child was set reached nobody.
+            test "$stopping" = 0 || kill -TERM "$child" 2>/dev/null || true
+            # wait returns early when a trapped signal arrives; wait again.
+            code=0
+            wait "$child" || code=$?
+            while kill -0 "$child" 2>/dev/null; do wait "$child" || code=$?; done
+            child=
+            # Give /etc/resolv.conf back if the node owned it, even after a crash.
+            /usr/bin/yggtail dns restore --id "$id" 2>&1 | logger -t "yggtail.$id" || true
+            test "$stopping" = 0 || break
+            logger -t "yggtail.$id" "yggtail run --id $id exited with code $code; restarting in 5 s" || true
+            sleep 5
+        done
+        rm -f "$log"
+        exit 0
+        ;;
     *) echo "Usage: $0 {start|stop|restart}" >&2; exit 2 ;;
 esac
+
+# supervisor prints the pid of the live supervisor of instance $1; a pid file
+# whose process is gone or is another program is not trusted.
+supervisor() {
+    pid=$(cat "/run/yggtail/$1.pid" 2>/dev/null) || return 1
+    tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q -- " supervise $1 \$" || return 1
+    echo "$pid"
+}
 
 rc=0
 for trust in /var/lib/yggtail/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/trust.json; do
@@ -23,23 +65,27 @@ for trust in /var/lib/yggtail/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/t
     case "$1" in
         start)
             test -e /dev/net/tun || modprobe tun
-            start-stop-daemon -S -q -b -m -o -p "$pidfile" -x /usr/bin/yggtail -- run --id "$id" || rc=1
+            # The pid file names the supervisor; a running one is left alone.
+            if supervisor "$id" >/dev/null; then continue; fi
+            rm -f "$pidfile"
+            start-stop-daemon -S -q -b -m -p "$pidfile" -x /bin/sh -- "$self" supervise "$id" || rc=1
             ;;
         stop)
-            if start-stop-daemon -K -q -o -s TERM -p "$pidfile" -x /usr/bin/yggtail; then
-                # Wait for the old instance to release its lock before a restart.
+            if pid=$(supervisor "$id") && kill -TERM "$pid" 2>/dev/null; then
+                # Wait for the supervisor: it stops the daemon, which releases
+                # its lock, and restores /etc/resolv.conf.
                 timeout=30
-                while start-stop-daemon -K -q -t -p "$pidfile" -x /usr/bin/yggtail; do
+                while supervisor "$id" >/dev/null; do
                     test "$timeout" -gt 0 || break
                     sleep 1
                     timeout=$((timeout - 1))
                 done
                 if test "$timeout" -gt 0; then rm -f "$pidfile"; else rc=1; fi
             else
-                rc=1
+                rm -f "$pidfile"
+                # Nothing supervised it: give /etc/resolv.conf back anyway.
+                /usr/bin/yggtail dns restore --id "$id" || rc=1
             fi
-            # Give /etc/resolv.conf back if the node owned it, even after a crash.
-            /usr/bin/yggtail dns restore --id "$id" || rc=1
             ;;
     esac
 done

@@ -5,8 +5,8 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
 1. **`KeyFilter`** (`src/core/options.go`, `src/core/link.go`).
    - New option `KeyFilter func(key ed25519.PublicKey, inbound bool) bool`, stored in an `atomic.Pointer`. There is a method `Core.SetKeyFilter(f)` that can be called on the fly.
    - The check is in `links.handler` after the handshake, **for all link types, including local** (next to the `AllowedPublicKeys` check in `links.handler`). Rejection closes the connection with the error "key not allowed".
-   - With `AuthenticatedHandshake` the filter also runs on the key the peer claims in its metadata, before this side signs its link proof (`authenticate`, `src/core/yggtail_handshake.go`), so a key the filter refuses costs no proof signature and no verification. The filter must therefore be a pure function of the key and direction, free of side effects, because it now runs on keys nobody has proven. The check on the proven key stays. An inbound claim of the node's own key is refused there too; an outbound one is left to the proof, because `ErrLinkToSelf` ends redialing.
-   - The early check is a membership oracle, accepted as a trade-off pending the owner's decision (section 15 item 129): a stranger that completes the TLS or QUIC handshake and claims any key in its metadata sees the listener send its proof when the filter accepts that key and close without a proof when it refuses, so it can test, one admitted connection per guess, whether a key it does not own is a member. Before the early check the listener signed for every claim and the answer was the same for all keys. The same holds outbound for a listener that a member dials. The alternative, the listener verifying the dialer's proof before it signs, would close the oracle at the cost of a changed proof order.
+   - With `AuthenticatedHandshake` the filter also runs before this side signs its link proof (`authenticate`, `src/core/yggtail_handshake.go`), so a key the filter refuses costs no proof signature: outbound on the key the listener claims, inbound on the key the dialer has just proven. The outbound check runs on a claim, so the filter must be a pure function of the key and direction, free of side effects. The check in `links.handler` stays. An inbound claim of the node's own key is refused there too; an outbound one is left to the proof, because `ErrLinkToSelf` ends redialing.
+   - No membership oracle inbound (task 19.5, section 15 item 129): the listener verifies the dialer's proof before the filter and before it signs, so a claim without a valid proof, of a member's key or any other, ends with the same error, the same work and no bytes after the listener's metadata. A stranger proving its own key learns only that its own key is refused. Outbound, the dialer's filter runs after the channel binding checked the listener's TLS certificate against the claimed key, so with inline identities (all of yggtail) a listener learns nothing about keys it does not own either. With ed25519 identities, which yggtail does not use, a listener that a member dials can still test a claimed key (proof sent versus closed).
    - Stage 6: option `MaxInboundPerKey` (yggtail: 4); an inbound link beyond the limit is closed after the handshake.
 2. **QUIC on a shared UDP socket** (`src/core/link_quic.go`, `src/core/options.go`, `src/core/core.go`).
    - Option `SharedQUIC` (yggtail: on); without it, upstream behavior is unchanged.
@@ -28,7 +28,7 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
    - `SetSourceFilter(func(key ed25519.PublicKey) bool)`: incoming packets from keys that do not pass the filter are dropped (`keyStore.readPC`, next to the source address check).
    - With scheme v2 (item 7) `readPC` drops every packet while no source filter is set, the path-notification hook is not installed and `update` keeps no address cache: routes come only from the manifest resolvers.
 5. **Closing links by key** (`src/core/api.go`, `src/core/link.go`): `Core.CloseLinksTo(key ed25519.PublicKey)` closes all links with this key (of any type).
-6. **Peer address** (`src/core/api.go`): `PeerInfo.RemoteAddr string` — `conn.RemoteAddr().String()` of the link; `PeerInfo.LocalAddr string` — the local socket of the link; `PeerInfo.LinkID string` — the QUIC exporter ID used by observed-address reports (section 6.5), empty for `tls`.
+6. **Peer address** (`src/core/api.go`): `PeerInfo.RemoteAddr string` — `conn.RemoteAddr().String()` of the link; `PeerInfo.LocalAddr string` — the local socket of the link; `PeerInfo.LinkID string` — the TLS exporter ID of a `tls` or `quic` link used by observed-address reports (section 6.5), set once in the link handler (`src/core/yggtail_observed.go`).
 7. **Address scheme** (`src/address/`; stage 6 replaces the stage 1 `SetPrefix` with scheme v2, section 5.8).
    - `SetNetwork(id [3]byte)` with a panic on a repeated call. It switches `AddrForKey`, `SubnetForKey`, `Address.IsValid`, `Subnet.IsValid` and `GetPrefix` to scheme v2; `GetPrefix` returns the 4-byte `fd<id>` and the prefix length is 32.
    - `Address.GetKey` / `Subnet.GetKey` (partial key lookup) are not supported in scheme v2: yggtail resolves addresses through the manifest (item 4), and a packet without a resolver match is dropped.
@@ -44,10 +44,11 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
    - Without the options, upstream behavior is unchanged.
    - With a codec set, `CallPeer` is called without `key` and `password` in the URI.
    - Stage 6: `Decode` also returns the sender key and a dial decision; `CallPeer` gets `?key=<hex>` (section 6.4, beacon v2).
+   - Beacon dials are limited per source address, zone and sender key, with a shared dial budget and a reserve for pairs that had a link (`yggtail_beacon_limit.go`, section 6.4, task 19.2).
 9. **`PeerFilter`** — an upstream mechanism; only its value in `cmd/yggtail` changes (package node). Stage 6: link-local and `169.254.0.0/16` are also forbidden after name resolution; core applies the filter to resolved addresses in `findSuitableIP`, which now receives the dial interface so that interface-bound link-local dials (multicast beacons) still pass (`src/core/yggtail_peerfilter.go`, task 6.9).
 10. **Authenticated link handshake** (stage 6, `src/core/version.go`, `src/core/link.go`, `src/core/link_*.go`). Option `AuthenticatedHandshake`; without it, upstream behavior is unchanged.
    - Metadata gains a field `metaNonce` (32 random bytes, wire id `0x7974`, away from upstream ids). With the option, a peer without it is rejected, and the node announces minor version `ProtocolVersionMinor | 0x8000`, so builds without item 10 fail the version check before any proof is exchanged.
-   - After both metadata blocks are exchanged, each side sends `proof = Sign(priv, "yggtail-link-v1" || 0x00 || role || binding || nonce_dialer || nonce_listener || key_dialer || key_listener)`, `role` = 0 for the dialer and 1 for the listener, and verifies the peer's proof with the peer's key and opposite role.
+   - After both metadata blocks are exchanged, each side sends `proof = Sign(priv, "yggtail-link-v1" || 0x00 || role || binding || nonce_dialer || nonce_listener || key_dialer || key_listener)`, `role` = 0 for the dialer and 1 for the listener, and verifies the peer's proof with the peer's key and opposite role. The dialer sends its proof first; the listener reads and verifies it, applies `KeyFilter`, and only then signs and sends its own (task 19.5).
    - `binding` (32 bytes): `ExportKeyingMaterial("EXPORTER-yggtail-link-v1", nil, 32)` for `tls` and `quic`; 32 zero bytes for upstream transports without TLS (`unix`, `ws`, `tcp`), which yggtail does not use.
    - Pinned keys (`?key=`) and `KeyFilter` are checked against the authenticated key. An inbound handshake ends by the admission deadline of item 14 (10 s), an outbound one by the upstream 6 s.
 
@@ -62,12 +63,11 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
            L->>D: metadata (key, version | 0x8000, metaNonce)
        end
        Note over D,L: version check: a peer without item 10 fails here
-       par proofs
-           D->>L: Sign(dialer key, "yggtail-link-v1", 0, role 0, binding, nonces, keys)
-       and
-           L->>D: Sign(listener key, "yggtail-link-v1", 0, role 1, binding, nonces, keys)
-       end
-       Note over D,L: each verifies the peer's proof under the opposite role
+       Note over D: KeyFilter on the listener's claimed key
+       D->>L: Sign(dialer key, "yggtail-link-v1", 0, role 0, binding, nonces, keys)
+       Note over L: verify the dialer's proof (role 0), then KeyFilter on it;<br/>either failing closes without a proof
+       L->>D: Sign(listener key, "yggtail-link-v1", 0, role 1, binding, nonces, keys)
+       Note over D: verify the listener's proof (role 1)
        Note over D: pinned ?key= checked against the proven key
        Note over D,L: KeyFilter on the proven key, then the inbound limit per key
    ```

@@ -39,6 +39,7 @@ type options struct {
 	roots, hints, addresses, to                           []string
 	json, wait, forget, generate, force, local, root      bool
 	args                                                  []string
+	require                                               int
 }
 
 func parseOptions(command string, args []string, w io.Writer) (options, error) {
@@ -93,6 +94,7 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		f.BoolVar(&o.local, "local", false, "publish through the node running on this machine")
 		f.BoolVar(&o.wait, "wait", false, "with --local, wait for propagation")
 		f.Func("to", "member URI with ?key= to push to, instead of admin.hjson", func(s string) error { o.to = append(o.to, s); return nil })
+		f.IntVar(&o.require, "require", 0, "succeed when this many destinations accepted (default: all)")
 	case "connect":
 		f.BoolVar(&o.forget, "forget", false, "remove the bootstrap hint")
 	}
@@ -141,6 +143,12 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 	}
 	if command == "net publish" && o.local && len(o.to) > 0 {
 		return o, usage("--to pushes from this machine and cannot be combined with --local")
+	}
+	if command == "net publish" && o.local && o.require != 0 {
+		return o, usage("--require counts pushes from this machine and cannot be combined with --local")
+	}
+	if command == "net publish" && o.require < 0 {
+		return o, usage("--require must be positive")
 	}
 	if command == "net publish" && !o.local && (o.wait || o.id != "") {
 		return o, usage("--wait and --id need --local")

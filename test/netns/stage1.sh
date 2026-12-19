@@ -175,14 +175,21 @@ rogue add-node --name inet --generate-key >/dev/null
 invite_for rogue inet "$work/inet/inet.invite" --bootstrap tls://203.0.113.10:23235 --bootstrap tls://192.168.1.10:23235 --bootstrap tls://192.168.1.11:23235 --bootstrap tls://192.168.2.10:23235
 node inet join "$work/inet/inet.invite" --passphrase-file "$pass"
 start inet
+# A member verifies the dialer's proof before it proves its own key, and the
+# rogue, pending on its own manifest, refuses every member before it proves
+# anything (spec 11 item 1): each of its dials ends with its own refusal.
 deadline=$((SECONDS + 90))
-for n in "${nodes[@]}"; do
-    until grep -q 'key not allowed' "$work/$n.log"; do
-        if (( SECONDS >= deadline )); then echo "$n never rejected the unlisted key" >&2; exit 1; fi
+for host in 203.0.113.10 192.168.1.10 192.168.1.11 192.168.2.10; do
+    until grep -q "Link $host:23235 error: key not allowed" "$work/inet.log"; do
+        if (( SECONDS >= deadline )); then echo "inet never refused the member at $host" >&2; exit 1; fi
         sleep .3
     done
 done
 node inet status --json | jq -e '.links_count == 0' >/dev/null
+inet_key=$(node inet status --json | jq -er .self.key)
+for n in "${nodes[@]}"; do
+    if node "$n" peers --json | jq -e --arg k "$inet_key" 'any(.[]; .key == $k)' >/dev/null; then echo "$n linked with the rogue" >&2; exit 1; fi
+done
 
 # Keep a live ICMP stream across both transitions of the root rotation.
 ip netns exec "$prefix-a1" ping -6 -n -i .3 "${addr[b1]}" > "$work/rotation.log" 2>&1 &

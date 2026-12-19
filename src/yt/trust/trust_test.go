@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 )
 
 func key(n byte) ed25519.PrivateKey     { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, 32)) }
@@ -32,6 +34,16 @@ func signed(t *testing.T, id string, n uint64, roots []keys.RootID, k *keys.MLDS
 		t.Fatal(err)
 	}
 	return b
+}
+func storeState(t *testing.T, dir string, state State) {
+	t.Helper()
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWrite(filepath.Join(dir, "trust.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 func store(t *testing.T) *Store {
 	t.Helper()
@@ -217,62 +229,12 @@ func TestRestartAfterRotation(t *testing.T) {
 		t.Fatal(state, m)
 	}
 }
-func TestCrashBetweenWrites(t *testing.T) {
-	s := store(t)
-	a, b := root(0).RootID(), root(1).RootID()
-	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
-		t.Fatal(err)
-	}
-	// trust.json of serial 2 is durable, manifest.signed is still serial 1.
-	data, _ := json.Marshal(State{V: Version, ID: "a1b2c3", RootKeys: []keys.RootID{b}})
-	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, m, _ := reopened.Snapshot()
-	if state.RootKeys[0] != b || m == nil || m.Network.Serial != 1 {
-		t.Fatal(state, m)
-	}
-	if err := reopened.Accept(signed(t, "a1b2c3", 2, []keys.RootID{b}, root(1)), ""); err != nil {
-		t.Fatal(err)
-	}
-}
-func TestFailedManifestWrite(t *testing.T) {
-	s := store(t)
-	b := root(1).RootID()
-	dst := filepath.Join(s.dir, "manifest.signed")
-	if err := os.Mkdir(dst, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Accept(signed(t, "a1b2c3", 2, []keys.RootID{b}, root(0)), ""); err == nil {
-		t.Fatal("write should fail")
-	}
-	// Memory matches disk: new roots, no manifest.
-	if state, m, _ := s.Snapshot(); state.RootKeys[0] != b || m != nil {
-		t.Fatal(state, m)
-	}
-	if err := os.Remove(dst); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state, m, _ := reopened.Snapshot(); state.RootKeys[0] != b || m != nil {
-		t.Fatal(state, m)
-	}
-}
 func TestIgnoredManifest(t *testing.T) {
 	a := root(0).RootID()
 	good := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
 	for _, raw := range [][]byte{good[:len(good)/2], signed(t, "d4e5f6", 1, []keys.RootID{a}, root(0))} {
 		s := store(t)
-		if err := os.WriteFile(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
-			t.Fatal(err)
-		}
+		storeState(t, s.dir, NewState("a1b2c3", []keys.RootID{a}, 1, raw))
 		reopened, err := Open(s.dir)
 		if err != nil || reopened.Ignored() == nil {
 			t.Fatal(err)
@@ -280,6 +242,26 @@ func TestIgnoredManifest(t *testing.T) {
 		if _, m, _ := reopened.Snapshot(); m != nil {
 			t.Fatal("pending node has a manifest")
 		}
+	}
+	// A valid envelope of this network that is not the floor's is ignored;
+	// only the floor's own envelope is taken again.
+	s := store(t)
+	floor := signed(t, "a1b2c3", 5, []keys.RootID{a}, root(0))
+	mismatched := NewState("a1b2c3", []keys.RootID{a}, 5, floor)
+	mismatched.Manifest = signed(t, "a1b2c3", 5, []keys.RootID{a, root(1).RootID()}, root(0))
+	storeState(t, s.dir, mismatched)
+	r, err := Open(s.dir)
+	if err != nil || r.Ignored() == nil {
+		t.Fatal("an envelope that is not the floor's was loaded", err)
+	}
+	if _, m, _ := r.Snapshot(); m != nil {
+		t.Fatal("a mismatched envelope was loaded")
+	}
+	if err := r.AcceptPushed(mismatched.Manifest); !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("the mismatched envelope at the floor: %v", err)
+	}
+	if err := r.AcceptPushed(floor); err != nil {
+		t.Fatalf("the floor's envelope: %v", err)
 	}
 }
 
@@ -413,8 +395,8 @@ func TestMissedRotationRequiresValidUnknownSignature(t *testing.T) {
 	}
 }
 
-// Audit finding P-02: the rollback floor lives in trust.json, so an
-// unreadable manifest.signed does not let an older root-signed envelope back
+// Audit finding P-02: the rollback floor is kept apart from the envelope,
+// so an unreadable stored envelope does not let an older root-signed envelope back
 // in, neither by push nor by a member's relay.
 func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 	s := store(t)
@@ -428,9 +410,9 @@ func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 	if err := s.Accept(latest, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.dir, "manifest.signed"), []byte("{corrupt"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	corrupt := NewState("a1b2c3", []keys.RootID{a}, 5, latest)
+	corrupt.Manifest = []byte("{corrupt")
+	storeState(t, s.dir, corrupt)
 	open := func() *Store {
 		t.Helper()
 		r, err := Open(s.dir)
@@ -467,55 +449,134 @@ func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 	}
 }
 
-// A crash after trust.json of serial 2 is written leaves manifest 1 loaded:
-// the floor refuses serial 1 and other serial-2 envelopes, and still takes
-// the committed serial-2 envelope again.
-func TestFloorAfterCrashBetweenWrites(t *testing.T) {
-	s := store(t)
-	a := root(0).RootID()
-	first := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
-	if err := s.Accept(first, ""); err != nil {
-		t.Fatal(err)
-	}
-	second := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))
-	data, _ := json.Marshal(State{V: Version, ID: "a1b2c3", RootKeys: []keys.RootID{a}, Serial: 2, Hash: Hash(second)})
-	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := Open(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, m, _ := r.Snapshot(); m == nil || m.Network.Serial != 1 {
-		t.Fatal(m)
-	}
-	for _, raw := range [][]byte{first, signed(t, "a1b2c3", 2, []keys.RootID{a, root(1).RootID()}, root(0))} {
-		if err := r.AcceptPushed(raw); !errors.Is(err, ErrNotNewer) {
-			t.Fatalf("below or beside the floor: %v", err)
-		}
-	}
-	if err := r.Accept(second, node(10).IDHex()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInitializeAtSetsFloor(t *testing.T) {
+func TestInitializeAtStoresManifest(t *testing.T) {
 	dir := t.TempDir()
 	a := root(0).RootID()
 	raw := signed(t, "a1b2c3", 7, []keys.RootID{a}, root(0))
 	if err := InitializeAt(dir, "a1b2c3", []keys.RootID{a}, 7, raw); err != nil {
 		t.Fatal(err)
 	}
-	// The joined node never got to store the manifest, or lost it.
 	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || s.Ignored() != nil {
+		t.Fatal(err, s.Ignored())
+	}
+	if state, m, stored := s.Snapshot(); state.Serial != 7 || m == nil || m.Network.Serial != 7 || !bytes.Equal(stored, raw) {
+		t.Fatalf("joined state %+v", state)
 	}
 	old := signed(t, "a1b2c3", 3, []keys.RootID{a}, root(0))
 	if err := s.AcceptPushed(old); !errors.Is(err, ErrNotNewer) {
 		t.Fatalf("old envelope below the join floor: %v", err)
 	}
-	if err := s.AcceptPushed(raw); err != nil {
-		t.Fatalf("the floor envelope itself: %v", err)
+}
+
+// failingWrite fails a state write before the rename, leaving the old file,
+// or after it (the directory sync), leaving the new one.
+func failingWrite(afterRename bool, calls *int) func(string, []byte, fs.FileMode) error {
+	return func(path string, data []byte, mode fs.FileMode) error {
+		*calls++
+		if !afterRename {
+			return errors.New("injected failure before the rename")
+		}
+		if err := statefile.Write(path, data, mode); err != nil {
+			return err
+		}
+		return errors.New("injected failure after the rename")
+	}
+}
+
+// A one-step root change whose write fails leaves either the old or the new
+// state on disk, never new roots with the old manifest, and memory keeps
+// the old state. Offers of that serial after the failure do not write again
+// until the backoff ends (D-07); a newer serial still writes.
+func TestCommitWriteFailure(t *testing.T) {
+	a, b := root(0).RootID(), root(1).RootID()
+	for _, afterRename := range []bool{false, true} {
+		name := map[bool]string{false: "before the rename", true: "after the rename"}[afterRename]
+		s := store(t)
+		first := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
+		if err := s.Accept(first, ""); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Unix(1000, 0)
+		s.now = func() time.Time { return now }
+		calls := 0
+		s.write = failingWrite(afterRename, &calls)
+		second := signed(t, "a1b2c3", 2, []keys.RootID{b}, root(0))
+		if err := s.Accept(second, ""); !errors.Is(err, ErrStateWrite) || errors.Is(err, ErrWriteBackoff) {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if state, m, raw := s.Snapshot(); state.RootKeys[0] != a || state.Serial != 1 || m.Network.Serial != 1 || !bytes.Equal(raw, first) {
+			t.Fatalf("%s: memory changed after a failed write: %+v", name, state)
+		}
+		r, err := Open(s.dir)
+		if err != nil || r.Ignored() != nil {
+			t.Fatal(name, err, r.Ignored())
+		}
+		state, m, raw := r.Snapshot()
+		old := state.RootKeys[0] == a && state.Serial == 1 && m.Network.Serial == 1 && bytes.Equal(raw, first)
+		renewed := state.RootKeys[0] == b && state.Serial == 2 && m.Network.Serial == 2 && bytes.Equal(raw, second)
+		if old == renewed || old == afterRename {
+			t.Fatalf("%s: disk holds roots %v, floor %d, manifest %d", name, state.RootKeys, state.Serial, m.Network.Serial)
+		}
+		// Repeated offers do not write again within the backoff.
+		for range 3 {
+			if err := s.Accept(second, node(10).IDHex()); !errors.Is(err, ErrWriteBackoff) {
+				t.Fatalf("%s: within the backoff: %v", name, err)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("%s: %d writes for repeated offers", name, calls)
+		}
+		if s.Rejected(Hash(second)) {
+			t.Fatalf("%s: a write failure put the envelope into the rejected cache", name)
+		}
+		// A newer serial is not held back by the failure of an older one.
+		third := signed(t, "a1b2c3", 3, []keys.RootID{b}, root(0))
+		s.write = statefile.Write
+		if err := s.Accept(third, node(10).IDHex()); err != nil {
+			t.Fatalf("%s: newer serial within the backoff: %v", name, err)
+		}
+		if state, m, _ := s.Snapshot(); state.RootKeys[0] != b || m.Network.Serial != 3 {
+			t.Fatalf("%s: the newer serial was not committed", name)
+		}
+	}
+}
+
+// After the backoff the failed envelope is written on its next offer.
+func TestCommitAfterBackoff(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1000, 0)
+	s.now = func() time.Time { return now }
+	calls := 0
+	s.write = failingWrite(false, &calls)
+	raw := signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0))
+	if err := s.Accept(raw, ""); !errors.Is(err, ErrStateWrite) {
+		t.Fatal(err)
+	}
+	now = now.Add(writeBackoff)
+	s.write = statefile.Write
+	if err := s.Accept(raw, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The envelope lives in trust.json; no other file is written.
+func TestStateIsOneFile(t *testing.T) {
+	s := store(t)
+	raw := signed(t, "a1b2c3", 1, []keys.RootID{root(0).RootID()}, root(0))
+	if err := s.Accept(raw, ""); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "trust.json" {
+		t.Fatalf("state files: %v", entries)
+	}
+	var state State
+	data, _ := os.ReadFile(filepath.Join(s.dir, "trust.json"))
+	if err := json.Unmarshal(data, &state); err != nil || !bytes.Equal(state.Manifest, raw) || state.Hash != Hash(raw) {
+		t.Fatal("trust.json does not carry the accepted envelope", err)
 	}
 }

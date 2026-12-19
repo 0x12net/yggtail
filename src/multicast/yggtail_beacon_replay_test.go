@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,16 +15,6 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 )
-
-// knownDefect skips a test that demonstrates a reported defect. The test
-// asserts the desired behavior, so it fails while the defect is open. Run it
-// with YGGTAIL_KNOWN_DEFECTS=1 to see the failure.
-func knownDefect(t *testing.T, text string) {
-	t.Helper()
-	if os.Getenv("YGGTAIL_KNOWN_DEFECTS") != "1" {
-		t.Skip("known defect, " + text)
-	}
-}
 
 // linkLocalBeaconAddr returns a link-local address of an interface that can
 // send to itself, which lets the test observe the receive path with a real
@@ -82,17 +71,16 @@ func countingListener(t *testing.T) (uint16, *atomic.Uint64) {
 	return uint16(listener.Addr().(*net.TCPAddr).Port), &calls
 }
 
-// A beacon carries the sender key, but the node limits dials per source
-// address alone. One replayed beacon from a member's address therefore takes
-// that member's ten second slot, and the node never dials the member itself.
+// A stranger's replayed beacon from a member's address costs one dial but
+// takes no slot of the member's own beacon from that address (D-13).
 func TestBeaconReplayKeepsMemberSlot(t *testing.T) {
-	knownDefect(t, "S-09: the beacon dial limiter is keyed by the source address alone, so a replay from a member's address consumes that member's slot")
 	local := linkLocalBeaconAddr(t)
 	cfg := config.GenerateConfig()
 	if err := cfg.GenerateSelfSignedCertificate(); err != nil {
 		t.Fatal(err)
 	}
 	logger := log.New(io.Discard, "", 0)
+	logger.SetCallDepth(2) // as cmd/yggtail does: the default is set on first use, racily
 	node, err := core.New(cfg.Certificate, logger)
 	if err != nil {
 		t.Fatal(err)

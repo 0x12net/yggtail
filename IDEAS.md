@@ -41,7 +41,7 @@ why, keep the entry so it is not proposed again).
   stake (invariant 29 is about the resolver's own answers).
 - decision:
 
-## IDEA-06 [ ] The listener proves its key only after the dialer did (2026-12-18)
+## IDEA-06 [+] The listener proves its key only after the dialer did (2026-12-18)
 - problem: task 18.6 applies `KeyFilter` to the claimed key before the
   listener signs its link proof, which saves the signature for non-members
   but makes the answer a membership oracle: a stranger that completes TLS
@@ -58,7 +58,9 @@ why, keep the entry so it is not proposed again).
   dialer waits half a round trip more; the oracle on the dialing side (a
   listener that a member dials) stays unless the dialer drops its early
   check.
-- decision:
+- decision: accepted by the owner on 2026-12-19, task 19.5 (done: the proof
+  is verified before `KeyFilter`, so a bad proof and a refused claim also
+  take the same time).
 
 ## IDEA-05 [ ] Manifest exchange at the link level (2026-12-10)
 - problem: manifest gossip between two neighbors uses ext messages over

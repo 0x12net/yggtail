@@ -300,16 +300,19 @@ func (n *runtimeNode) recordPayloads() []endpoints.Record {
 	return out
 }
 
+// updateManager hands linkmgr the members' records, the hints and the local
+// prefixes. A pending node gets the cached records of its stored manifest's
+// members too, so it can reach them when its hints are stale (section 15
+// item 136); its inbound links stay refused (invariant 19). A view without a
+// manifest has no members, so no records.
 func (n *runtimeNode) updateManager() {
 	if n.manager == nil {
 		return
 	}
 	records := map[string][]string{}
-	if n.view.Load().active {
-		for k, r := range n.records {
-			if k != n.self && n.member(k) {
-				records[k] = r.Endpoints
-			}
+	for k, r := range n.records {
+		if k != n.self && n.member(k) {
+			records[k] = r.Endpoints
 		}
 	}
 	managerUpdate(n.manager, records, n.cache.Bootstrap, n.localPrefixes(time.Now()))

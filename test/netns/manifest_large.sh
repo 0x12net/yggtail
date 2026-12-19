@@ -42,8 +42,8 @@ poll(){
         sleep .1
     done
 }
-statefile(){ echo "$work/$1/lib/yggtail/a1b2c3/manifest.signed"; }
-same_envelope(){ cmp -s "$work/admin/network.signed" "$(statefile "$1")"; }
+statefile(){ echo "$work/$1/lib/yggtail/a1b2c3/trust.json"; }
+same_envelope(){ jq -er .manifest "$(statefile "$1")" 2>/dev/null | base64 -d | cmp -s "$work/admin/network.signed" -; }
 removed(){ node "$1" status --json 2>/dev/null | jq -e '.state=="pending" and .links_count==0' >/dev/null; }
 active(){
     node "$1" status --json 2>/dev/null | jq -e '.state=="active" and .links_count>0' >/dev/null

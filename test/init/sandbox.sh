@@ -34,11 +34,16 @@ case "$kind" in
         systemctl start "yggtail@$id"
         pid=$(systemctl show -p MainPID --value "yggtail@$id") ;;
     openrc)
-        rc-service "yggtail.$id" start
-        pid=$(cat "/run/yggtail/$id.pid") ;;
+        rc-service "yggtail.$id" start ;;
     *) echo "No sandbox for $kind" >&2; exit 2 ;;
 esac
 wait_for '"state":"active"'
+if test "$kind" = openrc; then
+    # The pid file names supervise-daemon; find the daemon itself.
+    for p in /proc/[0-9]*; do
+        if tr '\0' ' ' 2>/dev/null <"$p/cmdline" | grep -qx "/usr/bin/yggtail run --id $id "; then pid=${p#/proc/}; fi
+    done
+fi
 
 # Only CAP_NET_BIND_SERVICE (10) and CAP_NET_ADMIN (12) remain, without new privileges.
 grep -Eq '^CapBnd:[[:space:]]+0+1400$' "/proc/$pid/status"
@@ -50,7 +55,10 @@ if test "$kind" = systemd; then
     systemctl show -p DeviceAllow --value "yggtail@$id" | grep -q '/dev/net/tun rw'
     rw=$(systemctl show -p ReadWritePaths --value "yggtail@$id")
     case " $rw " in *" /etc/yggtail "*) echo "/etc/yggtail is writable: $rw" >&2; exit 1 ;; esac
-    case " $rw " in *" /var/lib/yggtail "*) ;; *) echo "/var/lib/yggtail is not writable: $rw" >&2; exit 1 ;; esac
+    # Task 19.11: only this instance's state directory is writable.
+    case " $rw " in *" -/var/lib/yggtail/$id "*|*" /var/lib/yggtail/$id "*) ;; *) echo "/var/lib/yggtail/$id is not writable: $rw" >&2; exit 1 ;; esac
+    case " $rw " in *" /var/lib/yggtail "*) echo "all of /var/lib/yggtail is writable: $rw" >&2; exit 1 ;; esac
+    test "$(systemctl show -p Type --value "yggtail@$id")" = notify
 fi
 
 test -e "/sys/class/net/yggtail-$id"

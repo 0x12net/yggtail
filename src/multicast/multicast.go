@@ -428,8 +428,7 @@ func (m *Multicast) listen() {
 	bs := make([]byte, 2048)
 	hb := make([]byte, 0, blake2b.Size) // Reused to reduce hash allocations
 	var backoff time.Duration
-	attempts := map[string]time.Time{} // yggtail: at most one TLS attempt per source per ten seconds.
-	var swept time.Time
+	dials := newBeaconDials() // yggtail: beacon dial slots and budget.
 	for {
 		if !m.running.Load() {
 			return
@@ -484,33 +483,22 @@ func (m *Multicast) listen() {
 			}
 			key := source + "%" + from.Zone
 			now := time.Now()
-			if now.Sub(attempts[key]) < 10*time.Second {
+			admitted, ok := dials.admit(now, key, pk)
+			if !ok {
 				continue
 			}
-			if now.Sub(swept) >= 10*time.Second {
-				for k, last := range attempts {
-					if now.Sub(last) >= 10*time.Second {
-						delete(attempts, k)
-					}
-				}
-				swept = now
-			}
-			if len(attempts) >= 4096 {
-				continue
-			}
-			attempts[key] = now
 			linked := false
 			for _, peer := range m.core.GetPeers() {
 				host, _, _ := net.SplitHostPort(peer.RemoteAddr)
-				if peer.Up && host == key {
+				if peer.Up && host == key && peer.Key.Equal(pk) {
 					linked = true
 					break
 				}
 			}
-			if !linked {
-				if err := m.core.CallPeer(beaconURL(from, port, pk), from.Zone); err != nil {
-					m.log.Debugln("Call from multicast failed:", err)
-				}
+			if linked {
+				dials.linked(now, admitted)
+			} else if err := m.core.CallPeer(beaconURL(from, port, pk), from.Zone); err != nil {
+				m.log.Debugln("Call from multicast failed:", err)
 			}
 			continue
 		}

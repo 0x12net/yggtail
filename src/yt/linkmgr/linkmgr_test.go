@@ -262,7 +262,7 @@ func TestControlTrafficCannotKeepPrivateLinkAlive(t *testing.T) {
 	traffic := &Traffic{}
 	m.UseTraffic(traffic)
 	raw := "tls://192.168.1.10:80"
-	m.Update(map[string][]string{key: {raw}}, nil, nil)
+	m.Update(map[string][]string{key: {raw}}, nil, []netip.Prefix{netip.MustParsePrefix("192.168.1.2/24")})
 	now := time.Now()
 	c.sessions = []core.SessionInfo{{Key: k, RXBytes: 500}}
 	m.step(now)
@@ -600,5 +600,83 @@ func TestDemotedTargetIdlesOut(t *testing.T) {
 	mgr.step(now.Add(400 * time.Second))
 	if !slices.ContainsFunc(c.peers, func(p core.PeerInfo) bool { return p.URI == beacon.URI }) {
 		t.Fatal("multicast link closed", c.removed)
+	}
+}
+
+// A member's private record addresses are dialed only inside the node's own
+// prefixes; public addresses and names always, bootstrap hints unfiltered.
+func TestPrivateRecordAddressesStayLocal(t *testing.T) {
+	m := New(&model{}, "", 0, 20*time.Second, nil)
+	m.Update(nil, nil, []netip.Prefix{netip.MustParsePrefix("192.168.1.2/24"), netip.MustParsePrefix("fd00:1::5/64")})
+	got := m.dialable([]string{
+		"tls://192.168.1.10:80",          // own LAN
+		"quic://192.168.2.10:80",         // another private network
+		"tls://10.0.0.2:80",              // another private network
+		"tls://100.64.0.1:80",            // carrier NAT
+		"quic://[fd00:1::9]:80",          // own ULA prefix
+		"quic://[fd00:2::9]:80",          // another ULA prefix
+		"tls://203.0.113.5:443",          // public
+		"tls://vpn.example.com:443",      // name
+		"tls://[::ffff:192.168.1.10]:80", // own LAN, IPv4-mapped
+		"tls://[::ffff:10.0.0.2]:80",     // another private network, IPv4-mapped
+	})
+	want := []string{"tls://192.168.1.10:80", "quic://[fd00:1::9]:80", "tls://203.0.113.5:443", "tls://vpn.example.com:443", "tls://[::ffff:192.168.1.10]:80"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("dialable %v, want %v", got, want)
+	}
+}
+
+// A member whose record lists only private addresses of other networks is
+// not dialed; the node asks for hole punching instead. Hints stay dialable.
+func TestPrivateRecordElsewhereNotDialed(t *testing.T) {
+	c := &model{}
+	key, k := pub(3)
+	m := New(c, "", 0, 20*time.Second, nil)
+	m.Update(map[string][]string{key: {"tls://10.9.0.2:80"}}, []string{"tls://10.8.0.1:80"}, []netip.Prefix{netip.MustParsePrefix("192.168.1.2/24")})
+	c.peers = []core.PeerInfo{anchor()}
+	c.sessions = []core.SessionInfo{{Key: k, TXBytes: 5}}
+	now := time.Unix(10, 0)
+	m.step(now)
+	m.step(now.Add(10 * time.Second))
+	for _, call := range c.calls {
+		if call == "tls://10.9.0.2:80?key="+key {
+			t.Fatal("dialed a private address of another network", c.calls)
+		}
+	}
+	select {
+	case got := <-m.PunchRequests():
+		if got != key {
+			t.Fatal("punch for", got)
+		}
+	default:
+		t.Fatal("no punch request for a member without a dialable address")
+	}
+	// Without links the hints are dialed whatever their address.
+	c2 := &model{}
+	m2 := New(c2, "", 0, 20*time.Second, nil)
+	m2.Update(nil, []string{"tls://10.8.0.1:80"}, nil)
+	m2.step(now)
+	if len(c2.calls) != 1 || c2.calls[0] != "tls://10.8.0.1:80" {
+		t.Fatal("a private bootstrap hint was filtered", c2.calls)
+	}
+}
+
+// A member whose public endpoint cools down frees its persistent slot even
+// when its record also lists a private address of another network, which is
+// never dialed and so never backs off.
+func TestFilteredAddressKeepsNoSlot(t *testing.T) {
+	c := &model{}
+	key, _ := pub(4)
+	m := New(c, "", 1, 20*time.Second, nil)
+	public, private := "tls://203.0.113.7:80", "tls://10.9.0.2:80"
+	m.Update(map[string][]string{key: {public, private}}, nil, []netip.Prefix{netip.MustParsePrefix("192.168.1.2/24")})
+	now := time.Unix(10, 0)
+	m.step(now)
+	if !m.persistent[key] {
+		t.Fatal("the member is no persistent target")
+	}
+	m.retry[endpointID{key, public}] = now.Add(time.Hour)
+	if m.targets(map[string]bool{}, nil, now.Add(time.Second))[key] || m.persistent[key] {
+		t.Fatal("a never dialed private address kept a cooling-down member's slot")
 	}
 }

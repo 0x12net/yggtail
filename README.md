@@ -96,6 +96,9 @@ are listed in
 stays mergeable. A yggtail network is closed and does not interoperate with
 regular Yggdrasil nodes. The upstream `yggdrasil`, `yggdrasilctl` and
 `genkeys` commands still build but are not part of yggtail.
+Upstream's `build`, `build.bat` and most of `contrib/` are kept only for
+cheap merges and are neither maintained nor tested here; see
+[contrib/README.md](contrib/README.md) for what yggtail does maintain.
 
 ## License
 

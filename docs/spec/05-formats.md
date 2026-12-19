@@ -123,9 +123,9 @@ Warnings at `net sign`:
 - a wildcard or `base_domain` with a single label (`*.com`, `lan`): the resolver of every node with `dns.system: "resolved"` takes over that whole top-level domain;
 - `network.nameservers` is empty: nodes without resolved and without a local `dns.nameservers` cannot resolve external names.
 
-### File `manifest.signed`
+### File `network.signed`
 
-The envelope from section 5.2 with the manifest payload. It is stored this way both in the node state and on the admin's side.
+The envelope from section 5.2 with the manifest payload, on the admin's side. A node keeps the same bytes in `trust.json` (section 5.5).
 
 ## 5.3.1. ACL rules
 
@@ -199,13 +199,12 @@ Directory permissions `0700`.
 | File | Format | Contents |
 | --- | --- | --- |
 | `node.key` | PEM | node private key, `0600` |
-| `trust.json` | JSON | `{"v":3,"id":"a1b2c3","root_keys":["<hex>"],"serial":7,"manifest_sha256":"<hex>"}` |
-| `manifest.signed` | envelope | last accepted manifest |
+| `trust.json` | JSON | `{"v":4,"id":"a1b2c3","root_keys":["<hex>"],"serial":7,"manifest_sha256":"<hex>","manifest":"<base64 std of the envelope>"}` |
 | `peers.cache` | JSON | see below |
 | `seq` | text | last `seq` of its own endpoint record |
 | `resolv.conf.orig` | text | only with `dns.system: "resolv.conf"` while the node owns `/etc/resolv.conf` ; named `resolv.conf.orig.restoring` while a restore writes it back (package dns) |
 
-`trust.json` holds the trusted root IDs and the rollback floor: `serial` is the highest accepted manifest serial and `manifest_sha256` the SHA-256 of that envelope, both written with every accepted manifest (package trust). A manifest is accepted only with a serial above the loaded manifest's and above `serial`; the envelope with hash `manifest_sha256` is accepted again while the loaded manifest is older, so a lost or undecodable `manifest.signed` never lowers the floor. `join` writes the serial and hash of the invite's manifest; absent fields read as 0. Only `trust reset` replaces the floor: with no manifest it writes none, with `--manifest` the serial and hash of that file (section 15, item 50).
+`trust.json` holds the trusted root IDs, the last accepted envelope (`manifest`, verbatim) and the rollback floor: `serial` is the highest accepted manifest serial and `manifest_sha256` the SHA-256 of that envelope. Every accepted manifest replaces the whole file in one atomic write, so roots, floor and manifest never come from different commits (package trust). A manifest is accepted only with a serial above the loaded manifest's and above `serial`; a stored envelope that does not decode, carries another id or does not match `manifest_sha256` is ignored, and the envelope with hash `manifest_sha256` is accepted again while no manifest is loaded, so an unreadable envelope never lowers the floor. `join` writes the invite's manifest with its serial and hash; absent fields read as 0. Only `trust reset` replaces the floor: with no manifest it writes none, with `--manifest` the serial and hash of that file (section 15, item 50).
 
 Backup: only `node.key` identifies the node (its address and subnet derive from it, section 5.8). To restore a node on a clean machine, the admin issues `net invite --name <name>` and the node joins with `--key node.key`; `peers.cache` and `seq` are rebuilt. Losing `node.key` means a new key, a new address and `net add-node` with the new key.
 

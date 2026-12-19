@@ -61,7 +61,9 @@
 // firewall at deny-all, refuses every inbound link and processes only manifest
 // gossip: its only job is to obtain a manifest. With a stored manifest it
 // dials and talks to member keys only (section 13, item 12), so an excluded
-// node does not leak the member list to strangers. Without one (a fresh join
+// node does not leak the member list to strangers; besides its hints it
+// dials members whose cached record has a public endpoint, as persistent
+// targets, so stale hints do not strand it (section 15 item 136). Without one (a fresh join
 // after `trust reset --root`) it dials any key: it has nothing to leak and
 // relies on pinned bootstrap keys against eclipse.
 //

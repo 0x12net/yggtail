@@ -573,20 +573,16 @@ func TestTrustResetRejectsLegacyNodeCredential(t *testing.T) {
 	if err := keys.Save(filepath.Join(dir, "node.key"), legacy); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"trust.json", "manifest.signed"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("existing state"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "trust.json"), []byte("existing state"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	root, err := keys.GenerateMLDSA65()
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.call(t, 3, "trust reset", "--id", "a1b2c3", "--root", root.RootID().String())
-	for _, name := range []string{"trust.json", "manifest.signed"} {
-		if raw, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(raw) != "existing state" {
-			t.Fatalf("legacy node key caused destructive trust reset: %s, %v", name, err)
-		}
+	if raw, err := os.ReadFile(filepath.Join(dir, "trust.json")); err != nil || string(raw) != "existing state" {
+		t.Fatalf("legacy node key caused destructive trust reset: %v", err)
 	}
 }
 

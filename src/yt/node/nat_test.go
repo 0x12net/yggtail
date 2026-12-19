@@ -18,25 +18,26 @@ func TestOneMemberWithTwoLinksPlantsNothing(t *testing.T) {
 	links := []observedLink{
 		{kind: "quic", id: "q4", remote: netip.MustParseAddrPort("203.0.113.9:40000"), socket: socket},
 		{kind: "quic", id: "q6", remote: netip.MustParseAddrPort("[2001:db8::9]:40000"), socket: socket},
-		{kind: "tls", remote: netip.MustParseAddrPort("203.0.113.9:40001")},
-		{kind: "tls", remote: netip.MustParseAddrPort("[2001:db8::9]:40001")},
+		{kind: "tls", id: "t4", remote: netip.MustParseAddrPort("203.0.113.9:40001")},
+		{kind: "tls", id: "t6", remote: netip.MustParseAddrPort("[2001:db8::9]:40001")},
 	}
 	planted := "198.51.100.99:23235"
 	msg := observedMessage{
 		N:         7,
 		Addresses: []string{planted, planted, planted, planted},
 		Types:     []string{"quic", "quic", "tls", "tls"},
-		Links:     []string{"q4", "q6", "", ""},
+		Links:     []string{"q4", "q6", "t4", "t6"},
 	}
 	n := runtimeNode{}
 	n.expected = map[string]observedRequest{evil: {nonceRequest: nonceRequest{7, now.Add(time.Minute)}}}
 	n.observations = map[string][]natt.Observation{}
 	n.storeObserved(evil, links, msg, now)
 	obs := memberObservations(n.observations)
-	// The two tls rows are ambiguous without link IDs and dropped already; the
-	// two quic rows are attributed and kept.
-	if len(obs) != 2 {
-		t.Fatalf("stored %d observations, want 2", len(obs))
+	// All four rows are attributed to their links (D-08: the two tls links of
+	// a dual-stack member count too); the planted address still has one
+	// member's backing only.
+	if len(obs) != 4 {
+		t.Fatalf("stored %d observations, want 4", len(obs))
 	}
 	for _, o := range obs {
 		if o.Member != evil {

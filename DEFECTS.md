@@ -16,33 +16,40 @@ Format:
 
 ---
 
-## D-13 [ ] multicast: a replayed beacon takes the dial slot of the member at that address
-- found: 2026-12-18, task 18.23 | repro: `YGGTAIL_KNOWN_DEFECTS=1 go test -count=1 -run TestBeaconReplayKeepsMemberSlot ./src/multicast/`
+## D-13 [x] multicast: a replayed beacon takes the dial slot of the member at that address
+- found: 2026-12-18, task 18.23 | repro: `go test -count=1 -run TestBeaconReplayKeepsMemberSlot ./src/multicast/`
 - expected / actual: a beacon with a member's own key and port from that member's address leads to a dial / a stranger's replayed beacon from the same address costs a dial (about 11 ms) and holds the ten second slot, so the member is not dialed. With spoofed sources each new source also costs a `GetPeers` and a dial (table cap 4096 per 10 s); that part needs raw sockets and is not reproduced.
+- fix: task 19.2, TestBeaconReplayKeepsMemberSlot, TestBeaconDialBudgetIsShared
 
-## D-12 [ ] ironwood: unverifiable path notifications empty the delivering neighbor's verify budget
-- found: 2026-12-18, task 18.23 | repro: `YGGTAIL_KNOWN_DEFECTS=1 go test -count=1 -run TestNotifyFloodKeepsHonestNotifies ./src/ironwood/network/`
+## D-12 [-] ironwood: unverifiable path notifications empty the delivering neighbor's verify budget
+- found: 2026-12-18, task 18.23 | repro: `YGGTAIL_KNOWN_DEFECTS=1 go test -count=1 -run TestNotifyFloodKeepsHonestNotifies ./src/ironwood/network/` (test removed in task 19.1)
 - expected / actual: a correctly signed notification of a known source arrives after a flood of garbage over the same neighbor / the budget (128/s, burst 256) is charged before the signature check, 512 garbage notifications empty it in under 4 ms and the honest one is dropped; a single-homed node stops learning and refreshing paths.
+- won't fix: owner's decision 2026-12-19, task 19.1: a member's attacks on availability are answered by removal (section 13 item 10, section 15 item 133); the removing manifest still arrives, TestNeighborFloodLeavesNodeResponsive.
 
-## D-11 [ ] ironwood: relayed tree announcements spend the delivering neighbor's own tree budget
-- found: 2026-12-18, task 18.23 | repro: `YGGTAIL_KNOWN_DEFECTS=1 go test -count=1 -run TestRelayedAnnouncementsSpareNeighborTreeBudget ./src/ironwood/network/`
+## D-11 [-] ironwood: relayed tree announcements spend the delivering neighbor's own tree budget
+- found: 2026-12-18, task 18.23 | repro: `YGGTAIL_KNOWN_DEFECTS=1 go test -count=1 -run TestRelayedAnnouncementsSpareNeighborTreeBudget ./src/ironwood/network/` (test removed in task 19.1)
 - expected / actual: announcements a neighbor relays for remote nodes do not consume the budget of its own tree messages, and traffic behind them is not delayed / 543 relayed announcements empty the neighbor's verify bucket (256/s, burst 1024), its own announcement gets no credit, and a traffic frame behind 128 more waits 1.0 s, because the link reader sleeps for credit. One member with up to 256 phantom IDs can hold a link in permanent lag.
+- won't fix: owner's decision 2026-12-19, task 19.1: a member's attacks on availability are answered by removal (section 13 item 10, section 15 item 133); the removing manifest still arrives, TestNeighborFloodLeavesNodeResponsive.
 
-## D-10 [ ] node: a trickled push body holds a concurrency slot for 10 s
+## D-10 [x] node: a trickled push body holds a concurrency slot for 10 s
 - found: 2026-12-18, task 18.9 | repro: four sources in distinct `/64`s send the length prefix, then one byte per second
 - expected / actual: a push that makes no progress loses its slot early (a deadline that follows the declared size) / each holds one of the 4 slots for the fixed 10 s, so pushes of others are refused meanwhile.
+- fix: task 19.3, TestPushTricklingSources, TestPushBodyDeadline
 
-## D-09 [ ] ironwood hybrid: Probe retries to dead destinations drain the shared retransmit budget
+## D-09 [-] ironwood hybrid: Probe retries to dead destinations drain the shared retransmit budget
 - found: 2026-12-18, review of task 18.20 | repro: local demand to about 100 unreachable members, then a setup to a live peer that loses one flight
 - expected / actual: retries of attempts that hold no slot use a budget of their own / they share the setup partition's 64/s retransmit bucket, so the live attempt cannot retransmit until it refills. Not measured.
+- won't fix: owner's decision 2026-12-19, task 19.1: a member's attacks on availability are answered by removal (section 13 item 10, section 15 item 133); the removing manifest still arrives, TestNeighborFloodLeavesNodeResponsive.
 
-## D-08 [ ] node: `tls` observations of a member with two `tls` links are dropped
+## D-08 [x] node: `tls` observations of a member with two `tls` links are dropped
 - found: 2026-12-18, task 18.10 | repro: a member linked over IPv4 and IPv6 `tls` reports observed addresses; `acceptObservations` in `src/yt/node/nat.go`
 - expected / actual: the rows count for that member (since task 18.10 the count is per member key) / `tls` rows carry no link ID, are treated as ambiguous and dropped, so dual-stack members never back a `tls` observed address.
+- fix: task 19.9, TestTLSObservedLinkID, TestOneMemberWithTwoLinksPlantsNothing
 
-## D-07 [ ] trust: a failing `manifest.signed` write repeats the whole commit on every offer
+## D-07 [x] trust: a failing `manifest.signed` write repeats the whole commit on every offer
 - found: 2026-12-18, review of task 18.3 | repro: a nearly full disk where `trust.json` fits and the envelope does not; push or relay the newest envelope repeatedly
 - expected / actual: the node backs off after a failed second write / each offer rewrites and syncs `trust.json` and flushes the unknown-signer cache again; a non-member can repeat it over push. Related to task 18.4.
+- fix: task 19.4, TestCommitWriteFailure
 
 ## D-06 [x] ipv6rwc test: a delayed probe can outlive the deny phase
 - found: 2026-12-10, task 17.4 | repro: `go test -race ./...`, TestManifestPacketPolicy

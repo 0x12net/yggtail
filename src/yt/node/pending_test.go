@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gologme/log"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/endpoints"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/linkmgr"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
@@ -172,4 +174,57 @@ func warnLogger(w io.Writer) *log.Logger {
 	l := log.New(w, "", 0)
 	l.EnableLevel("warn")
 	return l
+}
+
+// A pending node with a stored manifest dials the cached records of that
+// manifest's members besides its hints, so stale hints do not strand it.
+func TestPendingDialsCachedRecords(t *testing.T) {
+	self, member := hex.EncodeToString(testKey(1)), hex.EncodeToString(testKey(2))
+	n := &runtimeNode{dir: t.TempDir(), self: self, peers: map[string]bool{}}
+	// The stored manifest lists the member but not this node: it is pending.
+	n.setView(&manifest.Manifest{Network: manifest.Network{ID: "a1b2c3"}, Nodes: []manifest.Node{{Name: "m", Key: member}}}, nil)
+	if n.view.Load().active || n.allowKey(testKey(2), true) {
+		t.Fatal("a pending node must refuse inbound links")
+	}
+	stale := "tls://198.51.100.1:443"
+	record := "tls://203.0.113.20:443"
+	n.cache.Bootstrap = []string{stale}
+	n.records = map[string]endpoints.Record{member: {Key: member, Endpoints: []string{record}}}
+	d := &dialRecorder{}
+	n.manager = linkmgr.New(d, n.self, 1, time.Minute, nil)
+	n.updateManager()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); n.manager.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	want := record + "?key=" + member
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		d.mu.Lock()
+		calls := slices.Clone(d.calls)
+		d.mu.Unlock()
+		if slices.Contains(calls, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the cached record was not dialed:", calls)
+		}
+	}
+}
+
+// Without a stored manifest a pending node has no members: it dials only
+// its hints.
+func TestPendingWithoutManifestDialsHintsOnly(t *testing.T) {
+	n := &runtimeNode{dir: t.TempDir(), self: hex.EncodeToString(testKey(1))}
+	n.view.Store(&membership{members: map[string]manifest.Node{}})
+	member := hex.EncodeToString(testKey(2))
+	n.records = map[string]endpoints.Record{member: {Key: member, Endpoints: []string{"tls://203.0.113.20:443"}}}
+	var got map[string][]string
+	update := managerUpdate
+	defer func() { managerUpdate = update }()
+	managerUpdate = func(_ *linkmgr.Manager, r map[string][]string, _ []string, _ []netip.Prefix) { got = r }
+	n.manager = linkmgr.New(&dialRecorder{}, n.self, 1, time.Minute, nil)
+	n.updateManager()
+	if len(got) != 0 {
+		t.Fatal("records handed over without a manifest:", got)
+	}
 }

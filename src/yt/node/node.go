@@ -97,7 +97,9 @@ type runtimeNode struct {
 	pushed             sync.Map // hex key -> serial last pushed to it
 }
 
-func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger) error {
+// Run runs the node of network id until ctx ends; ready, if not nil, is
+// called once the node serves its admin socket.
+func Run(ctx context.Context, id string, cfg config.Config, stateDir string, bootstrap []string, logger core.Logger, ready func()) error {
 	rawID, ok := manifest.RawID(id)
 	if !ok {
 		return errors.New("invalid network id")
@@ -318,6 +320,11 @@ func Run(ctx context.Context, id string, cfg config.Config, stateDir string, boo
 	defer func() { cancelServices(); <-svcDone }()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	// The links, tun, admin socket and service worker are up; the manifest
+	// may still be pending (status shows it).
+	if ready != nil {
+		ready()
+	}
 	for {
 		select {
 		case <-ctx.Done():

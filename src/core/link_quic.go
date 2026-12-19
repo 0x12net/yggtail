@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -34,12 +33,7 @@ type linkQUICStream struct {
 // The exporter binds the identifier to this handshake on both sides of a NAT.
 func newLinkQUICStream(conn *quic.Conn, stream *quic.Stream, local net.Addr) *linkQUICStream {
 	state := conn.ConnectionState().TLS
-	id, err := state.ExportKeyingMaterial("EXPORTER-yggtail-observed-link-v1", nil, 16)
-	s := &linkQUICStream{Conn: conn, Stream: stream, socketAddr: local.String()}
-	if err == nil {
-		s.linkID = hex.EncodeToString(id)
-	}
-	return s
+	return &linkQUICStream{Conn: conn, Stream: stream, socketAddr: local.String(), linkID: exportedLinkID(state)}
 }
 
 func (s *linkQUICStream) Close() error {

@@ -98,7 +98,7 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		if raw := n.takeManifestChunk(key, now, data); raw != nil {
 			if err := n.accept(raw, key); err != nil {
 				n.requestFailed(key, now)
-				n.log.Debugln("Rejected manifest:", err)
+				logRejected(n.log, "Rejected manifest:", err)
 			}
 		}
 	default:

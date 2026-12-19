@@ -145,8 +145,11 @@ func (c cli) online(cmd string, o options) error {
 	return display(c.stdout, data, v.shape)
 }
 
+// publishWait bounds "net publish --local --wait"; a variable for tests.
+var publishWait = 60 * time.Second
+
 func (c cli) waitForManifest(sock string, serial uint64) error {
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(publishWait)
 	for time.Now().Before(deadline) {
 		raw, err := adminCall(sock, "getManifestPropagation", map[string]any{})
 		if err != nil {
@@ -166,8 +169,7 @@ func (c cli) waitForManifest(sock string, serial uint64) error {
 		}
 		time.Sleep(min(time.Until(deadline), 2*time.Second))
 	}
-	fmt.Fprintln(c.stderr, "Warning: propagation to a public neighbor has not been confirmed within 60 seconds")
-	return nil
+	return cliError{exitWaitTimeout, fmt.Errorf("the node accepted the manifest, but no public neighbor confirmed it within %v", publishWait)}
 }
 
 var errDenied = errors.New("access denied")

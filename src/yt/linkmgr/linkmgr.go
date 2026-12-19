@@ -435,6 +435,26 @@ func (m *Manager) busy(uri string) bool {
 	return false
 }
 
+// dialable keeps the endpoints of a member's record that may be dialed: a
+// public address or name, or a private address inside one of the node's own
+// prefixes, as punch candidates (section 6.6). A record may list any
+// address, and a private one elsewhere means some other network than the
+// member's; bootstrap hints are the admin's choice and are not filtered.
+func (m *Manager) dialable(uris []string) []string {
+	var out []string
+	for _, raw := range uris {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		a, err := netip.ParseAddr(u.Hostname())
+		if endpoints.Public(raw) || err == nil && slices.ContainsFunc(m.local, func(p netip.Prefix) bool { return p.Contains(a.Unmap()) }) {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
 // candidates orders the endpoints of key (empty for the hints) for one round.
 func (m *Manager) candidates(key string, uris []string) []candidate {
 	type ranked struct {
@@ -653,7 +673,7 @@ func (m *Manager) step(now time.Time) {
 		if up[key] {
 			continue
 		}
-		uris := m.records[key]
+		uris := m.dialable(m.records[key])
 		if key == "" {
 			uris = m.bootstrap
 		}
@@ -678,7 +698,9 @@ func (m *Manager) targets(up map[string]bool, peers []core.PeerInfo, now time.Ti
 	var candidates []string
 	for k, list := range m.records {
 		ready := func(raw string) bool { return !now.Before(m.retry[endpointID{k, raw}]) }
-		if slices.ContainsFunc(list, endpoints.Public) && (up[k] || m.ready(k, now) && slices.ContainsFunc(list, ready)) {
+		// Readiness counts only addresses step would dial: a filtered one
+		// never backs off and would keep a cooling-down member's slot.
+		if slices.ContainsFunc(list, endpoints.Public) && (up[k] || m.ready(k, now) && slices.ContainsFunc(m.dialable(list), ready)) {
 			candidates = append(candidates, k)
 		}
 	}

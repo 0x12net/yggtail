@@ -15,12 +15,12 @@ type observedMessage struct {
 	Links     []string `json:"l,omitempty"`
 }
 
-// Send self-contained messages small enough for both the wire format and
-// older receivers, which accept at most 128 rows in a single response.
+// Send self-contained messages of at most 128 rows that fit the wire format
+// (section 6.5).
 func observedChunks(m observedMessage, send func(observedMessage)) {
-	const legacyRows = 128
+	const maxRows = 128
 	for start := 0; start < len(m.Addresses); {
-		rows := min(legacyRows, len(m.Addresses)-start)
+		rows := min(maxRows, len(m.Addresses)-start)
 		for {
 			end := start + rows
 			chunk := observedMessage{N: m.N, Addresses: m.Addresses[start:end]}

@@ -16,7 +16,8 @@ present.
   design decision goes to section 15; a changed purpose or rationale goes to
   the package's `doc.go`.
 - **Security invariants** (`docs/spec/13-security.md`) hold after every change.
-  Threat model: root keys are trusted; everything else is in scope.
+  Threat model: root keys are trusted; everything else is in scope, except
+  that a member wasting other members' resources is removed, not limited.
 - **Upstream code** (`src/core`, `src/ipv6rwc`, `src/multicast`, `src/address`,
   `src/tun`, `src/admin`, ...): logic goes into `src/yt/*` or `yggtail_*.go`;
   upstream files get short call sites marked `// yggtail: <reason>` and listed

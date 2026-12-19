@@ -18,6 +18,7 @@ import (
 
 	"github.com/Arceliar/phony"
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 )
 
 var authSchemes = []string{"tls", "quic"}
@@ -103,7 +104,14 @@ func handshakeResult(t *testing.T, errc <-chan error) error {
 // and link proof.
 func captureHandshake(t *testing.T, x *Core, scheme string) (meta, proof []byte) {
 	t.Helper()
-	m := newAuthCore(t)
+	return captureHandshakeWith(t, newAuthCore, x, scheme)
+}
+
+// captureHandshakeWith is captureHandshake with an attacker made by mk, of
+// the same identity suite as x.
+func captureHandshakeWith(t *testing.T, mk func(*testing.T, ...SetupOption) *Core, x *Core, scheme string) (meta, proof []byte) {
+	t.Helper()
+	m := mk(t)
 	ln, u := rawListen(t, m, scheme)
 	require_NoError(t, x.CallPeer(u, ""))
 	conn, err := ln.Accept()
@@ -112,19 +120,13 @@ func captureHandshake(t *testing.T, x *Core, scheme string) (meta, proof []byte)
 	require_NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 	var rec bytes.Buffer
 	var decoded version_metadata
-	require_NoError(t, decoded.decode(io.TeeReader(conn, &rec), nil))
+	require_NoError(t, decoded.decodeIdentity(io.TeeReader(conn, &rec), nil, x.identity.Suite()))
 	if !decoded.publicKey.Equal(x.PublicKey()) || len(decoded.nonce) != linkNonceSize {
 		t.Fatal("captured metadata is not x's authenticated handshake")
 	}
-	own := m.baseMetadata()
-	own.publicKey = m.PublicKey()
-	own.nonce = make([]byte, linkNonceSize)
-	_, _ = rand.Read(own.nonce)
-	wire, err := own.encode(m.secret, nil)
+	_, err = conn.Write(identityMetadata(t, m))
 	require_NoError(t, err)
-	_, err = conn.Write(wire)
-	require_NoError(t, err)
-	proof = make([]byte, ed25519.SignatureSize)
+	proof = make([]byte, x.identity.Suite().SignatureSize())
 	_, err = io.ReadFull(conn, proof)
 	require_NoError(t, err)
 	return rec.Bytes(), proof
@@ -148,8 +150,8 @@ func TestAuthHandshakeRejectsReplay(t *testing.T) {
 	for _, scheme := range authSchemes {
 		t.Run(scheme, func(t *testing.T) {
 			x := newAuthCore(t)
-			// The filter sees the claimed key once per handshake, before any
-			// proof; it never sees it again as a proven key.
+			// Outbound the filter sees the claimed key before any proof;
+			// inbound it sees only a proven key, so a replay never reaches it.
 			var filtered atomic.Int32
 			y := newAuthCore(t, KeyFilter(func(key ed25519.PublicKey, _ bool) bool {
 				filtered.Add(1)
@@ -191,8 +193,8 @@ func TestAuthHandshakeRejectsReplay(t *testing.T) {
 					t.Fatalf("replayed outbound handshake with pinned key: %v", err)
 				}
 			})
-			if n := filtered.Load(); n != 2 {
-				t.Fatalf("KeyFilter calls for two replayed handshakes: %d, want 2 claims", n)
+			if n := filtered.Load(); n != 1 {
+				t.Fatalf("KeyFilter calls for two replayed handshakes: %d, want the outbound claim only", n)
 			}
 		})
 	}
@@ -224,9 +226,9 @@ func TestAuthHandshakeRejectsTLSRelay(t *testing.T) {
 			conn, err := rawDial(x, ru)
 			require_NoError(t, err)
 			defer conn.Close()
-			err = handshakeResult(t, dialHandler(x, conn, pinned(y.PublicKey())))
-			if !errors.Is(err, ErrHandshakeInvalidProof) {
-				t.Fatalf("dialer through relay: %v", err)
+			// The listener refuses the dialer's proof and never sends its own.
+			if err := handshakeResult(t, dialHandler(x, conn, pinned(y.PublicKey()))); err == nil || !strings.Contains(err.Error(), "read handshake proof") {
+				t.Fatalf("dialer through relay: %v, want a failed read of the listener's proof", err)
 			}
 			if err := handshakeResult(t, yerr); !errors.Is(err, ErrHandshakeInvalidProof) {
 				t.Fatalf("listener through relay: %v", err)
@@ -406,7 +408,8 @@ func noProof(conn net.Conn, meta []byte) error {
 	return nil
 }
 
-// yggtail: a key refused by KeyFilter gets no proof signature (audit finding S-12).
+// yggtail: a key refused by KeyFilter gets no proof signature (audit finding S-12);
+// inbound the filter sees only a key the dialer proved.
 func TestAuthHandshakeFiltersClaimedKey(t *testing.T) {
 	for _, scheme := range authSchemes {
 		t.Run(scheme, func(t *testing.T) {
@@ -422,12 +425,16 @@ func TestAuthHandshakeFiltersClaimedKey(t *testing.T) {
 			}))
 
 			t.Run("inbound", func(t *testing.T) {
+				// The dialer proves its key; the listener refuses it without
+				// a proof of its own.
 				ln, u := rawListen(t, y, scheme)
 				errc := acceptHandler(y, ln)
 				conn, err := rawDial(m, u)
 				require_NoError(t, err)
 				defer conn.Close()
-				require_NoError(t, noProof(conn, testMetadata(t, m)))
+				if err := handshakeResult(t, dialHandler(m, conn, linkOptions{})); err == nil {
+					t.Fatal("the refused dialer linked")
+				}
 				if err := handshakeResult(t, errc); err == nil || err.Error() != "key not allowed" {
 					t.Fatalf("inbound handshake of a refused key: %v", err)
 				}
@@ -457,6 +464,126 @@ func TestAuthHandshakeFiltersClaimedKey(t *testing.T) {
 			})
 			if inboundSeen.Load() != 1 || outboundSeen.Load() != 1 {
 				t.Fatalf("filter calls inbound %d outbound %d, want one claim each", inboundSeen.Load(), outboundSeen.Load())
+			}
+		})
+	}
+}
+
+// identityMetadata is c's metadata block with a fresh nonce, for any suite.
+func identityMetadata(t *testing.T, c *Core) []byte {
+	t.Helper()
+	own := c.baseMetadata()
+	own.publicKey = c.PublicKey()
+	own.nonce = make([]byte, linkNonceSize)
+	_, _ = rand.Read(own.nonce)
+	wire, err := own.encodeIdentity(c.identity, nil)
+	require_NoError(t, err)
+	return wire
+}
+
+// identitySuites are the core constructors the handshake tests run with.
+var identitySuites = map[string]func(*testing.T, ...SetupOption) *Core{"ed25519": newAuthCore, "mldsa": newMLDSACore}
+
+// afterClaim sends meta and a proof that does not verify, and returns the
+// number of bytes the listener sent after its metadata before it closed.
+func afterClaim(conn net.Conn, meta []byte, proofSize int, suite types.IdentitySuite) (int64, error) {
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return 0, err
+	}
+	if _, err := conn.Write(meta); err != nil {
+		return 0, err
+	}
+	var theirs version_metadata
+	if err := theirs.decodeIdentity(conn, nil, suite); err != nil {
+		return 0, err
+	}
+	if _, err := conn.Write(make([]byte, proofSize)); err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(io.Discard, conn)
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return n, err
+	}
+	return n, nil
+}
+
+// yggtail: a stranger cannot tell a member's key from an unknown one. It
+// replays a member's captured metadata or sends its own; either claim ends
+// with the same error, no bytes from the listener and no filter call, and
+// the listener signs nothing for an unproven key (IDEA-06).
+func TestAuthHandshakeHidesMembership(t *testing.T) {
+	for suiteName, mk := range identitySuites {
+		for _, scheme := range authSchemes {
+			t.Run(suiteName+"/"+scheme, func(t *testing.T) {
+				hidesMembership(t, mk, scheme)
+			})
+		}
+	}
+}
+
+func hidesMembership(t *testing.T, mk func(*testing.T, ...SetupOption) *Core, scheme string) {
+	member, stranger := mk(t), mk(t)
+	var filtered atomic.Int32
+	y := mk(t, KeyFilter(func(key ed25519.PublicKey, inbound bool) bool {
+		filtered.Add(1)
+		return key.Equal(member.PublicKey())
+	}))
+	memberMeta, _ := captureHandshakeWith(t, mk, member, scheme)
+	suite := y.identity.Suite()
+	for name, meta := range map[string][]byte{"member": memberMeta, "unknown": identityMetadata(t, stranger)} {
+		ln, u := rawListen(t, y, scheme)
+		errc := acceptHandler(y, ln)
+		conn, err := rawDial(stranger, u)
+		require_NoError(t, err)
+		n, err := afterClaim(conn, meta, suite.SignatureSize(), suite)
+		_ = conn.Close()
+		if err != nil || n != 0 {
+			t.Fatalf("%s claim: the listener sent %d bytes after its metadata (%v)", name, n, err)
+		}
+		if err := handshakeResult(t, errc); !errors.Is(err, ErrHandshakeInvalidProof) {
+			t.Fatalf("%s claim ended with %v", name, err)
+		}
+	}
+	if filtered.Load() != 0 {
+		t.Fatalf("the filter saw %d unproven claims", filtered.Load())
+	}
+}
+
+// yggtail: with inline identities the dialer's filter sees the listener's key
+// only after its TLS certificate proved it: a listener that replays a
+// member's metadata behind its own certificate never reaches the filter.
+func TestAuthHandshakeDialerFiltersProvenKey(t *testing.T) {
+	for _, scheme := range authSchemes {
+		t.Run(scheme, func(t *testing.T) {
+			member, impostor := newMLDSACore(t), newMLDSACore(t)
+			var filtered atomic.Int32
+			y := newMLDSACore(t, KeyFilter(func(ed25519.PublicKey, bool) bool {
+				filtered.Add(1)
+				return true
+			}))
+			memberMeta, _ := captureHandshakeWith(t, newMLDSACore, member, scheme)
+			ln, u := rawListen(t, impostor, scheme)
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = conn.Write(memberMeta)
+				<-done
+			}()
+			conn, err := rawDial(y, u)
+			require_NoError(t, err)
+			defer conn.Close()
+			err = handshakeResult(t, dialHandler(y, conn, linkOptions{}))
+			if err == nil || !strings.Contains(err.Error(), "certificate public key differs") {
+				t.Fatalf("dial to a listener claiming another key: %v", err)
+			}
+			if filtered.Load() != 0 {
+				t.Fatal("the dialer's filter saw a key the listener's certificate did not prove")
 			}
 		})
 	}

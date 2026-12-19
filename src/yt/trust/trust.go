@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,18 +19,27 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/statefile"
 )
 
-// Version identifies persisted trust for ML-DSA-65 root and node IDs.
-const Version = 3
+// Version identifies persisted trust for ML-DSA-65 root and node IDs, with
+// the accepted envelope in the same file.
+const Version = 4
+
+// writeBackoff is how long a failed state write keeps commits from writing
+// again (D-07): every offer of a newer envelope would otherwise repeat it.
+const writeBackoff = time.Minute
 
 type State struct {
 	V        int           `json:"v"`
 	ID       string        `json:"id"`
 	RootKeys []keys.RootID `json:"root_keys"`
 	// Serial and Hash are the rollback floor: the highest accepted serial
-	// and the SHA-256 of that envelope. They survive an unreadable
-	// manifest.signed; only trust reset lowers them. Absent reads as 0.
+	// and the SHA-256 of that envelope. They survive an unreadable stored
+	// envelope; only trust reset lowers them. Absent reads as 0.
 	Serial uint64 `json:"serial,omitempty"`
 	Hash   string `json:"manifest_sha256,omitempty"`
+	// Manifest is the accepted envelope as received (base64 in JSON), stored
+	// in the same file so one atomic replace commits roots, floor and
+	// manifest together. Absent before the first manifest.
+	Manifest []byte `json:"manifest,omitempty"`
 }
 
 // Missed is the newer manifest with the lowest serial that a member relayed
@@ -53,6 +63,14 @@ type rejection struct {
 // ErrNotNewer rejects a manifest whose serial is not above the accepted one.
 var ErrNotNewer = errors.New("serial must increase")
 
+// ErrStateWrite reports that an accepted manifest could not be stored, or
+// is not stored again within writeBackoff of such a failure. The manifest
+// is not applied; it is worth offering again later.
+var ErrStateWrite = errors.New("trust state not written")
+
+// ErrWriteBackoff marks an ErrStateWrite that only repeats a recent failure.
+var ErrWriteBackoff = errors.New("a write failed recently")
+
 type Store struct {
 	mu       sync.Mutex
 	dir      string
@@ -63,6 +81,10 @@ type Store struct {
 	missed   *Missed
 	ignored  error
 	now      func() time.Time
+	write    func(path string, data []byte, mode fs.FileMode) error
+	retryAt  time.Time // no state write before this time after a failed one,
+	failedAt uint64    // for serials up to this one
+	failed   error
 }
 
 func Hash(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
@@ -86,11 +108,7 @@ func InitializeAt(dir, id string, roots []keys.RootID, serial uint64, raw []byte
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	state := State{V: Version, ID: id, RootKeys: roots}
-	if raw != nil {
-		state.Serial, state.Hash = serial, Hash(raw)
-	}
-	data, err := json.Marshal(state)
+	data, err := json.Marshal(NewState(id, roots, serial, raw))
 	if err != nil {
 		return err
 	}
@@ -115,8 +133,19 @@ func InitializeAt(dir, id string, roots []keys.RootID, serial uint64, raw []byte
 	return d.Sync()
 }
 
+// NewState is the state of a node that trusts roots and, unless raw is nil,
+// has accepted the envelope raw of the given serial; the rollback floor is
+// that envelope's.
+func NewState(id string, roots []keys.RootID, serial uint64, raw []byte) State {
+	state := State{V: Version, ID: id, RootKeys: roots}
+	if raw != nil {
+		state.Serial, state.Hash, state.Manifest = serial, Hash(raw), raw
+	}
+	return state
+}
+
 func Open(dir string) (*Store, error) {
-	s := &Store{dir: dir, now: time.Now}
+	s := &Store{dir: dir, now: time.Now, write: statefile.Write}
 	b, err := os.ReadFile(filepath.Join(dir, "trust.json"))
 	if err != nil {
 		return nil, err
@@ -130,19 +159,21 @@ func Open(dir string) (*Store, error) {
 	if err := manifest.ValidateRoots(s.state.RootKeys); err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "manifest.signed"))
-	if errors.Is(err, os.ErrNotExist) {
+	raw := s.state.Manifest
+	s.state.Manifest = nil
+	if raw == nil {
 		return s, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	// The node verified this file when it accepted it, so its signatures are
-	// not checked again: roots may have rotated away from its signer, and a
-	// crash between the two writes of commit leaves the previous manifest.
+	// The node verified this envelope when it accepted it, so its
+	// signatures are not checked again: roots may have rotated away from
+	// its signer.
 	m, _, err := manifest.Decode(raw)
-	if err == nil && m.Network.ID != s.state.ID {
+	switch {
+	case err != nil:
+	case m.Network.ID != s.state.ID:
 		err = errors.New("foreign network id")
+	case Hash(raw) != s.state.Hash:
+		err = errors.New("manifest does not match the rollback floor")
 	}
 	if err != nil {
 		s.ignored = err
@@ -174,8 +205,8 @@ func (s *Store) serial() uint64 {
 
 // newer reports whether an envelope with this serial and hash may replace
 // the accepted state. The floor's own envelope is accepted again while the
-// loaded manifest is older (lost or unreadable manifest.signed, or a crash
-// between the two writes of commit): it is the envelope the node committed.
+// loaded manifest is older (an ignored stored manifest): it is the envelope
+// the node committed.
 func (s *Store) newer(serial uint64, hash string) bool {
 	if s.current != nil && serial <= s.current.Network.Serial {
 		return false
@@ -329,25 +360,33 @@ func (s *Store) accept(raw []byte, from string, pushed bool) error {
 	return s.commit(raw, m)
 }
 
+// commit writes roots, floor and envelope with one atomic replace of
+// trust.json. A failed write changes nothing in memory and keeps commits of
+// that serial or a lower one from writing for writeBackoff; a newer one
+// still writes, so an older envelope cannot hold the node back.
 func (s *Store) commit(raw []byte, m *manifest.Manifest) error {
-	next := State{V: Version, ID: s.state.ID, RootKeys: m.RootKeys, Serial: m.Network.Serial, Hash: Hash(raw)}
+	now := s.now()
+	if now.Before(s.retryAt) && m.Network.Serial <= s.failedAt {
+		return fmt.Errorf("%w: %w: %v", ErrStateWrite, ErrWriteBackoff, s.failed)
+	}
+	stored := bytes.Clone(raw)
+	next := NewState(s.state.ID, m.RootKeys, m.Network.Serial, stored)
 	data, err := json.Marshal(next)
+	if err == nil {
+		err = s.write(filepath.Join(s.dir, "trust.json"), data, 0600)
+	}
 	if err != nil {
-		return err
+		s.retryAt, s.failedAt, s.failed = now.Add(writeBackoff), m.Network.Serial, err
+		return fmt.Errorf("%w: %v", ErrStateWrite, err)
 	}
-	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), data, 0600); err != nil {
-		return err
-	}
-	// Keep memory equal to disk if the second write fails: new roots, previous manifest.
+	s.retryAt, s.failedAt, s.failed = time.Time{}, 0, nil
+	next.Manifest = nil
 	s.state = next
+	s.current, s.raw = m, stored
 	// Signatures rejected under an old trust set may now verify, and a
 	// rotation still missed must be fetched again to be recorded again
 	// (commit clears the record).
 	s.rejected = slices.DeleteFunc(s.rejected, func(r rejection) bool { return r.unknown })
-	if err := AtomicWrite(filepath.Join(s.dir, "manifest.signed"), raw, 0600); err != nil {
-		return err
-	}
-	s.current, s.raw = m, bytes.Clone(raw)
 	// Any accepted manifest is newer than the serial the record was made
 	// at and comes from the current roots, so the node is not stuck there
 	// any more. Comparing with the recorded serial would let a member keep

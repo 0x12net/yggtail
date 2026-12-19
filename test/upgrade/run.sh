@@ -76,7 +76,7 @@ traffic() {
     echo "PASS IPv6 TCP echo: $phase"
 }
 admin() { "$work/yggtail" net "$@" --dir "$work/admin"; }
-trust_hash() { guest "$1" sha256sum "/$state/trust.json" "/$state/manifest.signed"; }
+trust_hash() { guest "$1" sha256sum "/$state/trust.json"; }
 identity() { status "$1" | jq -ce '[.self.key,.self.address,.root_fps,.serial]'; }
 verify_current() {
     active "$a"; active "$b"

@@ -183,8 +183,7 @@ On a node:
 | --- | --- |
 | `/etc/yggtail/<id>/config.hjson` | machine settings ([section 6](#6-node-configuration-confighjson)) |
 | `/var/lib/yggtail/<id>/node.key` | node private key, the only file that needs a backup |
-| `/var/lib/yggtail/<id>/trust.json` | network id, trusted root keys and the rollback floor (serial and hash of the last accepted manifest) |
-| `/var/lib/yggtail/<id>/manifest.signed` | last accepted manifest |
+| `/var/lib/yggtail/<id>/trust.json` | network id, trusted root keys, the last accepted manifest and the rollback floor (its serial and hash), written together |
 | `/var/lib/yggtail/<id>/peers.cache` | known node addresses and bootstrap hints |
 | `/run/yggtail/<id>.sock` | admin socket; root and the `yggtail` group: read the state, `connect`, `net publish --local` of a manifest a trusted root signed |
 
@@ -248,14 +247,20 @@ Checks the signature and schema of `network.signed` (or the file) and prints the
 ### `net publish`
 
 ```
-yggtail net publish [file] [--to URI]... [--force]
+yggtail net publish [file] [--to URI]... [--require N] [--force]
 yggtail net publish --local [file] [--id ID] [--wait] [--force]
 ```
 
 Sends `network.signed` to the nodes listed in `admin.hjson` (or to `--to`); from them it spreads to the rest of the network. Run it after every change of the manifest.
 
+It prints one line per address and ends with `delivered to N of M members`. A member listed with several addresses counts once: they are tried in order until one answers, the rest show `skipped`. A member that already holds this or a newer manifest counts as delivered. Entries without `?key=` are skipped with a warning and not counted. A pinned key that is not a node of the manifest stops the command before anything is sent (exit `2`). With `--json` the output is `{results, delivered, members, required}`, one entry in `results` per address. A push needs about 164 kbit/s for the largest manifest; a slower link drops it.
+
+- `--require N`: succeed when `N` members took the manifest; by default every member must.
 - `--local`: send it through the node on this machine instead, when the admin machine cannot reach any node.
+- `--wait`: with `--local`, wait up to 60 s until a public neighbor holds the manifest.
 - `--force`: send the last signed manifest even if `network.hjson` has unsigned edits.
+
+Exit codes besides the common ones: `3` no member took the manifest, `4` some did but fewer than required, `5` the node took it but `--wait` saw no public neighbor confirm it.
 
 ### `net root add` / `net root remove`
 
@@ -474,8 +479,10 @@ yggtail trust reset (--root <hex>... | --manifest network.signed) [--id ID]
 ```
 
 Run it with the node stopped. It replaces the trusted root keys:
-- with `--root`: full root IDs only (a fingerprint is not enough); the stored manifest is deleted;
-- with `--manifest`: the keys and the manifest from the file.
+- with `--root`: full root IDs only (a fingerprint is not enough); the stored manifest and the rollback floor are dropped;
+- with `--manifest`: the keys, the manifest and the floor from the file.
+
+The new state replaces `trust.json` in one write.
 
 Use it when `status` reports a missed root rotation.
 
@@ -722,6 +729,18 @@ rc-update add yggtail.a1b2c3 default     # start at boot
 rc-service yggtail.a1b2c3 start
 ```
 
+The log goes to syslog with the tag `yggtail.a1b2c3`.
+
+### BusyBox init
+
+```sh
+cp contrib/busybox-init/S42yggtail /etc/init.d/   # rcS runs it at boot
+/etc/init.d/S42yggtail start                      # every joined network
+/etc/init.d/S42yggtail stop
+```
+
+One script serves every network under `/var/lib/yggtail`. The log goes to syslog with the tag `yggtail.<id>`.
+
 ### Docker
 
 ```sh
@@ -734,7 +753,11 @@ The arguments after the image are a yggtail command. The container needs `/dev/n
 
 ### Isolation
 
-The service keeps only the rights it needs: `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges. Under systemd the system is also read-only except yggtail's own directories and `/etc/resolv.conf`; `systemd-analyze security yggtail@a1b2c3` shows the details. When the service stops, the node's DNS changes are undone (under systemd also after a crash).
+The service keeps only the rights it needs: `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges. Under systemd the system is also read-only except yggtail's own directories and `/etc/resolv.conf`; `systemd-analyze security yggtail@a1b2c3` shows the details; each network's service can write only its own state directory. When the service stops, the node's DNS changes are undone (under systemd and BusyBox also after a crash).
+
+### Restarts and readiness
+
+A node that exits on its own (a crash, a fatal error) is started again after 5 s by every service file: systemd, OpenRC (`supervise-daemon`) and BusyBox. Under OpenRC a crash leaves `/etc/resolv.conf` pointing at the dead node until the node runs again (it takes the file back) or the service is stopped. systemd gives up after 5 failures within 2 minutes. The OpenRC script needs a `supervise-daemon` that knows `output_logger` and `capabilities`, as in current Alpine releases. Under systemd `systemctl start` returns once the node serves its admin socket (`Type=notify`), so `yggtail status` works right after it; the node may still be `pending`.
 
 ### Several networks
 
@@ -899,6 +922,7 @@ The address, name and access rules stay the same.
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
 | `run` exits: prefix conflict | Another interface already routes `fd<id>::/32`. |
 | `run` exits: port in use | Another network on this machine uses the same default port. Set `listen`. |
+| No direct link to a member on another private network routed to this one (VPN, office network) | A node dials a private address from a member's record only inside the prefixes of its own interfaces. Traffic still goes through other members. For a direct link, give the member a DNS name or public address in `advertise`. |
 | No direct link between two nodes behind NAT | Both NATs are symmetric, or hole punching is off. Traffic still flows through other nodes. Check `yggtail status` (NAT type) and `yggtail peers`. When a relay fails, idle QUIC links notice it within about 4 s (they send keepalives every second); an application then recovers on its own next retransmission. |
 | External names stop resolving after a crash in `"resolv.conf"` mode | Run `yggtail dns restore`. |
 | A rule change did not cut an open UDP flow | Known limitation: while an application on the node keeps sending to the former peer, replies still pass. TCP is cut immediately. |

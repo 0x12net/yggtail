@@ -10,8 +10,11 @@
 // 0 is success, 1 a negative result of a check (a denied "acl check", a
 // failed "net verify" or "config check", a manifest that does not validate,
 // a node that rejected a published manifest), 2 a usage error and 3 a runtime
-// error (I/O, an unreachable node). cliError carries the code; a plain error
-// is 3. "config check" exits 3 for an unreadable file and 1 for an invalid one.
+// error (I/O, an unreachable node). "net publish" adds 4 for a partial
+// delivery (fewer members than --require, all by default) and 5 for a
+// --wait that saw no public neighbor confirm the manifest; a destination
+// whose pinned key is not in the manifest is a usage error. cliError
+// carries the code; a plain error is 3. "config check" exits 3 for an unreadable file and 1 for an invalid one.
 //
 // # Where commands run
 //

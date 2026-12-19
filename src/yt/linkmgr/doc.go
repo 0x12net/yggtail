@@ -42,10 +42,14 @@
 //
 // # Dialing
 //
-// Endpoints of one member are raced happy-eyeballs style: the last endpoint
-// that worked first, then addresses inside our own prefixes, then quic, then
-// tls after a short head start for quic. The first authenticated link wins and
-// the other attempts are cancelled. Every dial to a member carries ?key= so core
+// A member's private and CGNAT addresses are dialed only inside the node's
+// own prefixes, like punch candidates: a record may list any address, and a
+// private one elsewhere is some other network (section 15 item 135).
+// Bootstrap hints are not filtered. Endpoints of one member are raced
+// happy-eyeballs style: the last endpoint that worked first, then addresses
+// inside our own prefixes, then quic, then tls after a short head start for
+// quic. The first authenticated link wins and the other attempts are
+// cancelled. Every dial to a member carries ?key= so core
 // rejects any other key (key pinning). Each endpoint backs off exponentially
 // after failures up to minutes; the counters persist in peers.cache through
 // [Manager.DialCache]. A global cap on parallel attempts bounds the work a large

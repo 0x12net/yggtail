@@ -17,6 +17,12 @@ import (
 // fakeNode accepts every publishManifest request on the instance socket.
 func fakeNode(t *testing.T, f *fixture) {
 	t.Helper()
+	fakeNodeWith(t, f, `[]`)
+}
+
+// fakeNodeWith also answers getManifestPropagation with propagation.
+func fakeNodeWith(t *testing.T, f *fixture, propagation string) {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "s")
 	if err := os.MkdirAll(filepath.Dir(f.configFile("a1b2c3")), 0755); err != nil {
 		t.Fatal(err)
@@ -36,8 +42,13 @@ func fakeNode(t *testing.T, f *fixture) {
 				return
 			}
 			var req admin.AdminSocketRequest
-			if json.NewDecoder(c).Decode(&req) == nil && req.Name == "publishManifest" {
-				_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"Accepted":true}`)})
+			if json.NewDecoder(c).Decode(&req) == nil {
+				switch req.Name {
+				case "publishManifest":
+					_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(`{"Accepted":true}`)})
+				case "getManifestPropagation":
+					_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(propagation)})
+				}
 			}
 			c.Close()
 		}

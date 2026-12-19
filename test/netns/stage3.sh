@@ -101,8 +101,7 @@ all_updated(){ has_address pub1 && has_address a1 && has_address a2; }
 poll 10 all_updated
 # Confirm publication acknowledgement from the public neighbor using its signed endpoints.
 admin sign
-receipt=$(node a1 net publish --local "$work/admin/network.signed" --wait 2>&1)
-if [[ $receipt == *"has not been confirmed"* ]]; then echo "$receipt" >&2; exit 1; fi
+node a1 net publish --local "$work/admin/network.signed" --wait # exits 5 without a confirmation
 # Initially only pub1 is publicly reachable. Active application traffic should
 # create a direct a1-a2 connection using the private LAN addresses.
 ip netns exec "$prefix-a1" ping -6 -n -i .3 -w 24 "${addr[a2]}" >"$work/direct-ping.log" 2>&1 &

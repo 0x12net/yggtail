@@ -1,8 +1,13 @@
 [Unit]
 Description=yggtail network %i
 After=network.target
+# A node that fails 5 times within 2 min stays down until started by hand.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
+# The daemon reports READY=1 once it serves its admin socket.
+Type=notify
 Group=yggtail
 # Load the tun module outside the sandbox; a kernel with tun built in needs nothing.
 ExecStartPre=-+/sbin/modprobe -q tun
@@ -10,6 +15,7 @@ ExecStart=/usr/bin/yggtail run --id %i
 # Give /etc/resolv.conf back even after a crash or kill -9 (dns.system "resolv.conf").
 ExecStopPost=/usr/bin/yggtail dns restore --id %i
 Restart=on-failure
+RestartSec=5
 # Shared by every instance: keep it when one of them stops.
 RuntimeDirectory=yggtail
 RuntimeDirectoryMode=0750
@@ -23,7 +29,9 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The daemon only reads /etc/yggtail; join writes it outside the service.
-ReadWritePaths=/var/lib/yggtail /run/yggtail -/etc/resolv.conf
+# Each instance writes only its own state directory, not the other networks'.
+# Optional (-): an id that was never joined fails with the daemon's message.
+ReadWritePaths=-/var/lib/yggtail/%i /run/yggtail -/etc/resolv.conf
 # No block or other devices: a uid 0 process could otherwise open /dev/sd*
 # without CAP_DAC_OVERRIDE. Pseudo devices such as /dev/null stay available.
 DevicePolicy=closed

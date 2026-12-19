@@ -210,46 +210,31 @@ func observationLinks(peers []core.PeerInfo, from ed25519.PublicKey) []observedL
 	return links
 }
 
+// acceptObservations attributes each row of a response to the live link it
+// names by its observed-link ID (section 6.5); a row without one, with an
+// unknown ID or with another transport is dropped.
 func acceptObservations(links []observedLink, msg observedMessage, now time.Time) []natt.Observation {
 	count := len(msg.Addresses)
-	if (len(msg.Types) != 0 && len(msg.Types) != count) || (len(msg.Links) != 0 && len(msg.Links) != count) {
+	if len(msg.Types) != count || len(msg.Links) != count {
 		return nil
 	}
 	byID := make(map[string]observedLink)
-	legacy := make(map[string]observedLink)
-	ambiguous := make(map[string]bool)
 	for _, link := range links {
 		if link.id != "" {
 			byID[link.id] = link
 		}
-		prev, ok := legacy[link.kind]
-		if ok && (prev.remote.Addr() != link.remote.Addr() || (link.kind == "quic" && prev.socket != link.socket)) {
-			ambiguous[link.kind] = true
-		}
-		legacy[link.kind] = link
 	}
 	var observations []natt.Observation
 	for i, s := range msg.Addresses {
-		typ := ""
-		if len(msg.Types) > 0 {
-			typ = msg.Types[i]
-		} else if len(legacy) == 1 {
-			typ = links[0].kind
-		}
-		link, ok := legacy[typ]
-		if len(msg.Links) > 0 && msg.Links[i] != "" {
-			link, ok = byID[msg.Links[i]]
-		} else if ambiguous[typ] {
-			continue
-		}
-		if !ok || link.kind != typ {
+		link, ok := byID[msg.Links[i]]
+		if !ok || link.kind != msg.Types[i] {
 			continue
 		}
 		ap, err := netip.ParseAddrPort(s)
 		if err != nil || !endpoints.Valid("quic://"+ap.String()) {
 			continue
 		}
-		observations = append(observations, natt.Observation{Source: link.remote.Addr(), Socket: link.socket, Address: canonicalSocket(ap), Transport: typ, At: now})
+		observations = append(observations, natt.Observation{Source: link.remote.Addr(), Socket: link.socket, Address: canonicalSocket(ap), Transport: link.kind, At: now})
 	}
 	return observations
 }

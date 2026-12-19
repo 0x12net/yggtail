@@ -92,16 +92,22 @@ func linkProofMessageContext(context string, role byte, binding []byte, dialer, 
 	return append(msg, listener.publicKey...)
 }
 
-// authenticate exchanges proofs after both metadata blocks: once the claimed
-// key passes checkClaimedKey, each side signs the channel binding and both
-// nonces and keys under its role, and verifies the peer's proof under the
-// opposite role.
+// authenticate exchanges proofs after both metadata blocks. Each side signs
+// the channel binding and both nonces and keys under its role, and verifies
+// the peer's proof under the opposite role.
+//
+// The listener proves its key only after the dialer did: it reads the
+// dialer's proof, verifies it whatever key is claimed, then applies
+// KeyFilter to that key, and only then signs and sends its own. A claim
+// without a valid proof therefore always ends the same way, with the same
+// work and no bytes sent, so a stranger cannot test whether a key it does
+// not own is a member (section 15 item 129). The dialer applies KeyFilter
+// to the listener's key before it signs; with inline identities only after
+// the channel binding checked the listener's TLS certificate against that
+// key, so the filter sees a proven key there too.
 func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version_metadata) error {
 	if len(theirs.nonce) != linkNonceSize {
 		return ErrHandshakeMissingNonce
-	}
-	if err := l.checkClaimedKey(theirs.publicKey, inbound); err != nil {
-		return err
 	}
 	suite := l.core.identity.Suite()
 	context, label := linkProofContext, linkBindingLabel
@@ -116,9 +122,32 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 	if err != nil {
 		return fmt.Errorf("channel binding: %w", err)
 	}
+	if !inbound {
+		if err := l.checkClaimedKey(theirs.publicKey, false); err != nil {
+			return err
+		}
+	}
 	dialer, listener, role := ours, theirs, byte(0)
 	if inbound {
 		dialer, listener, role = theirs, ours, 1
+	}
+	verify := func() error {
+		proof := make([]byte, suite.SignatureSize())
+		if _, err := io.ReadFull(conn, proof); err != nil {
+			return fmt.Errorf("read handshake proof: %w", err)
+		}
+		if !suite.Verify(types.NodeID(theirs.publicKey), theirs.signerPublic(), context, linkProofMessageContext(context, 1-role, binding, dialer, listener), proof) {
+			return ErrHandshakeInvalidProof
+		}
+		return nil
+	}
+	if inbound {
+		if err := verify(); err != nil {
+			return err
+		}
+		if err := l.checkClaimedKey(theirs.publicKey, true); err != nil {
+			return err
+		}
 	}
 	proof := l.core.identity.Sign(context, linkProofMessageContext(context, role, binding, dialer, listener))
 	if len(proof) != suite.SignatureSize() {
@@ -130,19 +159,16 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 		}
 		return fmt.Errorf("write handshake proof: %w", err)
 	}
-	if _, err := io.ReadFull(conn, proof); err != nil {
-		return fmt.Errorf("read handshake proof: %w", err)
+	if inbound {
+		return nil
 	}
-	if !suite.Verify(types.NodeID(theirs.publicKey), theirs.signerPublic(), context, linkProofMessageContext(context, 1-role, binding, dialer, listener), proof) {
-		return ErrHandshakeInvalidProof
-	}
-	return nil
+	return verify()
 }
 
-// checkClaimedKey applies KeyFilter to the key the peer claims in its
-// metadata, before this side signs its proof, so a key the filter refuses
-// costs no signature and no verification (audit finding S-12). The filter
-// runs again on the proven key in links.handler. A claim of our own key is
+// checkClaimedKey applies KeyFilter to the peer's key before this side
+// signs its proof, so a key the filter refuses costs no signature (audit
+// finding S-12): outbound to the claim, inbound to the key the dialer just
+// proved. The filter runs again in links.handler. A claim of our own key is
 // refused at once inbound; outbound it is left to the proof, because
 // ErrLinkToSelf ends redialing and must not follow from a claim.
 func (l *links) checkClaimedKey(key ed25519.PublicKey, inbound bool) error {

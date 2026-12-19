@@ -336,6 +336,112 @@ func TestPushSilentSources(t *testing.T) {
 	}
 }
 
+// A push whose body trickles loses its slot after about pushBodyGrace
+// instead of the whole exchange: four trickling sources do not keep a fifth
+// push out for long (D-10).
+func TestPushTricklingSources(t *testing.T) {
+	f := newPushFixture(t)
+	raw := f.sign(t, "a1b2c3", 1, f.root)
+	var trickling sync.WaitGroup
+	start := time.Now()
+	for i := range pushConcurrency {
+		client, server := net.Pipe()
+		defer client.Close()
+		trickling.Go(func() {
+			defer server.Close()
+			f.n.receivePush(server, &net.TCPAddr{IP: net.ParseIP(fmt.Sprintf("2001:db8:%x::1", i+1)), Port: 23235})
+		})
+		go func() {
+			// The largest envelope, one byte at a time.
+			if _, err := client.Write(binary.BigEndian.AppendUint32(nil, uint32(core.MaxPushedEnvelope))); err != nil {
+				return
+			}
+			for {
+				time.Sleep(100 * time.Millisecond)
+				if _, err := client.Write([]byte{0}); err != nil {
+					return
+				}
+			}
+		}()
+	}
+	for deadline := time.Now().Add(pushBodyGrace); ; time.Sleep(time.Millisecond) {
+		f.n.pushes.mu.Lock()
+		active := f.n.pushes.active
+		f.n.pushes.mu.Unlock()
+		if active == pushConcurrency {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the trickling pushes did not take their slots")
+		}
+	}
+	if _, err := pipePush(f.n, "2001:db8:ff::1", envelopeSender(raw)); err == nil {
+		t.Fatal("a fifth push got a slot while four were taken")
+	}
+	trickling.Wait()
+	if d := time.Since(start); d > pushBodyGrace+time.Second {
+		t.Fatal("trickling pushes held their slots for", d)
+	}
+	if verdict, err := pipePush(f.n, "2001:db8:fe::1", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
+		t.Fatal("push after the trickling ones:", verdict, err)
+	}
+}
+
+// A body is due at the pace of pushBodyRate after pushBodyGrace, so the
+// largest envelope fits in the whole exchange.
+func TestPushBodyDeadline(t *testing.T) {
+	start := time.Unix(1000, 0)
+	if got := pushBodyDeadline(start, 0); got.Sub(start) < pushBodyGrace || got.Sub(start) > pushBodyGrace+time.Millisecond {
+		t.Fatal("first byte due after", got.Sub(start))
+	}
+	if got := pushBodyDeadline(start, pushBodyRate); got.Sub(start) < pushBodyGrace+time.Second {
+		t.Fatal("one second of body due after", got.Sub(start))
+	}
+	if got := pushBodyDeadline(start, core.MaxPushedEnvelope-1); got.Sub(start)+pushPrefixTimeout > core.ManifestPushTimeout {
+		t.Fatal("the largest envelope at the minimum pace does not fit the exchange:", got.Sub(start))
+	}
+}
+
+// deadlineConn returns chunk bytes per read and records read deadlines.
+type deadlineConn struct {
+	net.Conn
+	chunk     int
+	deadlines []time.Time
+}
+
+func (c *deadlineConn) Read(b []byte) (int, error) { return min(c.chunk, len(b)), nil }
+func (c *deadlineConn) SetReadDeadline(t time.Time) error {
+	c.deadlines = append(c.deadlines, t)
+	return nil
+}
+
+// Each body read is due later by what the previous reads brought, and never
+// after the end of the exchange.
+func TestPacedConnDeadlines(t *testing.T) {
+	start := time.Unix(1000, 0)
+	end := start.Add(5 * time.Second)
+	conn := &deadlineConn{chunk: pushBodyRate / 2}
+	paced := &pacedConn{Conn: conn, start: start, end: end}
+	buf := make([]byte, pushBodyRate)
+	for range 10 {
+		if _, err := paced.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, due := range conn.deadlines {
+		want := start.Add(pushBodyGrace + time.Duration(i*conn.chunk+1)*time.Second/pushBodyRate)
+		if want.After(end) {
+			want = end
+		}
+		if !due.Equal(want) {
+			t.Fatalf("read %d due at %v, want %v", i, due.Sub(start), want.Sub(start))
+		}
+	}
+	if last := conn.deadlines[len(conn.deadlines)-1]; !last.Equal(end) {
+		t.Fatal("the deadline passed the end of the exchange:", last.Sub(start))
+	}
+}
+
 // Only members of the stored manifest get a push, once per serial.
 func TestPushDue(t *testing.T) {
 	f := newPushFixture(t)

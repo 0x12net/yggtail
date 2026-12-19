@@ -677,8 +677,10 @@ func (l *links) handler(linkType linkType, options linkOptions, conn *linkConn, 
 	// yggtail: publish the authenticated identity before testing membership so
 	// revocation either rejects this handshake or can find the connection.
 	var excess bool
+	linkID := observedLinkID(conn.Conn) // yggtail: tls and quic links carry an observed-link ID.
 	phony.Block(l, func() {
 		conn.remoteKey = meta.publicKey
+		conn.linkID = linkID
 		excess = linkType == linkTypeIncoming && l._inboundOverLimit(meta.publicKey)
 	})
 	if excess {
@@ -805,6 +807,7 @@ type linkConn struct {
 	lasttx    uint64
 	up        time.Time
 	remoteKey []byte    // yggtail: authenticated peer, protected by the links actor.
+	linkID    string    // yggtail: observed-link ID (section 6.5), protected by the links actor.
 	preAuth   time.Time // yggtail: pre-authentication deadline of an admitted inbound connection.
 	net.Conn
 }

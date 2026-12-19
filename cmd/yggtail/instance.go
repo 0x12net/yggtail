@@ -46,7 +46,15 @@ func (c cli) runNode(o options) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return node.Run(ctx, id, cfg, filepath.Join(c.state, id), o.hints, logger)
+	// systemd Type=notify: ready once the node runs, stopping on a signal.
+	service := takeNotifier()
+	send := func(state string) {
+		if err := service.notify(state); err != nil {
+			logger.Warnln("Service manager notification:", err)
+		}
+	}
+	go func() { <-ctx.Done(); send("STOPPING=1") }()
+	return node.Run(ctx, id, cfg, filepath.Join(c.state, id), o.hints, logger, func() { send("READY=1") })
 }
 
 func (c cli) join(o options) error {
@@ -122,9 +130,6 @@ func (c cli) join(o options) error {
 		return err
 	}
 	if err = keys.SaveMLDSA65(filepath.Join(stage, "node.key"), key); err != nil {
-		return err
-	}
-	if err = statefile.Write(filepath.Join(stage, "manifest.signed"), i.Manifest, 0600); err != nil {
 		return err
 	}
 	if len(i.Bootstrap) > 0 {
@@ -243,33 +248,14 @@ func (c cli) reset(o options) error {
 	if err = manifest.ValidateRoots(roots); err != nil {
 		return err
 	}
-	// Drop the previous manifest before switching roots. The stored manifest
-	// is not re-verified at startup, so a crash must leave the node pending
-	// rather than keep a manifest approved by the old roots.
-	path := filepath.Join(dir, "manifest.signed")
-	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err = syncDir(dir); err != nil {
-		return err
-	}
-	// The new trust.json replaces the rollback floor: none, or the serial of
-	// the supplied manifest, which may be lower (section 15 item 50).
-	state := trust.State{V: trust.Version, ID: id, RootKeys: roots}
-	if raw != nil {
-		state.Serial, state.Hash = serial, trust.Hash(raw)
-	}
-	b, err := json.Marshal(state)
+	// One write replaces roots, rollback floor and manifest: none, or the
+	// supplied manifest, whose serial may be lower (section 15 item 50).
+	b, err := json.Marshal(trust.NewState(id, roots, serial, raw))
 	if err != nil {
 		return err
 	}
 	if err = statefile.Write(filepath.Join(dir, "trust.json"), b, 0600); err != nil {
 		return err
-	}
-	if raw != nil {
-		if err = statefile.Write(path, raw, 0600); err != nil {
-			return err
-		}
 	}
 	return c.print(o, "Trust reset for network "+id, map[string]string{"id": id})
 }
