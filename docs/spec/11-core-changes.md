@@ -67,7 +67,7 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
        Note over D,L: version check: a peer without item 10 fails here
        Note over D: KeyFilter on the listener's claimed key
        D->>L: Sign(dialer key, "yggtail-link-v1", 0, role 0, binding, nonces, keys)
-       Note over L: verify the dialer's proof (role 0), then KeyFilter on it;<br/>either failing closes without a proof
+       Note over L: verify the dialer's proof (role 0), then KeyFilter on it,<br/>either failing closes without a proof
        L->>D: Sign(listener key, "yggtail-link-v1", 0, role 1, binding, nonces, keys)
        Note over D: verify the listener's proof (role 1)
        Note over D: pinned ?key= checked against the proven key
