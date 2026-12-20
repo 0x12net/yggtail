@@ -24,7 +24,7 @@ The goal is a fork that stays mergeable with upstream without trading design qua
 | `github.com/huin/goupnp` | UPnP-IGD |
 | `github.com/jackpal/go-nat-pmp` | NAT-PMP |
 
-Already in `go.mod` and used: `golang.org/x/crypto` (blake2b, chacha20poly1305, scrypt), `github.com/hjson/hjson-go/v4` (including `hjson.Node` for editing HJSON while preserving comments), `github.com/vishvananda/netlink` (conntrack), `github.com/quic-go/quic-go` (`quic.Transport`). nftables and systemd-resolved are invoked via the `nft` and `resolvectl` binaries (`os/exec`), without D-Bus and without nftables netlink libraries.
+Already in `go.mod` and used: `golang.org/x/crypto` (blake2b, chacha20poly1305, scrypt), `github.com/hjson/hjson-go/v4` (including `hjson.Node` for editing HJSON while preserving comments), `github.com/vishvananda/netlink` (conntrack), `github.com/quic-go/quic-go` (`quic.Transport`), `filippo.io/edwards25519` and `github.com/bits-and-blooms/bloom/v3` (imported by the vendored Ironwood, `src/ironwood`; indirect upstream). `scripts/lint.py` fails when go.mod has a direct requirement that neither the upstream merge base nor this section names. nftables and systemd-resolved are invoked via the `nft` and `resolvectl` binaries (`os/exec`), without D-Bus and without nftables netlink libraries.
 
 ## 3.4. New packages
 

@@ -1,0 +1,29 @@
+Usage: yggtail <command> [options]
+
+Commands:
+  join <invite | ->                        Join a network with an invite file, or one read from stdin
+  status                                   Show the state of the running node
+  peers                                    List the links of the running node
+  nodes                                    List the members of the network and whether they are online
+  connect <uri>                            Add or remove a bootstrap hint on the running node
+  acl show                                 Print the nftables table the node generated from the manifest
+  acl check <from> <to> <port>             Check whether the ACL allows a connection
+  config default                           Print the commented config template
+  config check                             Validate a config file and print the effective values
+  dns restore                              Put back /etc/resolv.conf after the node stopped
+  trust reset                              Replace the trusted root keys of a stopped node
+  keygen                                   Generate a node key or a root key
+  run                                      Run the node daemon (the init system starts it)
+  net init                                 Create a network and its root key in the admin directory
+  net add-node                             Add a node to network.hjson and sign
+  net remove-node                          Remove a node from network.hjson and sign
+  net invite                               Write an invite file for a node
+  net sign                                 Sign network.hjson into network.signed
+  net verify [file]                        Verify a signed manifest against its own root keys
+  net publish [file]                       Push the signed manifest to the members
+  net root add <root ID>                   Add a root key to network.hjson (not signed)
+  net root remove <root ID | fingerprint>  Remove a root key from network.hjson (not signed)
+  version                                  Print the version of this binary
+  help [command]                           Show the commands, or the help of one command or group
+
+Run yggtail <command> --help for the options of a command. The guide is docs/usage.md.

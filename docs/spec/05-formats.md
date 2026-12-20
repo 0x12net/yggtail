@@ -28,7 +28,7 @@ Manifest envelope v2:
 - `sigs`: 1 to 8 signatures. The envelope is valid if at least one signature is made by a trusted key and is correct. Signatures by unknown keys are ignored.
 - Strict form. Envelopes are stored and relayed verbatim, so a relaying member must not be able to change their bytes: the envelope must be exactly its compact encoding as written by the signer (keys in the order `v`, `payload`, `sigs` and `key`, `pub`, `sig`; no whitespace, unknown or repeated keys, trailing data or line breaks inside base64), and every signature entry must be well-formed: a 64-character lowercase hex ID equal to SHA-256 of its 1,952-byte `pub`, a 3,309-byte `sig`, no ID twice (`net sign` refuses a key given twice). Anything else is rejected, not repaired. The order of the entries is not fixed, so a relay can still reorder them; that changes the hash, not the meaning. An entry of an unknown signer is not verified and stays allowed: during a rotation an envelope legitimately carries roots that a node does not trust yet. A relay can therefore still add well-formed entries of keys of its own up to the limit of 8, which bounds the envelope at 111,517 bytes.
 - The manifest payload must not repeat a key in any object at any depth. The pre-signature header (id, serial, root keys) and the full parse would otherwise read different values from it.
-- Multiple signatures are applied in a single call: `net sign --root-key a.key --root-key b.key`. Adding a signature to an already signed envelope is not needed and not supported.
+- Multiple signatures are applied in a single call: `net sign --root-key-file a.key --root-key-file b.key`. Adding a signature to an already signed envelope is not needed and not supported.
 
 ## 5.3. Manifest
 
@@ -204,9 +204,9 @@ Directory permissions `0700`.
 | `seq` | text | last `seq` of its own endpoint record |
 | `resolv.conf.orig` | text | only with `dns.system: "resolv.conf"` while the node owns `/etc/resolv.conf` ; named `resolv.conf.orig.restoring` while a restore writes it back (package dns) |
 
-`trust.json` holds the trusted root IDs, the last accepted envelope (`manifest`, verbatim) and the rollback floor: `serial` is the highest accepted manifest serial and `manifest_sha256` the SHA-256 of that envelope. Every accepted manifest replaces the whole file in one atomic write, so roots, floor and manifest never come from different commits (package trust). A manifest is accepted only with a serial above the loaded manifest's and above `serial`; a stored envelope that does not decode, carries another id or does not match `manifest_sha256` is ignored, and the envelope with hash `manifest_sha256` is accepted again while no manifest is loaded, so an unreadable envelope never lowers the floor. `join` writes the invite's manifest with its serial and hash; absent fields read as 0. Only `trust reset` replaces the floor: with no manifest it writes none, with `--manifest` the serial and hash of that file (section 15, item 50).
+`trust.json` holds the trusted root IDs, the last accepted envelope (`manifest`, verbatim) and the rollback floor: `serial` is the highest accepted manifest serial and `manifest_sha256` the SHA-256 of that envelope. Every accepted manifest replaces the whole file in one atomic write, so roots, floor and manifest never come from different commits (package trust). A manifest is accepted only with a serial above the loaded manifest's and above `serial`; a stored envelope that does not decode, carries another id or does not match `manifest_sha256` is ignored, and the envelope with hash `manifest_sha256` is accepted again while no manifest is loaded, so an unreadable envelope never lowers the floor. `join` writes the invite's manifest with its serial and hash; absent fields read as 0. Only `trust reset` replaces the floor: with no manifest it writes none, with `--manifest-file` the serial and hash of that file (section 15, item 50).
 
-Backup: only `node.key` identifies the node (its address and subnet derive from it, section 5.8). To restore a node on a clean machine, the admin issues `net invite --name <name>` and the node joins with `--key node.key`; `peers.cache` and `seq` are rebuilt. Losing `node.key` means a new key, a new address and `net add-node` with the new key.
+Backup: only `node.key` identifies the node (its address and subnet derive from it, section 5.8). To restore a node on a clean machine, the admin issues `net invite --name <name>` and the node joins with `--key-file node.key`; `peers.cache` and `seq` are rebuilt. Losing `node.key` means a new key, a new address and `net add-node` with the new key.
 
 `peers.cache`:
 
@@ -252,7 +252,7 @@ Plaintext (JSON):
 | `root_keys` | 1–8 keys; the manifest must be signed by one of them |
 | `bootstrap` | 0–8 URIs with schemes `quic`, `tls`; they may carry `?key=<hex>` (no other query parameters), which is dialed with key pinning (package linkmgr) |
 | `manifest` | the signed manifest envelope (section 5.2), at most 111,517 bytes; `manifest.network.id == id` |
-| `key` | optional: the node's private key seed. Present when the admin holds it (`keys/<name>.key` from `net add-node --generate-key`); absent for a node added with `--key HEX`, which supplies its key with `join --key` |
+| `key` | optional: the node's private key seed. Present when the admin holds it (`keys/<name>.key` from `net add-node --generate-key`); absent for a node added with `--key HEX`, which supplies its key with `join --key-file` |
 
 The manifest makes the joining node `active` at once and limits its links to member keys from the first start; a newer manifest reaches it by gossip. The whole plaintext, including the member list, is protected by the passphrase.
 

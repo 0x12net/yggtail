@@ -2,10 +2,10 @@
 # Usage: scripts/check.sh [--quick | --full]
 #   --quick  gofmt, go vet, unit tests, lint (~15 s). Inner loop, end of a task.
 #   default  + golangci-lint and the race detector (~1 min). Before a commit.
-#   --full   + govulncheck (needs the network) and the netns bench in a
-#            privileged container (test/netns/docker.sh, up to an hour). Before closing a block. Other benches (test/init,
-#            test/resolved, test/proxy, test/router, test/upgrade) are run by
-#            the task that needs them; see docs/spec/14-testbench.md.
+#   --full   + govulncheck (needs the network) and the whole netns bench in a
+#            privileged container (test/netns/docker.sh, up to an hour). Only
+#            on the owner's command; scripts/benches.py names the netns
+#            scenarios and container benches a change calls for.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 mode=${1:-}
@@ -27,6 +27,8 @@ run() {   # quiet on success, full output on failure
 }
 run go test ./...
 python3 scripts/lint.py
+run python3 scripts/lint_test.py
+run python3 scripts/benches_test.py
 
 if [ "$mode" != "--quick" ]; then
     if command -v golangci-lint >/dev/null; then

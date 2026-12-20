@@ -50,7 +50,7 @@ func fakeMember(t *testing.T, scheme string, verdict byte) (uri, key string, got
 
 func fakeLegacyMember(t *testing.T) (uri, key string, got chan []byte) {
 	t.Helper()
-	priv, err := keys.Generate()
+	priv, err := legacyGenerate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func fakeLegacyMember(t *testing.T) (uri, key string, got chan []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "tls://" + l.Addr().String(), keys.PublicHex(priv), got
+	return "tls://" + l.Addr().String(), legacyPublicHex(priv), got
 }
 
 func TestPublishFromAdmin(t *testing.T) {
@@ -135,6 +135,13 @@ func TestPublishFromAdmin(t *testing.T) {
 	var summary publishSummary
 	if err := json.Unmarshal([]byte(out), &summary); err != nil || summary.Delivered != 1 || summary.Members != 2 || summary.Required != 1 || len(summary.Results) != 2 {
 		t.Fatal(out, err)
+	}
+	<-accepted
+	// With --json a failed verdict is part of the one summary object.
+	out = f.call(t, exitPartial, "net publish", append(partial, "--json")...)
+	summary = publishSummary{}
+	if err := json.Unmarshal([]byte(out), &summary); err != nil || summary.Code != exitPartial || !strings.Contains(summary.Error, "delivered to 1 of 2 members") || f.err.Len() != 0 {
+		t.Fatal(out, f.err.String(), err)
 	}
 	<-accepted
 

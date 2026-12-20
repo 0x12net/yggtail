@@ -62,7 +62,7 @@ for id in a1b2c3 d4e5f6; do
     mkdir -p "/etc/yggtail/$id"
     printf '%s\n' '{"firewall":"none","dns":{"enabled":false}}' > "/etc/yggtail/$id/config.hjson"
     # join only prints the start commands, indented, after its first line.
-    yggtail join "/fixtures/$id/testnode.invite" --key /fixtures/node.key --passphrase-file /fixtures/pass > "/root/join-$id"
+    yggtail join "/fixtures/$id/testnode.invite" --key-file /fixtures/node.key --passphrase-file /fixtures/pass > "/root/join-$id"
     sed -n 's/^  //p' "/root/join-$id" > "/root/start-$id"
 done
 # Nothing is enabled or started until the printed commands run.
@@ -89,6 +89,16 @@ case "$kind" in
         sh -e /root/start-a1b2c3 ;;
 esac
 for id in a1b2c3 d4e5f6; do active "$id"; done
+# A member of the yggtail group, not root: /var/lib/yggtail (0700) is closed
+# to it, so commands find the running nodes by their sockets in /run/yggtail.
+if command -v useradd >/dev/null 2>&1; then
+    useradd -M -N -G yggtail member
+else
+    adduser -D -H member && addgroup member yggtail
+fi
+su -s /bin/sh -c 'yggtail status --id a1b2c3 --json' member | grep -Eq '"state"[[:space:]]*:[[:space:]]*"active"'
+if su -s /bin/sh -c 'yggtail status' member >/tmp/member.out 2>&1; then exit 1; fi
+grep -q 'several nodes are running (a1b2c3, d4e5f6): choose one with --id' /tmp/member.out
 respawned d4e5f6
 if test "$kind" = busybox; then
     # The supervisor survives the crash and its pid file still names it.

@@ -1,0 +1,9 @@
+Usage: yggtail acl <command> [options]
+
+The ACL of the running node.
+
+Commands:
+  acl show                      Print the nftables table the node generated from the manifest
+  acl check <from> <to> <port>  Check whether the ACL allows a connection
+
+Run yggtail acl <command> --help for the options of a command.

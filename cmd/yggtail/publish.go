@@ -133,15 +133,23 @@ func (c cli) publish(o options) error {
 		text += fmt.Sprintf("%s: %s\n", r.URI, line)
 	}
 	text += fmt.Sprintf("delivered to %d of %d members", delivered, len(members))
+	var verdict cliError
+	switch {
+	case delivered == 0:
+		verdict = cliError{code: 3, err: errors.New("no member accepted the manifest")}
+	case delivered < require:
+		verdict = cliError{code: exitPartial, err: fmt.Errorf("delivered to %d of %d members, %d required", delivered, len(members), require)}
+	}
 	summary := publishSummary{Results: results, Delivered: delivered, Members: len(members), Required: require}
+	if verdict.err != nil && o.json {
+		// One JSON object carries the results and the verdict.
+		summary.Error, summary.Code, verdict.shown = verdict.err.Error(), verdict.code, true
+	}
 	if err := c.print(o, text, summary); err != nil {
 		return err
 	}
-	switch {
-	case delivered == 0:
-		return cliError{3, errors.New("no member accepted the manifest")}
-	case delivered < require:
-		return cliError{exitPartial, fmt.Errorf("delivered to %d of %d members, %d required", delivered, len(members), require)}
+	if verdict.err != nil {
+		return verdict
 	}
 	return nil
 }
@@ -152,6 +160,8 @@ type publishSummary struct {
 	Delivered int          `json:"delivered"`
 	Members   int          `json:"members"`
 	Required  int          `json:"required"`
+	Error     string       `json:"error,omitempty"` // the verdict when it fails
+	Code      int          `json:"code,omitempty"`  // and its exit code
 }
 
 // isMember reports whether key (hex) is the key of a node in m.

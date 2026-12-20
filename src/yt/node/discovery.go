@@ -19,6 +19,9 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
+// discovery is the endpoint record state. sendRecordMessage and key are set
+// once during startup; n.mu guards the rest, the flush timer's function
+// included.
 type discovery struct {
 	sendRecordMessage func(ed25519.PublicKey, byte, []byte) error
 	key               *keys.MLDSA65Identity

@@ -16,6 +16,18 @@ Format:
 
 ---
 
+## D-16 [ ] ironwood test: TestNeighborFloodLeavesNodeResponsive is timing-bound under load
+- found: 2026-12-20, block 21 (workers C, D) | repro: `scripts/check.sh` while other `go test` runs load the host (load average above 20)
+- expected / actual: the test passes on any host / it failed twice with a 116 ms wait behind the flood; it passes alone and on rerun.
+
+## D-15 [ ] node test: TestPushAcceptAndAnnounce waits 5 s for the announce
+- found: 2026-12-20, task 21.6 | repro: `scripts/check.sh` under parallel load; `-race -count=5` alone passes
+- expected / actual: the accepted manifest is announced / "accepted manifest not announced" after the 5 s wait, once in two loaded runs.
+
+## D-14 [ ] dns test: TestResolvedRetry counts resolvectl calls by time
+- found: 2026-12-20, task 21.3 | repro: `scripts/check.sh` under parallel load; `-race -count=3` alone passes
+- expected / actual: three resolved calls after registration / only the domain call seen at `server_test.go` (the retry assertion), twice in loaded runs.
+
 ## D-13 [x] multicast: a replayed beacon takes the dial slot of the member at that address
 - found: 2026-12-18, task 18.23 | repro: `go test -count=1 -run TestBeaconReplayKeepsMemberSlot ./src/multicast/`
 - expected / actual: a beacon with a member's own key and port from that member's address leads to a dial / a stranger's replayed beacon from the same address costs a dial (about 11 ms) and holds the ten second slot, so the member is not dialed. With spoofed sources each new source also costs a `GetPeers` and a dial (table cap 4096 per 10 s); that part needs raw sockets and is not reproduced.

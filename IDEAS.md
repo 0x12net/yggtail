@@ -29,6 +29,29 @@ why, keep the entry so it is not proposed again).
 
 ---
 
+## IDEA-09 [ ] Reset a manifest reassembly on a total-length mismatch (2026-12-20)
+- problem: a solicited neighbor can stall its own manifest request until
+  the deadline: a chunk under the right hash with another total length
+  fixes the reassembly length, and the real chunks are then refused
+  (`addChunk` in `src/yt/node/manifest_chunks.go`; why `FuzzManifestChunks`
+  of task 21.3 cannot require completion).
+- idea: a chunk whose total length differs from the reassembly's drops the
+  reassembly and the request moves to the next neighbor at once.
+- cost / risk: small. Only the neighbor's own request is delayed today, and
+  a member wasting resources is removed, not limited (section 13 item 10).
+- decision:
+
+## IDEA-08 [ ] Idle hybrid session manager stops its tick (2026-12-20)
+- problem: the hybrid session manager ticks at 40 Hz even without sessions:
+  387 ns per tick, about 15 us of CPU and 40 wake-ups per second on an idle
+  node (task 21.4, `yggtail_manager_bench_test.go`); wake-ups matter on
+  battery devices.
+- idea: the loop sleeps while it has no session and no pending work and
+  wakes on Write or Receive. Ironwood fork change (spec 11).
+- cost / risk: small to medium; a missed wake-up would stall session setup,
+  covered by the hybrid tests and netns TestHybridReceiverRestart.
+- decision:
+
 ## IDEA-07 [-] Re-register split DNS after systemd-resolved restarts (2026-12-18)
 - problem: since task 18.17 the 30 s ticker retries a failed registration,
   but when systemd-resolved itself restarts its per-link settings may be
@@ -89,7 +112,7 @@ why, keep the entry so it is not proposed again).
   item 10), so a faster gossip path alone does not pay for a new wire
   message and a larger difference from upstream.
 
-## IDEA-04 [ ] Userspace mode (2026-12-06)
+## IDEA-04 [-] Userspace mode (2026-12-06)
 - problem: a node needs root, `/dev/net/tun` and nftables; it cannot run in
   an unprivileged container or as a plain user. Listed as stage 5 and out of
   scope in spec 1.3.
@@ -104,7 +127,7 @@ why, keep the entry so it is not proposed again).
   scope).
 - decision:
 
-## IDEA-03 [ ] Exit node (2026-12-06)
+## IDEA-03 [-] Exit node (2026-12-06)
 - problem: members cannot send internet traffic through another member, a
   common Tailscale use case. Listed as stage 5 and out of scope in spec 1.3.
 - idea: the manifest marks nodes allowed to be exit nodes and an ACL target
@@ -117,7 +140,9 @@ why, keep the entry so it is not proposed again).
   exception for its own peer endpoints (otherwise links loop through tun,
   against invariant 7's intent) and DNS without leaks. New invariants in
   13.
-- decision:
+- decision: rejected by the owner on 2026-12-20: out of scope (spec 1.3); an
+  IPv6-only network makes an exit node need IPv4 inside or a translator,
+  host-wide forwarding and leak protection.
 
 ## IDEA-02 [ ] LAN devices without yggtail (2026-12-06)
 - problem: a LAN behind a node is an admin procedure (spec 15 item 59,

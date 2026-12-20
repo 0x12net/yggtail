@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run all three real init-system checks, or select e.g. "run.sh busybox".
-# YGGTAIL_APK=<file.apk> (with its .rsa.pub next to it) checks OpenRC with the
+# YGGTAIL_APK=<file.apk> (with SHA256SUMS next to it) checks OpenRC with the
 # Alpine package installed instead of the mounted binary and init script.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -34,8 +34,9 @@ for kind in "$@"; do
                 -v "$repo/contrib/systemd/yggtail@.service:/etc/systemd/system/yggtail@.service:ro") ;;
         openrc)
             if [[ -n ${YGGTAIL_APK:-} ]]; then
-                pub=$(ls "$(dirname "$YGGTAIL_APK")"/*.rsa.pub | head -1)
-                flags+=(-v "$(realpath "$YGGTAIL_APK"):/pkg/yggtail.apk:ro" -v "$pub:/etc/apk/keys/$(basename "$pub"):ro")
+                # No long-term key: the checksum is the trust anchor.
+                (cd "$(dirname "$YGGTAIL_APK")" && grep "  $(basename "$YGGTAIL_APK")\$" SHA256SUMS | sha256sum -c -)
+                flags+=(-v "$(realpath "$YGGTAIL_APK"):/pkg/yggtail.apk:ro")
                 binary=()
             else
                 flags+=(-v "$repo/contrib/openrc/yggtail:/etc/init.d/yggtail:ro")
@@ -49,8 +50,8 @@ for kind in "$@"; do
         -v "$repo/test/init/check.sh:/check.sh:ro" \
         -v "$repo/test/init/sandbox.sh:/sandbox.sh:ro" "$image")
     if [[ $kind == openrc && -n ${YGGTAIL_APK:-} ]]; then
-        # A signed package from a trusted key; its dependencies are in the image.
-        docker exec "$guest" sh -ec 'apk add --no-network /pkg/yggtail.apk
+        # Checked against SHA256SUMS above; its dependencies are in the image.
+        docker exec "$guest" sh -ec 'apk add --no-network --allow-untrusted /pkg/yggtail.apk
             getent group yggtail
             test -x /usr/bin/yggtail && test -x /etc/init.d/yggtail
             test "$(stat -c %a /var/lib/yggtail)" = 700 && test -d /etc/yggtail

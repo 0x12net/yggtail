@@ -27,7 +27,7 @@ import (
 func TestPendingWithManifest(t *testing.T) {
 	self, member, stranger := testKey(1), testKey(2), testKey(3)
 	n := &runtimeNode{self: hex.EncodeToString(self)}
-	n.view.Store(&membership{serial: 3, members: map[string]manifest.Node{hex.EncodeToString(member): {}}})
+	n.storeTestView(&membership{serial: 3, members: map[string]manifest.Node{hex.EncodeToString(member): {}}})
 	if !n.allowKey(member, false) || n.allowKey(member, true) || n.allowKey(stranger, false) || n.allowKey(self, false) {
 		t.Fatal("pending node with a manifest links outside its members")
 	}
@@ -64,7 +64,7 @@ func (d *dialRecorder) CallPeer(u *url.URL, _ string) error {
 // unpinned bootstrap dial, and a pinned hint reaches core with its ?key=.
 func TestPendingBootstrapDial(t *testing.T) {
 	n := &runtimeNode{dir: t.TempDir(), self: hex.EncodeToString(testKey(1))}
-	n.view.Store(&membership{members: map[string]manifest.Node{}})
+	n.storeTestView(&membership{members: map[string]manifest.Node{}})
 	if !n.allowKey(testKey(9), false) || n.allowKey(testKey(9), true) {
 		t.Fatal("pending node without a manifest must dial anyone and accept no inbound links")
 	}
@@ -215,7 +215,7 @@ func TestPendingDialsCachedRecords(t *testing.T) {
 // its hints.
 func TestPendingWithoutManifestDialsHintsOnly(t *testing.T) {
 	n := &runtimeNode{dir: t.TempDir(), self: hex.EncodeToString(testKey(1))}
-	n.view.Store(&membership{members: map[string]manifest.Node{}})
+	n.storeTestView(&membership{members: map[string]manifest.Node{}})
 	member := hex.EncodeToString(testKey(2))
 	n.records = map[string]endpoints.Record{member: {Key: member, Endpoints: []string{"tls://203.0.113.20:443"}}}
 	var got map[string][]string

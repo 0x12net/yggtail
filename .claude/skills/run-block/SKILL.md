@@ -65,9 +65,11 @@ For each task in order:
    wire format updates the spec (owner's decision required); a new design
    decision goes to section 15 with the next number; a changed purpose or
    rationale updates the package's `doc.go`.
-3. `go test ./<pkg>/` in the loop, then `scripts/check.sh`, then the bench
-   tests the task's check names (`test/netns/docker.sh -test.run '...'`,
-   `test/<bench>/run.sh`). Record bench results in the commit body.
+3. `go test ./<pkg>/` in the loop, then `scripts/check.sh`. Heavy benches
+   (`test/netns/docker.sh -test.run '...'`, `test/<bench>/run.sh`,
+   `scripts/fuzz.sh`) run only when the task writes or changes that bench
+   scenario, or on the owner's command; record bench results in the commit
+   body.
 4. Review: start the `reviewer` agent for tasks that touch network input,
    trust, ACL/nft, DNS, keys, invites, core or packaging (skip for docs-only
    and test-only tasks). Diff range: the task's changes on `block/N`. Fix
@@ -88,8 +90,10 @@ for docs, packaging, CLI text and test fixtures.
 
 ## Close the block
 
-1. On `block/N`: check every acceptance item; `scripts/check.sh --full` and
-   the named container benches. `docs/usage.md` matches the behavior; the
+1. On `block/N`: check every acceptance item; `scripts/check.sh`;
+   `scripts/benches.py` lists the heavy benches the block's changes call
+   for. They are not run automatically: put the list in the report and run
+   them on the owner's command. `docs/usage.md` matches the behavior; the
    feature list in `README.md` is still true.
 2. Make sure every decision worth keeping is in the spec (section 15 or the
    subsystem section). Remove the block text from `PLAN.md` (leave "No block
@@ -99,13 +103,14 @@ for docs, packaging, CLI text and test fixtures.
    (audit, owner's decision) and dates, `- N.M <summary>` per task, checks
    and bench results, branch name. The pre-commit hook runs `scripts/check.sh`.
    `block/N` stays.
-4. Report to the owner: one line per task, bench results, open questions,
+4. Report to the owner: one line per task, the `scripts/benches.py` list
+   (and results of benches run), open questions,
    new defects, new entries in `IDEAS.md`. Never push.
 
 ## Release (only on the owner's command)
 
 1. On `yggtail`, no block open: `scripts/check.sh --full` and the container
-   benches the owner names.
+   benches the owner names (`scripts/benches.py <previous-tag>` lists them).
 2. `CHANGELOG.md`: a new section at the top (below the header and template)
    in its Keep a Changelog format, `## [<tag>] - YYYY-MM-DD` with
    Added / Changed / Removed / Fixed / Security, written for users from the
@@ -113,8 +118,13 @@ for docs, packaging, CLI text and test fixtures.
    (`git log --grep '^block' <prev-tag>..yggtail`). Upstream's entries below
    stay untouched.
 3. Commit `release <tag>: changelog` on `yggtail`, then an annotated tag
-   `git tag -a <tag> -m "<tag>"`. The tag name is the owner's choice. Never
+   `git tag -a <tag> -m "<tag>"`. The tag is a plain `vX.Y.Z` from `v1.0.0`
+   (section 15 item 150; the version number is the owner's choice):
+   `contrib/semver/version.sh` ignores `v0.x` and pre-release tags. Never
    push the commit or the tag without the owner's command.
+4. After the owner pushes the tag: the packages workflow uploads one
+   `SHA256SUMS` per package artifact; concatenate them into one
+   `SHA256SUMS` release asset next to the packages.
 
 ## Upstream sync
 

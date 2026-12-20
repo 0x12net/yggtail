@@ -1,0 +1,8 @@
+Usage: yggtail dns <command> [options]
+
+DNS settings of the machine.
+
+Commands:
+  dns restore  Put back /etc/resolv.conf after the node stopped
+
+Run yggtail dns <command> --help for the options of a command.

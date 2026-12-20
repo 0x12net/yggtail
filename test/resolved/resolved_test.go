@@ -3,6 +3,8 @@
 package resolved
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -11,7 +13,6 @@ import (
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/dns"
-	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
@@ -32,11 +33,11 @@ func resolvectl(t *testing.T, args ...string) string {
 
 func fixture(t *testing.T) (*manifest.Manifest, netip.Addr) {
 	key := strings.Repeat("ca", 32)
-	pub, err := keys.ParsePublic(key)
+	pub, err := hex.DecodeString(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, _ := manifest.NodeAddr("a1b2c3", pub)
+	addr, _ := manifest.NodeAddr("a1b2c3", ed25519.PublicKey(pub))
 	return &manifest.Manifest{Network: manifest.Network{ID: "a1b2c3", BaseDomain: "host.server", Serial: 1, Nameservers: []string{upstream}},
 		Nodes: []manifest.Node{{Name: "nas", Key: key, Domains: []string{"git.example.com", "*.corp.local"}}}}, addr
 }

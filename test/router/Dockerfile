@@ -1,2 +1,2 @@
-FROM debian:bookworm
+FROM debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends miniupnpd miniupnpd-nftables iproute2 nftables iputils-ping curl && rm -rf /var/lib/apt/lists/*

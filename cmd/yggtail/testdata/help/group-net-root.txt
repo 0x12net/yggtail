@@ -1,0 +1,9 @@
+Usage: yggtail net root <command> [options]
+
+The root keys in network.hjson. Neither command signs: sign with the key you choose (root rotation).
+
+Commands:
+  net root add <root ID>                   Add a root key to network.hjson (not signed)
+  net root remove <root ID | fingerprint>  Remove a root key from network.hjson (not signed)
+
+Run yggtail net root <command> --help for the options of a command.

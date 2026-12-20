@@ -28,7 +28,11 @@ func TestInviteFiles(t *testing.T) {
 			t.Fatal(path, err)
 		}
 	}
-	f.call(t, 3, "net add-node", "--dir", d, "--name", "worker", "--generate-key")
+	// A duplicate name is refused before a key is generated.
+	f.call(t, 1, "net add-node", "--dir", d, "--name", "worker", "--generate-key")
+	if !strings.Contains(f.err.String(), "node worker is already in network.hjson") {
+		t.Fatal("duplicate add-node:", f.err.String())
+	}
 	f.call(t, 3, "net invite", "--dir", d, "--name", "phone", "--passphrase-file", passFile(t, "long enough"))
 	f.call(t, 3, "net invite", "--dir", d, "--name", "worker", "--passphrase-file", passFile(t, "short"))
 	f.tty = []string{"first passphrase", "other passphrase"}
@@ -46,7 +50,7 @@ func TestInviteFiles(t *testing.T) {
 
 	j := testCLI(t)
 	j.tty = []string{"terminal passphrase"}
-	j.call(t, 2, "join", file, "--key", keyFile)
+	j.call(t, 2, "join", file, "--key-file", keyFile)
 	j.tty = []string{"wrong passphrase"}
 	j.call(t, 3, "join", file)
 	big := filepath.Join(t.TempDir(), "big.invite")
@@ -86,24 +90,24 @@ func TestInviteFiles(t *testing.T) {
 	k := testCLI(t)
 	nas := filepath.Join(d, "nas.invite")
 	k.call(t, 2, "join", nas, "--passphrase-file", pass)
-	k.call(t, 3, "join", nas, "--passphrase-file", pass, "--key", other)
+	k.call(t, 3, "join", nas, "--passphrase-file", pass, "--key-file", other)
 	if !strings.Contains(k.err.String(), "nas") {
 		t.Fatal("the key error does not name the node:", k.err.String())
 	}
-	legacyNode, err := keys.Generate()
+	legacyNode, err := legacyGenerate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(legacyNode)
 	legacyPath := filepath.Join(t.TempDir(), "legacy-node.key")
-	if err := keys.Save(legacyPath, legacyNode); err != nil {
+	if err := legacySave(legacyPath, legacyNode); err != nil {
 		t.Fatal(err)
 	}
-	k.call(t, 3, "join", nas, "--passphrase-file", pass, "--key", legacyPath)
+	k.call(t, 3, "join", nas, "--passphrase-file", pass, "--key-file", legacyPath)
 	if _, err := os.Stat(filepath.Join(k.state, "a1b2c3")); !os.IsNotExist(err) {
 		t.Fatal("legacy node credential created state", err)
 	}
-	k.call(t, 0, "join", nas, "--passphrase-file", pass, "--key", own)
+	k.call(t, 0, "join", nas, "--passphrase-file", pass, "--key-file", own)
 
 	// Names are case-insensitive on the command line, as in add-node.
 	f.call(t, 0, "net remove-node", "--dir", d, "--name", "Worker")

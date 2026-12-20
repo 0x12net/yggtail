@@ -5,6 +5,7 @@ import (
 	stdcrypto "crypto"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -32,12 +33,8 @@ func (hashIdentity) Suite() types.IdentitySuite { return hashSuite{} }
 func (s hashIdentity) PublicBytes() []byte {
 	return append([]byte{1}, s.secret.Public().(ed25519.PublicKey)...)
 }
-func (s hashIdentity) Sign(context string, msg []byte) []byte {
-	sig, err := s.secret.Sign(nil, msg, &ed25519.Options{Context: context})
-	if err != nil {
-		panic(err)
-	}
-	return sig
+func (s hashIdentity) Sign(context string, msg []byte) ([]byte, error) {
+	return s.secret.Sign(nil, msg, &ed25519.Options{Context: context})
 }
 
 func TestHashIDsRouteAcrossRelay(t *testing.T) {
@@ -89,4 +86,20 @@ func (s hashSuite) CertificateID(key stdcrypto.PublicKey) (types.NodeID, bool) {
 		return types.NodeID{}, false
 	}
 	return s.ID(append([]byte{1}, pub...))
+}
+
+// brokenIdentity cannot sign, like an ML-DSA key asked for an oversized context.
+type brokenIdentity struct{ hashIdentity }
+
+func (brokenIdentity) Sign(string, []byte) ([]byte, error) { return nil, errors.New("cannot sign") }
+
+func TestIdentityThatCannotSignRefused(t *testing.T) {
+	_, sk, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc, err := NewPacketConn(nil, WithIdentity(brokenIdentity{hashIdentity{sk}})); err == nil {
+		_ = pc.Close()
+		t.Fatal("router accepted an identity that cannot sign")
+	}
 }

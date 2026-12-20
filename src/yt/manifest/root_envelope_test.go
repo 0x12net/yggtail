@@ -26,7 +26,7 @@ func TestRootEnvelopeRejectsAlteredFields(t *testing.T) {
 		{"pub", func(e *Envelope) { e.Sigs[0].Pub[0] ^= 1 }},
 		{"sig", func(e *Envelope) { e.Sigs[0].Sig[0] ^= 1 }},
 		{"payload", func(e *Envelope) { e.Payload[0] ^= 1 }},
-		{"context", func(e *Envelope) { e.Sigs[0].Sig = root(0).Sign("yggtail-endpoint-v2", e.Payload) }},
+		{"context", func(e *Envelope) { e.Sigs[0].Sig = sign(root(0), "yggtail-endpoint-v2", e.Payload) }},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			e, err := ParseManifestEnvelope(raw)
@@ -82,7 +82,7 @@ func TestRootManifestVersionCutover(t *testing.T) {
 	m := sample()
 	old := *m
 	old.V = 0
-	old.RootKeys = []keys.RootID{keys.RootID(keys.PublicHex(priv(0)))}
+	old.RootKeys = []keys.RootID{keys.RootID(legacyHex(priv(0)))}
 	payload, err := json.Marshal(&old)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ func TestRootManifestVersionCutover(t *testing.T) {
 	if _, _, err := ParseSource(payload); err == nil {
 		t.Fatal("old editable source accepted as root IDs")
 	}
-	oldSigned, err := json.Marshal(Envelope{V: 1, Payload: payload, Sigs: []Signature{{Key: keys.PublicHex(priv(0)), Sig: ed25519.Sign(priv(0), append([]byte("yggtail-manifest-v1\x00"), payload...))}}})
+	oldSigned, err := json.Marshal(Envelope{V: 1, Payload: payload, Sigs: []Signature{{Key: legacyHex(priv(0)), Sig: ed25519.Sign(priv(0), append([]byte("yggtail-manifest-v1\x00"), payload...))}}})
 	if err != nil {
 		t.Fatal(err)
 	}

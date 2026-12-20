@@ -1,0 +1,305 @@
+$ yggtail join --help
+Usage: yggtail join <invite | -> [options]
+
+Join a network with an invite file, or one read from stdin.
+
+Options:
+  --json
+      print JSON, errors included
+  --key-file file
+      node key file, when the invite carries no key
+  --passphrase-file file
+      invite passphrase file
+
+$ yggtail status --help
+Usage: yggtail status [options]
+
+Show the state of the running node.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail peers --help
+Usage: yggtail peers [options]
+
+List the links of the running node.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail nodes --help
+Usage: yggtail nodes [options]
+
+List the members of the network and whether they are online.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail connect --help
+Usage: yggtail connect <uri> [options]
+
+Add or remove a bootstrap hint on the running node.
+
+Options:
+  --forget
+      remove the bootstrap hint
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail acl show --help
+Usage: yggtail acl show [options]
+
+Print the nftables table the node generated from the manifest.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail acl check --help
+Usage: yggtail acl check <from> <to> <port> [options]
+
+Check whether the ACL allows a connection.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail config default --help
+Usage: yggtail config default [options]
+
+Print the commented config template.
+
+Options:
+  --json
+      print JSON, errors included
+
+$ yggtail config check --help
+Usage: yggtail config check [options]
+
+Validate a config file and print the effective values.
+
+Options:
+  --file file
+      config file
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail dns restore --help
+Usage: yggtail dns restore [options]
+
+Put back /etc/resolv.conf after the node stopped.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail trust reset --help
+Usage: yggtail trust reset [options]
+
+Replace the trusted root keys of a stopped node.
+
+Options:
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+  --manifest-file file
+      signed manifest file to take the roots, manifest and floor from
+  --root ID
+      full trusted root ID, repeatable
+
+$ yggtail keygen --help
+Usage: yggtail keygen [options]
+
+Generate a node key or a root key.
+
+Options:
+  --for-root
+      generate an ML-DSA-65 root key instead of a node key
+  --json
+      print JSON, errors included
+  --out file
+      private key file (default root.key with --for-root) (default "node.key")
+
+$ yggtail run --help
+Usage: yggtail run [options]
+
+Run the node daemon (the init system starts it).
+
+Options:
+  --bootstrap URI
+      bootstrap URI, repeatable
+  --id string
+      network ID
+
+$ yggtail net init --help
+Usage: yggtail net init [options]
+
+Create a network and its root key in the admin directory.
+
+Options:
+  --base-domain string
+      network DNS domain
+  --dir directory
+      admin working directory (default ".")
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+
+$ yggtail net add-node --help
+Usage: yggtail net add-node [options]
+
+Add a node to network.hjson and sign.
+
+Options:
+  --address host
+      where the node can be dialed: host, host:port or a quic:// or tls:// URI, repeatable
+  --dir directory
+      admin working directory (default ".")
+  --generate-key
+      generate the node key into keys/<name>.key
+  --json
+      print JSON, errors included
+  --key string
+      node ID
+  --name string
+      node name
+  --root-key-file file
+      root key file to sign with, repeatable (default root.key)
+  --tags string
+      comma-separated tags
+
+$ yggtail net remove-node --help
+Usage: yggtail net remove-node [options]
+
+Remove a node from network.hjson and sign.
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --json
+      print JSON, errors included
+  --name string
+      node name
+  --root-key-file file
+      root key file to sign with, repeatable (default root.key)
+
+$ yggtail net invite --help
+Usage: yggtail net invite [options]
+
+Write an invite file for a node.
+
+Options:
+  --bootstrap URI
+      bootstrap URI, repeatable
+  --dir directory
+      admin working directory (default ".")
+  --force
+      use network.signed although network.hjson has unsigned edits
+  --json
+      print JSON, errors included
+  --name string
+      node name
+  --out file
+      invite file (default <name>.invite in --dir)
+  --passphrase-file file
+      invite passphrase file
+
+$ yggtail net sign --help
+Usage: yggtail net sign [options]
+
+Sign network.hjson into network.signed.
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --json
+      print JSON, errors included
+  --root-key-file file
+      root key file to sign with, repeatable (default root.key)
+
+$ yggtail net verify --help
+Usage: yggtail net verify [file] [options]
+
+Verify a signed manifest against its own root keys.
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --json
+      print JSON, errors included
+
+$ yggtail net publish --help
+Usage: yggtail net publish [file] [options]
+
+Push the signed manifest to the members.
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --force
+      use network.signed although network.hjson has unsigned edits
+  --id string
+      network ID
+  --json
+      print JSON, errors included
+  --local
+      publish through the node running on this machine
+  --require int
+      succeed when this many destinations accepted (default: all)
+  --to URI
+      member URI with ?key= to push to instead of admin.hjson, repeatable
+  --wait
+      with --local, wait for propagation
+
+$ yggtail net root add --help
+Usage: yggtail net root add <root ID> [options]
+
+Add a root key to network.hjson (not signed).
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --json
+      print JSON, errors included
+
+$ yggtail net root remove --help
+Usage: yggtail net root remove <root ID | fingerprint> [options]
+
+Remove a root key from network.hjson (not signed).
+
+Options:
+  --dir directory
+      admin working directory (default ".")
+  --json
+      print JSON, errors included
+
+$ yggtail version --help
+Usage: yggtail version [options]
+
+Print the version of this binary.
+
+Options:
+  --json
+      print JSON, errors included
+

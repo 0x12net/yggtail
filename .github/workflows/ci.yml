@@ -6,6 +6,9 @@ on:
   release:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -14,13 +17,14 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: actions/setup-go@v6.5.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: "go.mod"
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9.3.0
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # The one place for the version: scripts/check.sh warns when the
           # local golangci-lint differs. Bump it in a commit of its own.
@@ -29,6 +33,7 @@ jobs:
   codeql:
     name: Analyse
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -36,18 +41,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6.1.0
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           languages: go
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v4
+        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
 
   build-linux:
     strategy:
@@ -59,8 +64,9 @@ jobs:
     needs: [lint]
 
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
@@ -69,7 +75,7 @@ jobs:
         run: git fetch origin +develop:refs/remotes/origin/develop
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ matrix.goversion }}
 
@@ -77,6 +83,11 @@ jobs:
       # golangci-lint runs in the lint job.
       - name: Project checks
         run: scripts/check.sh
+
+      # The pristine Ironwood files against the upstream revision in ORIGIN.
+      - name: Ironwood baseline
+        if: matrix.goversion == '1.27'
+        run: scripts/ironwood-baseline.sh
 
       - name: Vulnerability scan
         run: |
@@ -86,20 +97,17 @@ jobs:
       - name: Build Linux commands
         run: go build -o "$RUNNER_TEMP/bin/" ./cmd/yggdrasil ./cmd/yggtail
 
-      - name: Network namespace integration tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y iproute2 iputils-ping nftables jq dnsutils python3
-          go test -c -tags netns -o "$RUNNER_TEMP/netns.test" ./test/netns
-          sudo env YGGDRASIL_BIN="$RUNNER_TEMP/bin/yggdrasil" YGGTAIL_BIN="$RUNNER_TEMP/bin/yggtail" "$RUNNER_TEMP/netns.test" -test.v
+      # Heavy benches (netns, containers, fuzz) are not run in CI:
+      # scripts/benches.py names those a change calls for.
 
   tests-ok:
     name: All tests passed
     needs: [lint, codeql, build-linux]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: ${{ !cancelled() }}
     steps:
       - name: Check all tests passed
-        uses: re-actors/alls-green@release/v1
+        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
           jobs: ${{ toJSON(needs) }}

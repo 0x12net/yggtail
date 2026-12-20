@@ -1,4 +1,4 @@
-FROM debian:bookworm
+FROM debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 ENV container=docker
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-resolved libnss-resolve dbus iproute2 dnsmasq-base procps python3 && rm -rf /var/lib/apt/lists/*
 # The guest runs without --privileged, so it sees no host devices (VTs, console,

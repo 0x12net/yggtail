@@ -84,7 +84,7 @@ all_root(){
 join_node(){
     local n=$1 actual config
     admin invite --name "$n" --passphrase-file "$work/pass" --out "$work/$n/node.invite" >/dev/null
-    actual=$(node "$n" join "$work/$n/node.invite" --key "${keyfile[$n]}" --passphrase-file "$work/pass" --json | jq -er .key)
+    actual=$(node "$n" join "$work/$n/node.invite" --key-file "${keyfile[$n]}" --passphrase-file "$work/pass" --json | jq -er .key)
     [[ $actual == "${key[$n]}" ]]
     config='{"firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"hole_punching":false,"upnp":false},"links":{"persistent":1}}'
     if [[ $n == a1 ]]; then

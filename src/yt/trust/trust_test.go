@@ -3,6 +3,7 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -333,7 +334,7 @@ func TestRepeatedRelayHitsCache(t *testing.T) {
 
 func TestLegacyRootFormatsRejected(t *testing.T) {
 	dir := t.TempDir()
-	legacy := keys.RootID(keys.PublicHex(key(0)))
+	legacy := keys.RootID(hex.EncodeToString(key(0).Public().(ed25519.PublicKey)))
 	if err := AtomicWrite(filepath.Join(dir, "trust.json"), []byte(`{"v":1,"id":"a1b2c3","root_keys":["`+legacy.String()+`"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -48,7 +48,7 @@ invite(){ admin invite --name "$1" --passphrase-file "$work/pass" --out "$work/$
 key[pub1]=$(node pub1 keygen --out "$work/pub1/key" --json | jq -er .key)
 admin add-node --name pub1 --key "${key[pub1]}"
 invite pub1
-node pub1 join "$work/pub1/node.invite" --key "$work/pub1/key" --passphrase-file "$work/pass"
+node pub1 join "$work/pub1/node.invite" --key-file "$work/pub1/key" --passphrase-file "$work/pass"
 # Task 6.3: invites carry a bootstrap hint pinned to pub1, dialed pinned by joining nodes.
 echo "{bootstrap:[\"tls://203.0.113.10:23235?key=${key[pub1]}\"]}" > "$work/admin/admin.hjson"
 # First a node with an administrator-generated key, then locally generated keys.
@@ -61,7 +61,7 @@ for n in a2 b1; do
 done
 for n in a2 b1; do
     invite "$n"
-    node "$n" join "$work/$n/node.invite" --key "$work/$n/key" --passphrase-file "$work/pass"
+    node "$n" join "$work/$n/node.invite" --key-file "$work/$n/key" --passphrase-file "$work/pass"
 done
 for n in "${nodes[@]}"; do
     # Disable multicast here to exercise endpoint-driven dialing in isolation.

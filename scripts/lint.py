@@ -13,6 +13,10 @@ Checks:
     * upstream files changed by the fork carry a `// yggtail:` marker
       (docs/spec/03-fork.md, section 3.2); new logic belongs in src/yt or
       yggtail_*.go files;
+    * direct requirements of go.mod that the upstream merge base does not
+      have are listed in docs/spec/03-fork.md, section 3.3;
+    * the Go release of the Docker builder image matches go.mod;
+    * a missing upstream base ref is an error (CI fetches origin/develop);
     * commit messages, English, subject by branch:
         main branch `yggtail`: `block N: ...` (squashed block), `release
         <tag>: ...` (changelog for a tag) or `Merge ...` (upstream sync);
@@ -54,6 +58,58 @@ def upstream_base():
         if base:
             return base
     return None
+
+
+def direct_requires(gomod):
+    """Module paths of the requirements without `// indirect`."""
+    mods, in_block = set(), False
+    for line in gomod.splitlines():
+        line = line.strip()
+        if line == "require (":
+            in_block = True
+            continue
+        if in_block and line == ")":
+            in_block = False
+            continue
+        if in_block:
+            body = line
+        elif line.startswith("require "):
+            body = line[len("require "):].strip()
+        else:
+            continue
+        if not body or "// indirect" in body:
+            continue
+        mods.add(body.split()[0])
+    return mods
+
+
+def allowed_modules(spec):
+    """Module paths named in section 3.3 of docs/spec/03-fork.md."""
+    m = re.search(r"^## 3\.3\..*?(?=^## )", spec, re.S | re.M)
+    if not m:
+        return set()
+    return set(re.findall(r"`([\w.-]+\.[\w.-]+/[\w./-]+)`", m.group(0)))
+
+
+def check_dependencies(base_gomod, gomod, spec):
+    new = direct_requires(gomod) - direct_requires(base_gomod)
+    allowed = allowed_modules(spec)
+    return [
+        f"go.mod: direct requirement {mod} is not in the upstream base and not "
+        "listed in docs/spec/03-fork.md section 3.3 (the owner decides new dependencies)"
+        for mod in sorted(new - allowed)
+    ]
+
+
+def check_docker_go(dockerfile, gomod):
+    """The builder image of the Dockerfile carries the Go release of go.mod."""
+    want = re.search(r"^go (\d+\.\d+)", gomod, re.M)
+    have = re.search(r"^FROM\b.*\bgolang:(\d+\.\d+)", dockerfile, re.M)
+    if not want or not have:
+        return ["Dockerfile: builder must be `golang:<go.mod release>-...`"]
+    if want.group(1) != have.group(1):
+        return [f"Dockerfile: builder Go {have.group(1)} differs from go.mod {want.group(1)}"]
+    return []
 
 
 def check_text(rel, text):
@@ -117,6 +173,23 @@ def lint_file(root, rel, base):
     return check_text(rel, text) + check_upstream(rel, text, base)
 
 
+def lint_repository(root, base):
+    """Checks of the tree as a whole (not of single files)."""
+    def read(rel):
+        try:
+            return Path(root, rel).read_text()
+        except OSError:
+            return None
+    gomod, spec = read("go.mod"), read("docs/spec/03-fork.md")
+    problems = []
+    if gomod is not None and spec is not None:
+        problems += check_dependencies(git("show", f"{base}:go.mod") or "", gomod, spec)
+    dockerfile = read("Dockerfile")
+    if gomod is not None and dockerfile is not None:
+        problems += check_docker_go(dockerfile, gomod)
+    return problems
+
+
 def lint_message(path):
     with open(path, encoding="utf-8") as f:
         lines = [l for l in f.read().splitlines() if not l.startswith("#")]
@@ -158,6 +231,13 @@ def main(argv):
         problems = lint_message(argv[1])
     else:
         base = upstream_base()
+        if base is None:
+            print(
+                "lint: no upstream base ref (develop, upstream/develop or "
+                "origin/develop); fetch it: git fetch origin +develop:refs/remotes/origin/develop",
+                file=sys.stderr,
+            )
+            return 1
         if argv:
             rels = [os.path.relpath(os.path.abspath(a), root) for a in argv]
             # Files git ignores never reach the repository: not linted.
@@ -173,6 +253,8 @@ def main(argv):
             if rel.startswith(".."):
                 continue
             problems += lint_file(root, rel, base)
+        if not argv or {"go.mod", "Dockerfile", "docs/spec/03-fork.md"} & set(rels):
+            problems += lint_repository(root, base)
     for p in problems:
         print(f"lint: {p}", file=sys.stderr)
     return 1 if problems else 0

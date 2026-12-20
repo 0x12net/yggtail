@@ -41,6 +41,8 @@ type Server struct {
 	registered, owned bool
 	cancel            context.CancelFunc
 	done              chan struct{}
+	health            upstreamHealth
+	locals            localAddrs
 }
 
 // reclaimInterval is how often "resolv.conf" mode checks the file and
@@ -133,6 +135,7 @@ func Start(cfg config.DNS, tun, dir string, addr netip.Addr, m *manifest.Manifes
 func (s *Server) apply(z *zone, network []string) {
 	var servers []string
 	servers, s.skipped = upstreams(s.cfg.Nameservers, network, s.addr)
+	s.health.keep(servers)
 	s.current.Store(&settings{z, servers})
 	switch s.cfg.System {
 	case "resolved":
@@ -320,9 +323,54 @@ func upstreams(local, network []string, own netip.AddrPort) ([]string, []string)
 	return result, skipped
 }
 
-// localClient reports whether remote is an address of this machine; own, the
-// resolver's address, is the usual source and skips the interface listing.
-func localClient(remote net.Addr, own netip.Addr) bool {
+// localTTL is how long the list of the machine's addresses is reused for
+// the local-client check: a flood of foreign queries costs one listing per
+// period, and an address added or removed counts as such within it.
+var localTTL = 2 * time.Second
+
+// interfaceAddrs lists the machine's addresses; a variable for tests.
+var interfaceAddrs = net.InterfaceAddrs
+
+// localAddrs caches the machine's interface addresses for localTTL, but only
+// to refuse: an address the cached list lacks is refused, an address it has
+// is admitted only after a fresh listing still has it. A removed address is
+// thus refused at once and a new one is admitted within localTTL
+// (invariant 15 fails closed).
+type localAddrs struct {
+	mu    sync.Mutex
+	at    time.Time
+	addrs map[netip.Addr]struct{}
+}
+
+func (l *localAddrs) contains(ip netip.Addr, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fresh := l.addrs != nil && now.Sub(l.at) < localTTL && !now.Before(l.at)
+	if fresh {
+		if _, ok := l.addrs[ip]; !ok {
+			return false
+		}
+	}
+	list, err := interfaceAddrs()
+	if err != nil {
+		l.addrs = nil
+		return false
+	}
+	l.addrs = make(map[netip.Addr]struct{}, len(list))
+	for _, a := range list {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			l.addrs[p.Addr().WithZone("").Unmap()] = struct{}{}
+		}
+	}
+	l.at = now
+	_, ok := l.addrs[ip]
+	return ok
+}
+
+// localClient reports whether remote is an address of this machine. The
+// resolver's own address, the usual source, and loopback skip the interface
+// listing; a foreign source is refused from the cached listing.
+func (s *Server) localClient(remote net.Addr) bool {
 	host, _, err := net.SplitHostPort(remote.String())
 	if err != nil {
 		return false
@@ -332,29 +380,20 @@ func localClient(remote net.Addr, own netip.Addr) bool {
 		return false
 	}
 	ip = ip.WithZone("").Unmap()
-	if ip == own || ip.IsLoopback() {
+	if ip == s.addr.Addr() || ip.IsLoopback() {
 		return true
 	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == ip {
-			return true
-		}
-	}
-	return false
+	return s.locals.contains(ip, time.Now())
 }
 
 func (s *Server) serve(w wire.ResponseWriter, q *wire.Msg) {
-	if !localClient(w.RemoteAddr(), s.addr.Addr()) {
+	if !s.localClient(w.RemoteAddr()) {
 		return
 	}
 	cfg := s.current.Load()
 	r := cfg.zone.answer(q)
 	if r == nil {
-		r = forward(q, cfg.servers)
+		r = forward(q, cfg.servers, &s.health)
 	}
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size := uint16(wire.MinMsgSize)
@@ -365,9 +404,69 @@ func (s *Server) serve(w wire.ResponseWriter, q *wire.Msg) {
 	}
 	_ = w.WriteMsg(r)
 }
-func forward(q *wire.Msg, servers []string) *wire.Msg {
+
+// upstreamTimeout bounds one exchange with one upstream (section 13).
+var upstreamTimeout = 2 * time.Second
+
+// upstreamHold is how long an upstream that did not answer goes to the end
+// of the list, so a dead first server does not add upstreamTimeout to every
+// query.
+var upstreamHold = 30 * time.Second
+
+// upstreamHealth remembers which upstreams failed to answer recently.
+type upstreamHealth struct {
+	mu     sync.Mutex
+	failed map[string]time.Time // end of the hold
+}
+
+// order returns servers with the held ones moved to the end, each part in
+// list order: when every server is held, all are still tried in order.
+func (h *upstreamHealth) order(servers []string, now time.Time) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, 0, len(servers))
+	var held []string
 	for _, addr := range servers {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if now.Before(h.failed[addr]) {
+			held = append(held, addr)
+		} else {
+			out = append(out, addr)
+		}
+	}
+	return append(out, held...)
+}
+
+// report records an exchange: an error (no answer in time, or no
+// connection) holds the server; any answer clears the hold.
+func (h *upstreamHealth) report(addr string, answered bool, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if answered {
+		delete(h.failed, addr)
+		return
+	}
+	if h.failed == nil {
+		h.failed = map[string]time.Time{}
+	}
+	h.failed[addr] = now.Add(upstreamHold)
+}
+
+// keep forgets the servers that left the list.
+func (h *upstreamHealth) keep(servers []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for addr := range h.failed {
+		if !slices.Contains(servers, addr) {
+			delete(h.failed, addr)
+		}
+	}
+}
+
+// forward tries the upstreams, those that answered recently first, and
+// returns the first answer that is neither SERVFAIL nor REFUSED.
+func forward(q *wire.Msg, servers []string, h *upstreamHealth) *wire.Msg {
+	for _, addr := range h.order(servers, time.Now()) {
+		ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
 		client := &wire.Client{Net: "udp", UDPSize: 65535}
 		r, _, err := client.ExchangeContext(ctx, q, addr)
 		if err == nil && r.Truncated {
@@ -375,6 +474,7 @@ func forward(q *wire.Msg, servers []string) *wire.Msg {
 			r, _, err = client.ExchangeContext(ctx, q, addr)
 		}
 		cancel()
+		h.report(addr, err == nil, time.Now())
 		if err == nil && r.Rcode != wire.RcodeServerFailure && r.Rcode != wire.RcodeRefused {
 			return r
 		}

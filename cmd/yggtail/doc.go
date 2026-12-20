@@ -16,6 +16,15 @@
 // whose pinned key is not in the manifest is a usage error. cliError
 // carries the code; a plain error is 3. "config check" exits 3 for an unreadable file and 1 for an invalid one.
 //
+// # Help
+//
+// The command table in help.go names each command, its positional
+// arguments and a one-line summary; the options come from commandFlags, the
+// same definitions the parser uses, so the help cannot drift from the
+// parser. Help asked for (-h, --help, help) goes to stdout with exit 0; a
+// missing or unknown command prints to stderr with exit 2, the unknown one
+// with the nearest command by edit distance and the --help to run.
+//
 // # Where commands run
 //
 //   - "net" commands work in the admin working directory (--dir) and never
@@ -34,11 +43,31 @@
 //
 // An instance is chosen by --id; without it the only directory under
 // /var/lib/yggtail with a valid network id is used, and zero or several
-// directories are an error (exit 3, but 2 in "config check").
+// directories are an error (exit 3, but 2 in "config check") that names the
+// next step. /var/lib/yggtail is 0700 because it holds the node keys, so for
+// a member of the yggtail group (EACCES) the only admin socket in
+// /run/yggtail stands in; several are listed in the error.
+//
+// Errors name the next step where the CLI knows it: a node that is not
+// running comes with its start command (the one join prints), a socket that
+// refuses the caller with the yggtail group, a second "net init" with
+// another --dir, and a duplicate node name or key in "net add-node" with
+// "net remove-node" or another name.
 //
 // # Text output
 //
-// --json prints the admin response unchanged and is the format for scripts.
+// With --json an error is one object {"error": text, "code": exit code} on
+// stdout, where scripts already read the result; warnings stay text on
+// stderr. "net publish --json" puts a failed verdict into its summary
+// object instead, so stdout always holds exactly one JSON value. "run"
+// has no --json: the daemon logs text.
+//
+// Options that take a file path end in -file (--key-file, --root-key-file,
+// --manifest-file, --passphrase-file); --key and --root take hex IDs.
+//
+// --json prints the admin response unchanged and is the format for scripts;
+// status adds "version", the running node's build version from the upstream
+// getSelf request (absent when the node does not answer it).
 // Without it status, peers and nodes print HJSON without root braces, the
 // format of the config and manifest files (display.go): known fields in the
 // order of the command's shape, unknown ones sorted after them, so a field

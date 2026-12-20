@@ -2,7 +2,8 @@
 # Every commit: no local files, no secrets, gofmt and lint on staged files
 # (fast, no build). A commit to the main branch `yggtail` (a squashed block
 # or an upstream merge) also runs scripts/check.sh: build, vet, unit tests,
-# golangci-lint, race detector.
+# golangci-lint, race detector, and names the heavy benches the change
+# calls for (scripts/benches.py) without running them.
 set -eu
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 [ -n "$staged" ] || exit 0
@@ -21,5 +22,7 @@ fi
 # shellcheck disable=SC2086
 python3 scripts/lint.py $staged
 if [ "$(git symbolic-ref --short -q HEAD || true)" = "yggtail" ]; then
-    exec scripts/check.sh
+    scripts/check.sh
+    # Heavy benches are not run here: name the ones these changes call for.
+    python3 scripts/benches.py --cached >&2
 fi

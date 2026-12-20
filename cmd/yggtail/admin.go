@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/admin"
@@ -84,9 +85,11 @@ func (c cli) online(cmd string, o options) error {
 	}
 	raw, err := adminCall(sock, method, args)
 	if err != nil {
-		return err
+		return c.adminError(id, sock, err)
 	}
 	switch cmd {
+	case "status":
+		raw = withVersion(raw, sock)
 	case "acl check":
 		return c.checkACL(o, raw)
 	case "acl show":
@@ -145,6 +148,17 @@ func (c cli) online(cmd string, o options) error {
 	return display(c.stdout, data, v.shape)
 }
 
+// adminError names the next step when the admin socket cannot be reached.
+func (c cli) adminError(id, sock string, err error) error {
+	switch {
+	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
+		return fmt.Errorf("the node of network %s is not running (no admin socket at %s); start it with: %s", id, sock, strings.Join(c.startCommands(id), "; "))
+	case errors.Is(err, syscall.EACCES):
+		return fmt.Errorf("permission denied on %s: run as root, or as a member of the yggtail group", sock)
+	}
+	return err
+}
+
 // publishWait bounds "net publish --local --wait"; a variable for tests.
 var publishWait = 60 * time.Second
 
@@ -169,7 +183,7 @@ func (c cli) waitForManifest(sock string, serial uint64) error {
 		}
 		time.Sleep(min(time.Until(deadline), 2*time.Second))
 	}
-	return cliError{exitWaitTimeout, fmt.Errorf("the node accepted the manifest, but no public neighbor confirmed it within %v", publishWait)}
+	return cliError{code: exitWaitTimeout, err: fmt.Errorf("the node accepted the manifest, but no public neighbor confirmed it within %v", publishWait)}
 }
 
 var errDenied = errors.New("access denied")

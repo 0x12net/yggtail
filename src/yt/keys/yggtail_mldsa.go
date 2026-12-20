@@ -91,15 +91,9 @@ func (key *MLDSA65Identity) PrivateKey() *mldsa.PrivateKey { return key.private 
 func (key *MLDSA65Identity) ID() types.NodeID              { return sha256.Sum256(key.PublicBytes()) }
 func (key *MLDSA65Identity) IDHex() string                 { id := key.ID(); return hex.EncodeToString(id[:]) }
 
-func (key *MLDSA65Identity) Sign(context string, message []byte) []byte {
-	sig, err := key.SignContext(context, message)
-	if err != nil {
-		return nil
-	}
-	return sig
-}
-
-func (key *MLDSA65Identity) SignContext(context string, message []byte) ([]byte, error) {
+// Sign signs message under context (FIPS 204 context string); it fails for
+// a context over 255 bytes or a missing key.
+func (key *MLDSA65Identity) Sign(context string, message []byte) ([]byte, error) {
 	if key == nil || key.private == nil {
 		return nil, errors.New("missing ML-DSA-65 signing key")
 	}

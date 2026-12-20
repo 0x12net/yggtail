@@ -3,7 +3,11 @@ name: Packages
 on:
   push:
     branches: [yggtail]
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,15 +18,16 @@ jobs:
     name: Vendored Sources
 
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "stable"
+          go-version-file: "go.mod"
 
       - name: Build archive
         run: |
@@ -33,7 +38,7 @@ jobs:
             -czf "${NAME}-${VERSION}-vendored.tar.gz" *
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Vendored sources
           path: "*.tar.gz"
@@ -43,20 +48,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkgarch: ["amd64", "i386", "mips", "mipsel", "armhf", "armel", "arm64"]
+        pkgarch: ["amd64", "arm64"]
 
     name: Package (Debian, ${{ matrix.pkgarch }})
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "stable"
+          go-version-file: "go.mod"
 
       - name: Build package
         env:
@@ -74,10 +80,12 @@ jobs:
           yggtail config default | cmp - /usr/share/doc/yggtail/config.example.hjson
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Debian package (${{ matrix.pkgarch }})
-          path: "*.deb"
+          path: |
+            *.deb
+            SHA256SUMS
           if-no-files-found: error
 
   build-packages-alpine:
@@ -89,47 +97,49 @@ jobs:
     name: Package (Alpine, ${{ matrix.pkgarch }})
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "stable"
+          go-version-file: "go.mod"
 
       - name: Build binary
         env:
           CGO_ENABLED: "0"
           GOARCH: ${{ matrix.pkgarch == 'aarch64' && 'arm64' || 'amd64' }}
-        run: go build -trimpath -o yggtail.bin ./cmd/yggtail
+        run: go build -trimpath -ldflags "-X github.com/yggdrasil-network/yggdrasil-go/src/version.buildName=yggtail -X github.com/yggdrasil-network/yggdrasil-go/src/version.buildVersion=$(sh contrib/semver/version.sh --bare)" -o yggtail.bin ./cmd/yggtail
 
       - name: Build package
         # abuild runs in Alpine; the version is computed here, where git history exists.
         run: |
           version=$(sh contrib/semver/version.sh --bare)
           printf '#!/bin/sh\necho %s\n' "$version" > contrib/semver/version.sh
-          docker run --rm -v "$PWD:/src" -w /src -e PKGARCH=${{ matrix.pkgarch }} -e YGGTAIL_BIN=/src/yggtail.bin alpine:3 \
+          docker run --rm -v "$PWD:/src" -w /src -e PKGARCH=${{ matrix.pkgarch }} -e YGGTAIL_BIN=/src/yggtail.bin alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
             sh -ec 'apk add --no-cache abuild >/dev/null; sh contrib/apk/generate.sh'
           git checkout contrib/semver/version.sh
 
       - name: Install and inspect native package
         if: matrix.pkgarch == 'x86_64'
         run: |
-          docker run --rm -v "$PWD:/src" alpine:3 sh -ec '
-            cp /src/*.rsa.pub /etc/apk/keys/
-            apk add --no-cache /src/yggtail-*.apk
+          # No long-term signing key: the checksum is the trust anchor.
+          sha256sum -c SHA256SUMS
+          docker run --rm -v "$PWD:/src" alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e sh -ec '
+            apk add --no-cache --allow-untrusted /src/yggtail-*.apk
             getent group yggtail
             test -x /etc/init.d/yggtail && test -d /etc/yggtail
             test "$(stat -c %a /var/lib/yggtail)" = 700
             yggtail config default | cmp - /usr/share/doc/yggtail/config.example.hjson'
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Alpine package (${{ matrix.pkgarch }})
           path: |
             *.apk
-            *.rsa.pub
+            SHA256SUMS
           if-no-files-found: error

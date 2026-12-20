@@ -205,33 +205,48 @@ func strict(data []byte, v any) error {
 
 // Open decrypts an invite file and verifies its content.
 func Open(data, pass []byte) (Invite, *manifest.Manifest, error) {
-	var i Invite
-	if len(data) > MaxFile {
-		return i, nil, fmt.Errorf("invite file exceeds %d bytes", MaxFile)
-	}
-	var f file
-	if err := strict(data, &f); err != nil {
-		return i, nil, fmt.Errorf("invalid invite file: %w", err)
-	}
-	k := f.KDF
-	if f.V != Version || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 16 || k.R != 8 || k.P != 1 {
-		return i, nil, errors.New("unsupported invite file version or KDF parameters")
-	}
-	if len(f.Salt) != saltLen || len(f.Nonce) != chacha20poly1305.NonceSizeX || len(f.CT) < chacha20poly1305.Overhead {
-		return i, nil, errors.New("invalid invite salt, nonce or ciphertext")
+	f, err := parseFile(data)
+	if err != nil {
+		return Invite{}, nil, err
 	}
 	if len(pass) == 0 {
-		return i, nil, errors.New("empty invite passphrase")
+		return Invite{}, nil, errors.New("empty invite passphrase")
 	}
 	aead, err := f.cipher(pass)
 	if err != nil {
-		return i, nil, err
+		return Invite{}, nil, err
 	}
 	plain, err := aead.Open(nil, f.Nonce, f.CT, f.ad())
 	if err != nil {
-		return i, nil, errors.New("wrong passphrase or damaged invite file")
+		return Invite{}, nil, errors.New("wrong passphrase or damaged invite file")
 	}
 	defer clear(plain)
+	return parsePayload(plain)
+}
+
+// parseFile reads the outer invite file and bounds its KDF parameters
+// before any key derivation.
+func parseFile(data []byte) (file, error) {
+	var f file
+	if len(data) > MaxFile {
+		return f, fmt.Errorf("invite file exceeds %d bytes", MaxFile)
+	}
+	if err := strict(data, &f); err != nil {
+		return f, fmt.Errorf("invalid invite file: %w", err)
+	}
+	k := f.KDF
+	if f.V != Version || k.Alg != "scrypt" || k.Log2N < 15 || k.Log2N > 16 || k.R != 8 || k.P != 1 {
+		return f, errors.New("unsupported invite file version or KDF parameters")
+	}
+	if len(f.Salt) != saltLen || len(f.Nonce) != chacha20poly1305.NonceSizeX || len(f.CT) < chacha20poly1305.Overhead {
+		return f, errors.New("invalid invite salt, nonce or ciphertext")
+	}
+	return f, nil
+}
+
+// parsePayload reads and checks the decrypted invite.
+func parsePayload(plain []byte) (Invite, *manifest.Manifest, error) {
+	var i Invite
 	if err := strict(plain, &i); err != nil {
 		return Invite{}, nil, errors.New("invalid invite payload")
 	}

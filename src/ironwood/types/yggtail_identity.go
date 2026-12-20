@@ -20,10 +20,13 @@ type IdentitySuite interface {
 	Verify(id NodeID, public []byte, context string, message, signature []byte) bool
 }
 
+// NodeIdentity signs the proofs of one node. Sign returns an error, never
+// an empty signature, when the key cannot sign (such as a context the suite
+// does not accept).
 type NodeIdentity interface {
 	Suite() IdentitySuite
 	PublicBytes() []byte
-	Sign(context string, message []byte) []byte
+	Sign(context string, message []byte) ([]byte, error)
 }
 
 // Ed25519Suite preserves upstream's exact signature preimages. Its callers
@@ -58,8 +61,8 @@ func NewEd25519Identity(secret ed25519.PrivateKey) (*Ed25519Identity, error) {
 }
 func (*Ed25519Identity) Suite() IdentitySuite    { return Ed25519Suite{} }
 func (key *Ed25519Identity) PublicBytes() []byte { return key.secret.Public().(ed25519.PublicKey) }
-func (key *Ed25519Identity) Sign(_ string, message []byte) []byte {
-	return ed25519.Sign(key.secret, message)
+func (key *Ed25519Identity) Sign(_ string, message []byte) ([]byte, error) {
+	return ed25519.Sign(key.secret, message), nil
 }
 
 func (s Ed25519Suite) CertificateID(public crypto.PublicKey) (NodeID, bool) {

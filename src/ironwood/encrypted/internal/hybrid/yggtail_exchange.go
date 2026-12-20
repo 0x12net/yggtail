@@ -84,14 +84,18 @@ func identityMatches(key types.NodeIdentity, id types.NodeID) bool {
 	return valid && got == id
 }
 
-func appendProof(out []byte, key types.NodeIdentity, h Header, kind, role byte, context string, prior []byte) []byte {
+func appendProof(out []byte, key types.NodeIdentity, h Header, kind, role byte, context string, prior []byte) ([]byte, error) {
 	if key.Suite().InlineKeySize() != 0 {
 		out = append(out, key.PublicBytes()...)
 	}
 	hash := sha256.New()
 	hash.Write(prior)
 	hash.Write(out)
-	return append(out, key.Sign(context, signatureInput(h, kind, role, [32]byte(hash.Sum(nil))))...)
+	sig, err := key.Sign(context, signatureInput(h, kind, role, [32]byte(hash.Sum(nil))))
+	if err != nil {
+		return nil, err
+	}
+	return append(out, sig...), nil
 }
 
 func verifyProof(packet, prior []byte, suite types.IdentitySuite, h Header, id types.NodeID, kind, role byte, context string) bool {
@@ -123,7 +127,10 @@ func MakeInit(h Header, key types.NodeIdentity, cookieBody []byte) ([]byte, *Eph
 	out := append(h.wire(initType), cookieBody...)
 	out = append(out, x.PublicKey().Bytes()...)
 	out = append(out, kem.EncapsulationKey().Bytes()...)
-	out = appendProof(out, key, h, initType, 0, "yggtail-session-init-v1", nil)
+	out, err = appendProof(out, key, h, initType, 0, "yggtail-session-init-v1", nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	return out, &Ephemeral{x: x, kem: kem}, nil
 }
 
@@ -167,7 +174,10 @@ func makeVerifiedReply(h Header, key types.NodeIdentity, init []byte) ([]byte, *
 	defer clear(ksecret)
 	reply := append(h.wire(replyType), x.PublicKey().Bytes()...)
 	reply = append(reply, ct...)
-	reply = appendProof(reply, key, h, replyType, 1, "yggtail-session-reply-v1", init)
+	reply, err = appendProof(reply, key, h, replyType, 1, "yggtail-session-reply-v1", init)
+	if err != nil {
+		return nil, nil, err
+	}
 	secrets, err := derive(init, reply, xsecret, ksecret)
 	return reply, secrets, err
 }

@@ -48,7 +48,8 @@ ready() {
 }
 install_pkg() {
     local guest_name=$1 package=$2
-    guest "$guest_name" dpkg -i "/$package.deb" >/dev/null
+    # Keep the maintainer script output: the upgrade names the running instances.
+    install_output=$(guest "$guest_name" dpkg -i "/$package.deb" 2>&1)
     test "$(guest "$guest_name" dpkg-query -W '-f=${Version}' yggtail)" = "$(guest "$guest_name" dpkg-deb -f "/$package.deb" Version)"
 }
 running_hash() {
@@ -109,7 +110,7 @@ for n in "$a" "$b"; do
     guest "$n" mkdir -p "/$config"
     guest "$n" sh -c 'echo "$2" > "$1"' _ "/$config/config.hjson" \
         '{"log_level":"debug","firewall":"none","dns":{"enabled":false},"multicast":{"enabled":false},"nat":{"upnp":false}}'
-    guest "$n" yggtail join /tmp/node.invite --key /tmp/join.key --passphrase-file /tmp/pass
+    guest "$n" yggtail join /tmp/node.invite --key-file /tmp/join.key --passphrase-file /tmp/pass
     guest "$n" rm /tmp/join.key /tmp/node.invite /tmp/pass
     # join prints the start command; yggtail never manages services.
     guest "$n" systemctl enable --now "$unit"
@@ -125,6 +126,9 @@ test "$(running_hash "$a")" = "$old_hash"
 baseline_a=$(identity "$a"); baseline_b=$(identity "$b")
 traffic baseline
 install_pkg "$a" new
+# The upgrade restarts nothing and tells the admin which instances to restart.
+grep -F "systemctl restart yggtail@a1b2c3" <<<"$install_output" >/dev/null
+echo "PASS upgrade named the instance to restart"
 new_hash=$(installed_hash "$a")
 test "$new_hash" != "$old_hash"
 if [[ $(running_hash "$a") == "$old_hash" ]]; then
@@ -166,7 +170,7 @@ publish() {
 }
 publish
 admin root remove "$old_root" >/dev/null
-admin sign --root-key "$work/new-root.key" >/dev/null
+admin sign --root-key-file "$work/new-root.key" >/dev/null
 publish
 guest "$a" cat "/$state/trust.json" | jq -e --arg k "$new_root" '.root_keys==[$k]' >/dev/null
 identity_a=$(identity "$a"); identity_b=$(identity "$b"); trust=$(trust_hash "$a")
@@ -200,3 +204,9 @@ guest "$a" test ! -L "/$enabled"
 guest "$a" test -e "/$state/node.key"
 guest "$a" test -e "/$config/config.hjson"
 echo "PASS package removal stopped and disabled the instance, state kept"
+# Purging removes the configuration, the node keys and the group (as Debian does).
+guest "$a" apt-get purge -y yggtail >/dev/null
+guest "$a" test ! -e /etc/yggtail
+guest "$a" test ! -e /var/lib/yggtail
+if guest "$a" getent group yggtail >/dev/null; then echo "yggtail group left after purge" >&2; exit 1; fi
+echo "PASS purge removed /etc/yggtail, /var/lib/yggtail and the group"

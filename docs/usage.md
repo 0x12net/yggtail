@@ -1,7 +1,5 @@
 # yggtail: commands and configuration
 
-This guide covers yggtail as specified after stage 6 of the [specification](spec/README.md). Builds made before stage 6 differ: they use 2-character network ids, `dns.systemd_resolved` with an `all` mode, regular expressions (`re:`) in `domains`, WebSocket links, invite strings instead of invite files, `join --manifest`, `net publish` only through a local node, and `join` starts services itself.
-
 - [1. Quick start](#1-quick-start)
 - [2. How it fits together](#2-how-it-fits-together)
 - [3. Network administration (`yggtail net`)](#3-network-administration-yggtail-net)
@@ -17,8 +15,7 @@ This guide covers yggtail as specified after stage 6 of the [specification](spec
 Root and node credentials use ML-DSA-65. The 64-character values shown by the
 CLI and used in manifest entries and pins are SHA-256 IDs of the raw public
 keys. Links and pushes require hybrid TLS 1.3 key exchange, and end-to-end
-sessions use hybrid X25519 + ML-KEM-768 exchange. Formats from pre-cutover
-development builds require creating new credentials and joining a new network.
+sessions use hybrid X25519 + ML-KEM-768 exchange.
 
 Nodes refuse links to builds with a different link protocol version; upgrade
 both ends of a link.
@@ -119,7 +116,15 @@ yggtail net invite --name pub2     # bootstrap: pub1
 yggtail net invite --name laptop   # bootstrap: pub1, pub2
 ```
 
-Send the invite file and the passphrase over different channels. Without copying the file: `ssh -t root@laptop yggtail join - < laptop.invite` (the file goes through stdin, the passphrase is asked on the terminal).
+Send the invite file and the passphrase over different channels. To join from the admin machine over SSH, copy the file first and keep the terminal for the passphrase:
+
+```sh
+scp laptop.invite root@laptop:
+ssh -t root@laptop yggtail join laptop.invite    # asks for the passphrase
+ssh root@laptop rm laptop.invite
+```
+
+`join -` reads the invite from stdin, which leaves no terminal for the passphrase: use it only with `--passphrase-file`.
 
 ### 1.5. Check
 
@@ -204,21 +209,21 @@ Creates `root.key`, `admin.hjson` and `network.hjson` with no nodes and one ACL 
 ### `net add-node`
 
 ```
-yggtail net add-node --name N [--tags a,b] (--key HEX | --generate-key) [--address A]... [--root-key F]...
+yggtail net add-node --name N [--tags a,b] (--key HEX | --generate-key) [--address A]... [--root-key-file F]...
 ```
 
 Adds a node and signs the manifest.
 - `--generate-key`: generates the node key into `keys/<name>.key`; the invite carries it.
-- `--key HEX`: the node keeps a key made on it (`yggtail keygen`) and joins with `join --key`.
+- `--key HEX`: the node keeps a key made on it (`yggtail keygen`) and joins with `join --key-file`.
 - `--address A`: where the node can be dialed (`203.0.113.5`, `host:port` or a full URI); added to `admin.hjson` pinned to the node's key.
 
 ### `net remove-node`
 
 ```
-yggtail net remove-node --name N [--root-key F]...
+yggtail net remove-node --name N [--root-key-file F]...
 ```
 
-Removes the node, its `admin.hjson` entries and `keys/<name>.key`, and signs. After `net publish` the other nodes drop their links to it and the removed node becomes `pending`.
+Removes the node, its `admin.hjson` entries and `keys/<name>.key`, and signs. It prints the removed node with its fingerprint and the new serial, and reminds you to publish. After `net publish` the other nodes drop their links to it and the removed node becomes `pending`.
 
 ### `net invite`
 
@@ -231,7 +236,7 @@ Writes `<name>.invite` (mode `0600`) for a node in `network.signed`. It carries 
 ### `net sign`
 
 ```
-yggtail net sign [--root-key F]...
+yggtail net sign [--root-key-file F]...
 ```
 
 Run it after editing `network.hjson` by hand. It validates the file, raises `serial` and writes `network.signed`, signed with `root.key` or the given keys. Errors stop it (duplicate names, unknown names in the ACL, conflicting domains, an address collision between two nodes: regenerate one key); doubtful settings only warn. At least one signing key must be listed in the `root_keys` of the manifest being signed; otherwise it exits with 1 and writes nothing. A signing key outside `root_keys` gets a warning and still signs: nodes that trust it now accept the manifest. `add-node` and `remove-node` sign the same way.
@@ -269,28 +274,29 @@ yggtail net root add <hex>
 yggtail net root remove <hex | fingerprint>
 ```
 
-Change `root_keys` without signing; used for root rotation ([section 8.4](#84-rotate-the-root-key)).
+Change `root_keys` without signing and print the root fingerprints `network.hjson` now lists; used for root rotation ([section 8.4](#84-rotate-the-root-key)).
 
 ---
 
 ## 4. Node commands
 
 Options of every command:
-- `--id ID`: the network; not needed when the machine has only one.
-- `--json`: output as JSON, for scripts.
+- `--id ID`: the network; not needed when the machine has only one. A member of the `yggtail` group cannot read `/var/lib/yggtail` and gets the only running node instead.
+- `--json` (all but `run`): output as JSON, for scripts. An error is then a JSON object on stdout too, `{"error": "...", "code": N}` with the exit code; warnings stay text on stderr.
+- `--help`: the command's usage and options. `yggtail --help` lists every command, `yggtail net --help` (also `trust`, `config`, `acl`, `dns`, `net root`) the commands of a group.
 
 Exit codes: `0` success, `1` the answer is "no" (access denied, a check failed, the manifest was rejected), `2` wrong arguments, `3` any other error.
 
 ### `join`
 
 ```
-yggtail join <file | -> [--key F] [--passphrase-file F]
+yggtail join <file | -> [--key-file F] [--passphrase-file F]
 ```
 
 Joins a network by an invite file, or by an invite read from stdin (`-`). The passphrase is asked on the terminal or read from `--passphrase-file` (one line; keep the file `0600`, wider permissions produce a warning).
 
 - The manifest inside the invite is checked against the invite's root keys and network id.
-- The node key comes from the invite. If the invite has no key, `--key F` is required; that key must be the one the admin added for this node name. `--key` with an invite that contains a key is an error.
+- The node key comes from the invite. If the invite has no key, `--key-file F` is required; that key must be the one the admin added for this node name. `--key-file` with an invite that contains a key is an error.
 - Creates `/var/lib/yggtail/<id>/` with the key, the trust and the manifest, and `/etc/yggtail/<id>/config.hjson` from the template if it does not exist. Fails if the network is already joined on this machine.
 
 The node starts `active`. `join` does not start anything; it prints the start command for the detected init system ([section 7](#7-running-the-service)). If systemd-resolved is not found, it writes `dns.system: "off"` into the new config and explains the alternatives.
@@ -298,10 +304,10 @@ The node starts `active`. `join` does not start anything; it prints the start co
 ### `keygen`
 
 ```
-yggtail keygen [--root] [--out F]
+yggtail keygen [--for-root] [--out F]
 ```
 
-Generates an ML-DSA-65 node key (PEM, `0600`) into `F` (default `node.key`; an existing file is never overwritten) and prints its node ID and fingerprint. With `--root`, it generates an ML-DSA-65 root key (default `root.key`) and prints the 64-character root ID and its fingerprint.
+Generates an ML-DSA-65 node key (PEM, `0600`) into `F` (default `node.key`; an existing file is never overwritten) and prints its node ID and fingerprint. With `--for-root`, it generates an ML-DSA-65 root key (default `root.key`) and prints the 64-character root ID and its fingerprint.
 
 ### `status`
 
@@ -319,6 +325,7 @@ subnet: fda1:b2c3:1f3e:91c4::/64
 fp: ceir-ceir-ceir-ceir-ceir
 id: a1b2c3
 serial: 4
+version: 1.0.0
 links_count: 2
 nat: cone
 endpoints: [
@@ -350,11 +357,35 @@ root_fps: [
 - `state`: `active`, or `pending` while the node has no valid manifest or was removed from it.
 - `name`, `address`, `subnet`, `fp`: the node itself; `fp` is the short fingerprint of its key.
 - `serial`: the serial of the manifest in force; `root_fps`: the root keys the node trusts.
+- `version`: the version of the running node; after an upgrade it differs from `yggtail version` until the node restarts.
 - `endpoints`: ready bootstrap URIs for `admin.hjson`; use those with `scope: public`. `source` says how the address was found (`advertise` from the config, `upnp`, `observed` by other members, `local`).
 - `acl`: `nftables`, `none` (`firewall: "none"`, nothing is filtered) or `error` with the reason in `acl_error`.
 - `dns`: `off`, the resolver settings, or `state: error` with the reason; resolver problems show up in `warnings`.
 - `tun_error`: present when the tun interface failed (for example, it was deleted); the node closes tun and DNS and creates them again within a minute.
 - `missed_rotation`: present only when a member offered a newer manifest signed by an unknown key; `status` also prints a warning, see [`trust reset`](#trust-reset).
+
+#### `status --json` for monitoring
+
+Scripts can rely on these top-level fields of `yggtail status --json`; others may be added, so ignore unknown ones. An exit code other than `0` means no answer (the node is not running, no access): the error object is described under [Options of every command](#4-node-commands).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | network id |
+| `state` | string | `active` or `pending` |
+| `serial` | number | serial of the manifest in force |
+| `missed_rotation` | object or null | an object when a missed root rotation is pending, else `null` |
+| `root_fps` | list of strings | fingerprints of the trusted root keys |
+| `self` | object | `key` (full node ID), `fp`, `name`, `address`, `subnet` |
+| `version` | string | version of the running node; absent when the node does not report it |
+| `links_count` | number | links that are up |
+| `nat` | string | NAT type seen by the node |
+| `endpoints` | list | objects with `uri`, `source`, `scope` |
+| `acl` | string | `nftables`, `none` or `error` |
+| `acl_error` | string | the reason, when `acl` is `error` |
+| `tun_error` | string | present when the tun interface failed |
+| `dns` | string or object | `"off"`, or an object with `state`, `system`, `listen`, `upstreams`, `warnings`; `state: "error"` carries `error` |
+
+A simple health check is `state == "active"`, `acl != "error"`, no `tun_error` and `links_count > 0`.
 
 ### `peers`
 
@@ -475,14 +506,14 @@ yggtail config check [--id ID | --file F]
 ### `trust reset`
 
 ```
-yggtail trust reset (--root <hex>... | --manifest network.signed) [--id ID]
+yggtail trust reset (--root <hex>... | --manifest-file network.signed) [--id ID]
 ```
 
 Run it with the node stopped. It replaces the trusted root keys:
 - with `--root`: full root IDs only (a fingerprint is not enough); the stored manifest and the rollback floor are dropped;
-- with `--manifest`: the keys, the manifest and the floor from the file.
+- with `--manifest-file`: the keys, the manifest and the floor from the file.
 
-The new state replaces `trust.json` in one write.
+The new state replaces `trust.json` in one write. It prints the root fingerprints before and after (`unreadable` for a damaged `trust.json`).
 
 Use it when `status` reports a missed root rotation.
 
@@ -501,6 +532,15 @@ yggtail run --id ID [--bootstrap URI]...
 ```
 
 The daemon, started by the init system. `--bootstrap` adds hints like `connect`.
+
+### `version`
+
+```
+yggtail version [--json]
+yggtail --version
+```
+
+Prints the version of this binary (`yggtail 1.0.0`; with `--json`, `{"version": "1.0.0"}`). Builds between releases add the commits since the last release and the commit (`1.0.0-12-gabc1234`); a plain `go build` reports `unknown`.
 
 ---
 
@@ -652,7 +692,7 @@ Examples:
 
 ### 6.1. DNS modes
 
-The resolver answers network names, `domains` and reverse lookups of network addresses. It forwards everything else upstream: `dns.nameservers`, otherwise `network.nameservers`. Without any upstream server, forwarded queries get SERVFAIL. It answers only its own machine.
+The resolver answers network names, `domains` and reverse lookups of network addresses. It forwards everything else upstream: `dns.nameservers`, otherwise `network.nameservers`. Servers are asked in order, 2 s each; one that did not answer is asked after the others for the next 30 s. Without any upstream server, forwarded queries get SERVFAIL. It answers only its own machine.
 
 | `dns.system` | What goes to the resolver | If the node is down |
 | --- | --- | --- |
@@ -722,8 +762,11 @@ systemctl disable --now yggtail@a1b2c3   # stop and do not start at boot
 
 ### OpenRC (Alpine)
 
+The release has no long-term signing key: check the package against `SHA256SUMS` of the release, then install it with `--allow-untrusted`.
+
 ```sh
-apk add ./yggtail-<version>.apk          # --allow-untrusted if its .rsa.pub is not in /etc/apk/keys
+grep "  yggtail-<version>.apk$" SHA256SUMS | sha256sum -c -    # fails if the .apk is not listed
+apk add --allow-untrusted ./yggtail-<version>.apk
 ln -s /etc/init.d/yggtail /etc/init.d/yggtail.a1b2c3
 rc-update add yggtail.a1b2c3 default     # start at boot
 rc-service yggtail.a1b2c3 start
@@ -779,7 +822,7 @@ yggtail net invite --name nas               # writes nas.invite
 yggtail net publish
 
 # new node
-yggtail join nas.invite --key node.key
+yggtail join nas.invite --key-file node.key
 rm node.key                                 # join copied it into /var/lib/yggtail/<id>/
 systemctl enable --now yggtail@a1b2c3
 ```
@@ -803,22 +846,22 @@ yggtail net publish
 ### 8.4. Rotate the root key
 
 ```sh
-yggtail keygen --root --out root2.key                 # the new root key
+yggtail keygen --for-root --out root2.key                 # the new root key
 yggtail net root add <root ID of root2>
 yggtail net sign                               # signed by the old root.key, trusts both
 yggtail net publish                            # wait until every node has it: yggtail status on nodes shows the serial
 yggtail net root remove <old key or fingerprint>
-yggtail net sign --root-key root2.key          # signed by the new key only
+yggtail net sign --root-key-file root2.key          # signed by the new key only
 yggtail net publish
 mv root2.key root.key                          # the new key becomes the default
 ```
 
-The second `net sign` needs `--root-key root2.key`: `root.key` is no longer in `root_keys`, so without it the command exits with 1 and writes nothing.
+The second `net sign` needs `--root-key-file root2.key`: `root.key` is no longer in `root_keys`, so without it the command exits with 1 and writes nothing.
 
 A node that was offline during the first step rejects the second manifest. Its `status` reports a missed rotation. Repair it with the node stopped:
 
 ```sh
-yggtail trust reset --manifest network.signed
+yggtail trust reset --manifest-file network.signed
 ```
 
 Or, without copying the manifest, trust the new root key directly. Verify the key out of band first (compare the fingerprint with the admin), then stop the instance, run `yggtail trust reset --id <id> --root <root ID of root2>` and start it again; the node fetches the current manifest from the network. It needs a way in: a bootstrap address (from its invite or `yggtail connect`) or a member on the same LAN.
@@ -832,7 +875,7 @@ rm -r /var/lib/yggtail/a1b2c3 /etc/yggtail/a1b2c3
 
 Ask the admin to run `net remove-node`; until then the node only shows as offline.
 
-Removing the package (`apt remove yggtail`, `apk del yggtail`) stops and disables every systemd instance or OpenRC service but keeps `/etc/yggtail` and `/var/lib/yggtail`; delete them as above if the machine leaves for good. A node started another way keeps running until you stop it.
+Removing the package (`apt remove yggtail`, `apk del yggtail`) stops and disables every systemd instance or OpenRC service but keeps `/etc/yggtail` and `/var/lib/yggtail`; delete them as above if the machine leaves for good. `apt purge yggtail` also deletes `/etc/yggtail`, `/var/lib/yggtail` (the node keys included) and the `yggtail` group, as Debian does; run `yggtail dns restore --id <id>` first for a node started without systemd in `resolv.conf` DNS mode, because purge deletes its saved original. An upgrade restarts nothing: the package names the running instances to restart. A node started another way keeps running until you stop it.
 
 ### 8.6. Node behind a reverse proxy on port 443
 
@@ -904,11 +947,71 @@ LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static)
 
 Back up `/var/lib/yggtail/<id>/node.key` only. To restore on a clean machine:
 1. Admin: `yggtail net invite --name <name>`, then send the invite file.
-2. Node: `yggtail join <name>.invite --key node.key` and start the service. If `keys/<name>.key` is still on the admin machine, the invite contains the key: join without `--key`.
+2. Node: `yggtail join <name>.invite --key-file node.key` and start the service. If `keys/<name>.key` is still on the admin machine, the invite contains the key: join without `--key-file`.
 
 The address, name and access rules stay the same.
 
 **Full state copy.** To move an instance without the admin, stop it and archive `/etc/yggtail/<id>` and `/var/lib/yggtail/<id>` with ownership and permissions; protect the archive like a private key. Restore both directories with the service stopped, then start it. Keep the original instance offline while the copy uses its identity, and compare the restored serial and root fingerprints (`yggtail status`) with the admin's: a copy older than a root rotation needs the repair of section 8.4.
+
+### 8.9. Replace a node key
+
+There is no command for it: the key is part of the node's address, so the address changes too. The name and the rules stay. The old key stops working once the new manifest reaches the network.
+
+```sh
+# the node
+yggtail keygen --out node.new                    # prints the new node ID
+
+# admin machine
+$EDITOR network.hjson                            # put the new ID into this node's `key`
+rm -f keys/<name>.key                            # a stored key would end up in the next invite
+yggtail net sign
+yggtail net publish
+
+# the node
+systemctl stop yggtail@a1b2c3
+install -m 0600 node.new /var/lib/yggtail/a1b2c3/node.key
+rm node.new
+systemctl start yggtail@a1b2c3
+```
+
+The node is `pending` until a member sends it the new manifest; it needs a way in, as in [8.4](#84-rotate-the-root-key) (a bootstrap address or a member on the LAN). If it stays `pending`, join it again: leave as in [8.5](#85-leave-a-network--remove-an-instance), then `yggtail net invite --name <name>` and `yggtail join <name>.invite --key-file node.key` as in [8.1](#81-add-a-node-whose-key-never-leaves-it). If the old key may have leaked, publish at once and do not wait for the node.
+
+### 8.10. Back up the admin directory
+
+The admin directory is the only place that can change the network. Back up, offline and encrypted:
+
+| File | Why |
+| --- | --- |
+| `root.key` (and every other root key) | signs manifests; without it the network cannot change |
+| `network.hjson` | the manifest source: nodes, names, ACL |
+| `network.signed` | the last signed manifest (`net sign` makes it again from `network.hjson`, with a higher serial) |
+| `admin.hjson` | bootstrap and publish addresses |
+| `keys/` | node keys not yet delivered |
+
+Keep the root key apart from the other files and off any machine that is online without need: it hands over the whole network. After restoring, run `yggtail net verify` and `yggtail net sign`. Invites and `*.invite` files need no backup: `net invite` writes them again.
+
+### 8.11. A root key is lost
+
+- **One of several root keys:** the others still sign. Rotate the lost one out as in [8.4](#84-rotate-the-root-key): `net root remove <lost key>`, `net sign --root-key-file <other key>`, `net publish`. If the lost key may be in someone else's hands, do it at once.
+- **All root keys:** no manifest can be signed again and no recovery exists. Create a new network with `net init`, add every node again and send each machine a new invite; each machine leaves the old network ([8.5](#85-leave-a-network--remove-an-instance)) and joins the new one. Keep an offline copy of the root key so this never happens.
+
+### 8.12. Upgrade
+
+1. Install the new package on every machine (`apt install ./yggtail_<version>_<arch>.deb`, or `apk add --allow-untrusted` after the `SHA256SUMS` check, [section 7](#openrc-alpine)). A package restarts nothing: the running node keeps the old version, which `yggtail status` shows as `version`, until you restart it. The deb names the running instances and the command: `systemctl restart yggtail@a1b2c3`; on Alpine `rc-service yggtail.a1b2c3 restart`.
+2. Restart the instances one machine at a time, and the reachable nodes first so the others find a way in. Check `yggtail status` after each.
+3. The admin machine runs no service; the new binary is used by the next command.
+
+Nodes refuse links to a build with a different link protocol version, so while versions are mixed, nodes on different versions may not link. Do the upgrade in one go and keep a second way to each machine (SSH) until all are done. Apart from that there is no promise across versions: before the first release, formats and protocols may change without migration. Read `CHANGELOG.md` before upgrading.
+
+### 8.13. The `yggtail` group
+
+The deb and apk packages create the system group `yggtail`; it is empty. The admin socket `/run/yggtail/<id>.sock` is `0660 root:yggtail`, so root and the group members can use it. A member needs no root for the commands that talk to a running node: `status`, `peers`, `nodes`, `connect`, `acl show`, `acl check` and `net publish --local`. Without `--id` they use the only running instance, since the group cannot read `/var/lib/yggtail`. `connect` and `net publish --local` change the node, so add only users you trust with it. Members cannot read keys, run `join` or change the config.
+
+```sh
+usermod -aG yggtail alice          # Debian, Ubuntu (Alpine: adduser alice yggtail)
+```
+
+The user logs in again for the group to take effect.
 
 ---
 
@@ -917,7 +1020,7 @@ The address, name and access rules stay the same.
 | Symptom | Cause and fix |
 | --- | --- |
 | `status` stays `pending` | The node's key is not in the manifest it has. Check `nodes` at the admin and publish. If the node has no links, check the bootstrap hints (`connect`) and the reachability of the bootstrap node. |
-| `status` reports a missed root rotation | The node skipped the transition manifest. Run `trust reset --manifest network.signed` with the node stopped. |
+| `status` reports a missed root rotation | The node skipped the transition manifest. Run `trust reset --manifest-file network.signed` with the node stopped. |
 | `acl: error` | Policy installation or conntrack revocation failed. The node closes TUN, stops its resolver and attempts to install the deny-all table. It retries every minute and brings TUN back after a successful apply. |
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
 | `run` exits: prefix conflict | Another interface already routes `fd<id>::/32`. |

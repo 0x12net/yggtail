@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,20 @@ func root(b byte) *keys.MLDSA65Identity {
 		panic(err)
 	}
 	return key
+}
+
+// sign signs with key, panicking on an error, for fixtures built in closures without t.
+func sign(key *keys.MLDSA65Identity, context string, msg []byte) []byte {
+	sig, err := key.Sign(context, msg)
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+// legacyHex is the hexadecimal Ed25519 public key of priv, the root key format before ML-DSA-65.
+func legacyHex(priv ed25519.PrivateKey) string {
+	return hex.EncodeToString(priv.Public().(ed25519.PublicKey))
 }
 func sample() *Manifest {
 	return &Manifest{V: Version, Network: Network{ID: "a1b2c3", BaseDomain: "home.test", Serial: 1, Nameservers: []string{"1.1.1.1", "[::1]:53"}}, RootKeys: []keys.RootID{root(0).RootID()}, Nodes: []Node{{Name: "nas", Key: node(1).IDHex(), Tags: []string{"storage"}}, {Name: "pc", Key: node(2).IDHex()}}, ACL: []Rule{{From: []string{"tag:storage"}, To: []string{"subnet:pc", "subnet:tag:storage", "subnet:*", "*"}, Ports: []string{"tcp/22", "udp/1-65535", "udp/*", "icmp", "*"}}}}
@@ -107,7 +122,7 @@ func TestSignAndVerify(t *testing.T) {
 		t.Fatal("missing signatures")
 	}
 	e, _ = ParseEnvelope(data)
-	e.Sigs[1].Sig = root(0).Sign("yggtail-endpoint-v2", e.Payload)
+	e.Sigs[1].Sig = sign(root(0), "yggtail-endpoint-v2", e.Payload)
 	if _, err = e.RootSigners(m.RootKeys); err == nil {
 		t.Fatal("accepted wrong context")
 	}

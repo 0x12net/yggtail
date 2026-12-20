@@ -33,11 +33,15 @@ type observedRequest struct {
 	received bool
 }
 
+// natState is the NAT traversal state. natContext, mapping and
+// mappingChanges are set once by initNAT before any reader starts, and
+// natWorkers counts the probe and non-QUIC reader goroutines; n.mu guards
+// the rest.
 type natState struct {
 	natWorkers      sync.WaitGroup
 	natContext      context.Context
 	mapping         *natt.Mappings
-	mappingChanges  chan []string
+	mappingChanges  chan []string // buffered 1: the latest mapped endpoints for the tick
 	mapped          []string
 	confirmedMapped []string // mapped endpoints whose IP a member observed (package natt)
 	observations    map[string][]natt.Observation
@@ -159,7 +163,7 @@ func (n *runtimeNode) summarize(local []netip.Addr) {
 			tcp = append(tcp, uint16(port))
 		}
 	}
-	now := time.Now()
+	now := n.now()
 	n.natType, n.observedURIs, n.candidates = natt.Summarize(obs, local, udp, tcp, now)
 	n.confirmedMapped = natt.Confirmed(n.mapped, obs, now)
 }
@@ -245,7 +249,7 @@ func (n *runtimeNode) observe(from ed25519.PublicKey, sub byte, b []byte) {
 		return
 	}
 	k := hex.EncodeToString(from)
-	now := time.Now()
+	now := n.now()
 	links := observationLinks(n.core.GetPeers(), from)
 	if len(links) == 0 {
 		return
@@ -313,10 +317,10 @@ func (n *runtimeNode) punchCandidates() []netip.AddrPort {
 func (n *runtimeNode) backoff(k string) {
 	d := min(30*time.Minute, max(2*time.Minute, n.punchDelay[k]*2))
 	n.punchDelay[k] = d
-	n.punchRetry[k] = time.Now().Add(d)
+	n.punchRetry[k] = n.now().Add(d)
 }
 func (n *runtimeNode) requestPunch(k string) {
-	if !n.canPunch(k) || n.punchActive[k] || time.Now().Before(n.punchRetry[k]) {
+	if !n.canPunch(k) || n.punchActive[k] || n.now().Before(n.punchRetry[k]) {
 		return
 	}
 	c := n.punchCandidates()
@@ -324,7 +328,7 @@ func (n *runtimeNode) requestPunch(k string) {
 		return
 	}
 	to, _ := keys.ParseNodeBytes(k)
-	r := nonceRequest{nonce(), time.Now().Add(10 * time.Second)}
+	r := nonceRequest{nonce(), n.now().Add(10 * time.Second)}
 	n.offersSent[k] = r
 	n.backoff(k)
 	n.sendJSON(to, ext.PunchOffer, punchMessage{r.Nonce, c})
@@ -344,17 +348,17 @@ func (n *runtimeNode) punch(from ed25519.PublicKey, sub byte, b []byte) {
 	}
 	if sub == ext.PunchAnswer {
 		req, ok := n.offersSent[key]
-		if !ok || req.Nonce != msg.N || time.Now().After(req.Expiry) {
+		if !ok || req.Nonce != msg.N || n.now().After(req.Expiry) {
 			return
 		}
 		delete(n.offersSent, key)
 	} else {
-		if r, ok := n.offersSent[key]; ok && time.Now().Before(r.Expiry) {
+		if r, ok := n.offersSent[key]; ok && n.now().Before(r.Expiry) {
 			if n.self < key {
 				return
 			}
 			delete(n.offersSent, key)
-		} else if time.Now().Before(n.punchRetry[key]) {
+		} else if n.now().Before(n.punchRetry[key]) {
 			return
 		}
 		local := n.punchCandidates()

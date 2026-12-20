@@ -13,28 +13,12 @@ No block is open.
 
 Not scheduled. A candidate becomes a task only by the owner's decision.
 
-- Audit 2026-12-18, not scheduled:
-  - CLI: `version` command and build stamping (package versions come from
-    upstream tags), help with descriptions, errors that name the next step,
-    output of destructive commands, `status` without `--id` for the
-    `yggtail` group, flag naming.
-  - `docs/usage.md`: node key replacement, admin directory backup, lost root key, upgrade order,
-    `status --json` contract; remove the pre-stage-6 text; the `ssh -t`
-    join example.
-  - Supply chain: base images by digest, provenance, APK signing key, one
-    Go version for CI and packages, actions by SHA, workflow permissions;
-    `lint.py` checks dependencies and fails without a base ref; Ironwood
-    baseline check in CI; deb purge and dependencies; NOTICE for MPL code.
-  - Tests: unit tests for `node` (`tick`, `apply`, `checkFirewall`, NAT,
-    admin handlers) and `acl` (`Apply`, `WatchTables`); fuzz targets for
-    invites, beacons, endpoint records, NAT messages, chunks and handshake
-    metadata; `statefile` tests; ML-DSA benchmarks on the slowest target;
-    container benches in scheduled CI.
-  - Performance: hybrid sessions under one lock and per-packet policy
-    calls; two address hashes per received packet in ipv6rwc; interface
-    dump per DNS query and no upstream health memory; per-packet mutex in
-    linkmgr `Traffic.Mark`, dial backoff without jitter.
-  - Maintainability: split `node.Run` and `syncServices`, document what
-    `n.mu` guards; move the Ed25519 helpers of `keys` to tests; a pristine
-    Ironwood import commit.
+- Measured in task 21.4, not fixed (each under 1-3 % of its path): hybrid
+  `Manager.mu` (33 us per parallel write against 28 us serial; the node
+  writes from one TUN reader), ipv6rwc address update (2.1 us and 6 allocs
+  of a 186 us read path), linkmgr `Traffic.Mark` (304 ns), candidate sort
+  (50 us per dial round for 16 endpoints), ACL compile at the limits (19 ms
+  per manifest), manifest verify with 8 roots and 250 nodes (26 ms).
+- Next upstream sync: a pristine Ironwood import commit (audit 2026-12-18,
+  owner's decision of 2026-12-20).
 - Known defects: [`DEFECTS.md`](DEFECTS.md); undecided proposals: [`IDEAS.md`](IDEAS.md).

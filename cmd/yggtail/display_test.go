@@ -275,7 +275,7 @@ func TestUsageExamples(t *testing.T) {
 			"acl":"nftables","acl_error":"","dns":{"listen":"[fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97]:53","upstreams":["1.1.1.1:53"],"system":"resolved","registered":true},
 			"endpoints":[{"uri":"quic://198.51.100.7:23235?key=` + laptop + `","source":"observed","scope":"public"},
 				{"uri":"quic://192.168.1.20:23235?key=` + laptop + `","source":"local","scope":"lan"}],
-			"nat":"cone","links_count":2,
+			"nat":"cone","links_count":2,"version":"1.0.0",
 			"self":{"key":"` + laptop + `","fp":"ceir-ceir-ceir-ceir-ceir","address":"fda1:b2c3:f3e:91c4:7a2d:5b18:c6e0:4d97","subnet":"fda1:b2c3:1f3e:91c4::/64","name":"laptop"}}`,
 			`state: active
 name: laptop
@@ -284,6 +284,7 @@ subnet: fda1:b2c3:1f3e:91c4::/64
 fp: ceir-ceir-ceir-ceir-ceir
 id: a1b2c3
 serial: 4
+version: 1.0.0
 links_count: 2
 nat: cone
 endpoints: [

@@ -1,0 +1,9 @@
+Usage: yggtail config <command> [options]
+
+The node configuration, /etc/yggtail/<id>/config.hjson.
+
+Commands:
+  config default  Print the commented config template
+  config check    Validate a config file and print the effective values
+
+Run yggtail config <command> --help for the options of a command.

@@ -66,6 +66,9 @@ func (f *Firewall) Verify() error {
 	return nil
 }
 
+// monitorRetry is the pause before nft monitor is restarted; tests shorten it.
+var monitorRetry = 5 * time.Second
+
 // WatchTables requests verification on table events and after monitor loss.
 // The caller also polls so missed events and edits within a table are covered.
 func WatchTables(ctx context.Context, id string, changed chan<- struct{}, warn func(error)) {
@@ -112,7 +115,7 @@ func WatchTables(ctx context.Context, id string, changed chan<- struct{}, warn f
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(monitorRetry):
 		}
 	}
 }

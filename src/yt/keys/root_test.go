@@ -52,7 +52,4 @@ func TestRootIDAndKeyFile(t *testing.T) {
 	if err != nil || loaded.RootID() != id {
 		t.Fatal("root key roundtrip", err)
 	}
-	if _, err := Load(path); err == nil {
-		t.Fatal("legacy Ed25519 parser accepted root key")
-	}
 }

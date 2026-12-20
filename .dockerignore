@@ -5,6 +5,8 @@
 !go.sum
 !cmd/
 !src/
+!LICENSE
+!NOTICE
 **/*.key
 **/*.invite
 **/*.signed

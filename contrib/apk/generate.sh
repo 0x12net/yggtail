@@ -3,7 +3,10 @@
 # (apk add abuild) as root; Go is needed unless YGGTAIL_BIN names a prebuilt
 # static binary for PKGARCH. PKGARCH selects the Alpine architecture.
 # Signing: abuild uses PACKAGER_PRIVKEY from abuild.conf if set; otherwise a
-# throwaway key is generated and its public half is written next to the .apk.
+# throwaway key signs the package and is discarded: there is no long-term key,
+# so its public half is not shipped as if it were trusted. The trust anchor is
+# the line of the .apk in SHA256SUMS next to it; install with --allow-untrusted
+# after `sha256sum -c`.
 set -eu
 arch=${PKGARCH:-x86_64}
 version=$(sh contrib/semver/version.sh --bare)
@@ -31,11 +34,13 @@ trap 'rm -rf "$stage"' EXIT
 if [ -n "${YGGTAIL_BIN:-}" ]; then
     cp "$YGGTAIL_BIN" "$stage/yggtail"
 else
-    go build -trimpath -o "$stage/yggtail" ./cmd/yggtail
+    go build -trimpath -ldflags "-X github.com/yggdrasil-network/yggdrasil-go/src/version.buildName=yggtail -X github.com/yggdrasil-network/yggdrasil-go/src/version.buildVersion=$version" -o "$stage/yggtail" ./cmd/yggtail
 fi
 cp contrib/openrc/yggtail "$stage/yggtail.initd"
 cp src/yt/config/default.hjson "$stage/config.example.hjson"
 cp LICENSE "$stage/LICENSE"
+cp NOTICE "$stage/NOTICE"
+cp src/ironwood/LICENSE "$stage/LICENSE.ironwood"
 cat > "$stage/yggtail.pre-install" <<'PREINSTALL'
 #!/bin/sh
 addgroup -S yggtail 2>/dev/null
@@ -61,17 +66,19 @@ pkgrel=0
 pkgdesc="Isolated peer-to-peer IPv6 network based on Yggdrasil"
 url="https://github.com/0x12net/yggtail"
 arch="$arch"
-license="LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+license="LGPL-3.0-only WITH LGPL-3.0-linking-exception AND MPL-2.0"
 depends="nftables"
 install="\$pkgname.pre-install \$pkgname.pre-deinstall"
 options="!check !strip !tracedeps"
-source="yggtail yggtail.initd config.example.hjson LICENSE"
+source="yggtail yggtail.initd config.example.hjson LICENSE NOTICE LICENSE.ironwood"
 
 package() {
 	install -Dm755 "\$srcdir"/yggtail "\$pkgdir"/usr/bin/yggtail
 	install -Dm755 "\$srcdir"/yggtail.initd "\$pkgdir"/etc/init.d/yggtail
 	install -Dm644 "\$srcdir"/config.example.hjson "\$pkgdir"/usr/share/doc/yggtail/config.example.hjson
 	install -Dm644 "\$srcdir"/LICENSE "\$pkgdir"/usr/share/licenses/yggtail/LICENSE
+	install -Dm644 "\$srcdir"/NOTICE "\$pkgdir"/usr/share/licenses/yggtail/NOTICE
+	install -Dm644 "\$srcdir"/LICENSE.ironwood "\$pkgdir"/usr/share/licenses/yggtail/LICENSE.ironwood
 	install -d -m755 "\$pkgdir"/etc/yggtail
 	install -d -m700 "\$pkgdir"/var/lib/yggtail
 }
@@ -90,7 +97,9 @@ cd "$stage"
 abuild -F checksum
 CARCH=$arch abuild -F -P "$stage/out" -d
 find "$stage/out" -name '*.apk' -exec cp {} "$repo/" \;
-if [ -n "$(ls "$HOME/.abuild/"*.rsa.pub 2>/dev/null)" ]; then
-    cp "$HOME/.abuild/"*.rsa.pub "$repo/"
-fi
+cd "$repo"
+for apk in yggtail-*.apk; do
+    { grep -v -F "  $apk" SHA256SUMS 2>/dev/null || true; sha256sum "$apk"; } > "$stage/SHA256SUMS"
+    cp "$stage/SHA256SUMS" SHA256SUMS
+done
 ls "$repo"/yggtail-*.apk

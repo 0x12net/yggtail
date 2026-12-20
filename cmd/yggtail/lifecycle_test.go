@@ -7,8 +7,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hjson/hjson-go/v4"
@@ -115,7 +117,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	pass := passFile(t, "invite passphrase")
 	f.call(t, 0, "net invite", "--dir", d, "--name", "a1", "--passphrase-file", pass)
 	inviteFile := filepath.Join(d, "a1.invite")
-	f.call(t, 0, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass)
+	f.call(t, 0, "join", inviteFile, "--key-file", nodeFile, "--passphrase-file", pass)
 	dir := filepath.Join(f.state, "a1b2c3")
 	s, err := trust.Open(dir)
 	if err != nil {
@@ -129,7 +131,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err != nil || !bytes.Contains(conf, []byte(`system: "off"`)) {
 		t.Fatal("resolved mode", err)
 	}
-	f.call(t, 3, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass)
+	f.call(t, 3, "join", inviteFile, "--key-file", nodeFile, "--passphrase-file", pass)
 	l, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -172,14 +174,14 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err = os.WriteFile(forgedFile, forged, 0600); err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, 3, "trust reset", "--manifest", forgedFile)
+	f.call(t, 3, "trust reset", "--manifest-file", forgedFile)
 	if s, err = trust.Open(dir); err != nil {
 		t.Fatal(err)
 	}
 	if st, m, _ = s.Snapshot(); m != nil || st.RootKeys[0] != other.RootID() {
 		t.Fatal("forged manifest changed trust")
 	}
-	f.call(t, 0, "trust reset", "--manifest", signed)
+	f.call(t, 0, "trust reset", "--manifest-file", signed)
 	s, err = trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +205,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if err = os.WriteFile(g.configFile("a1b2c3"), []byte("existing"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if out := g.call(t, 0, "join", inviteFile, "--key", nodeFile, "--passphrase-file", pass, "--json"); !strings.Contains(out, key.Key) {
+	if out := g.call(t, 0, "join", inviteFile, "--key-file", nodeFile, "--passphrase-file", pass, "--json"); !strings.Contains(out, key.Key) {
 		t.Fatal(out)
 	}
 	b, err = os.ReadFile(g.configFile("a1b2c3"))
@@ -300,6 +302,8 @@ func TestStatusEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	var self atomic.Value
+	self.Store(`{"build_version":"1.2.3-4-gabcdef0"}`)
 	const raw = `{"state":"active","self":{"key":"` + testKey + `","name":"a"},"endpoints":[{"uri":"quic://203.0.113.5:23235?key=ab","source":"observed","scope":"public"}]}`
 	go func() {
 		for {
@@ -309,15 +313,33 @@ func TestStatusEndpoints(t *testing.T) {
 			}
 			var req admin.AdminSocketRequest
 			_ = json.NewDecoder(c).Decode(&req)
-			_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(raw)})
+			res := raw
+			if req.Name == "getSelf" {
+				res = self.Load().(string)
+			}
+			_ = json.NewEncoder(c).Encode(admin.AdminSocketResponse{Status: "success", Response: json.RawMessage(res)})
 			c.Close()
 		}
 	}()
 	out := f.call(t, 0, "status", "--id", "a1b2c3")
-	if !strings.HasPrefix(out, "state: active\nname: a\nendpoints: [\n  {\n    uri: quic://203.0.113.5:23235?key=ab\n") {
+	if !strings.HasPrefix(out, "state: active\nname: a\nversion: 1.2.3-4-gabcdef0\nendpoints: [\n  {\n    uri: quic://203.0.113.5:23235?key=ab\n") {
 		t.Fatalf("unexpected status output:\n%s", out)
 	}
-	// --json is the admin response as it came, for scripts.
+	// --json is the admin response, plus the version of the running node.
+	out = f.call(t, 0, "status", "--id", "a1b2c3", "--json")
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), &want); err != nil {
+		t.Fatal(err)
+	}
+	want["version"] = "1.2.3-4-gabcdef0"
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("--json output:\n%s", out)
+	}
+	// A node without getSelf: the status as it came.
+	self.Store(`{}`)
 	if out = f.call(t, 0, "status", "--id", "a1b2c3", "--json"); out != raw {
 		t.Fatalf("--json output changed:\n%s", out)
 	}
@@ -459,11 +481,11 @@ func TestRootKeyCommands(t *testing.T) {
 	rootPath := filepath.Join(d, "root.key")
 	otherPath := filepath.Join(d, "other-root.key")
 
-	o, err := parseOptions("keygen", []string{"--root"}, &f.err)
+	o, err := parseOptions("keygen", []string{"--for-root"})
 	if err != nil || !o.root || o.out != "root.key" {
 		t.Fatalf("root key defaults: %+v, %v", o, err)
 	}
-	o, err = parseOptions("keygen", []string{"--root", "--out", "node.key"}, &f.err)
+	o, err = parseOptions("keygen", []string{"--for-root", "--out", "node.key"})
 	if err != nil || o.out != "node.key" {
 		t.Fatalf("explicit root key path: %+v, %v", o, err)
 	}
@@ -471,7 +493,7 @@ func TestRootKeyCommands(t *testing.T) {
 	generate := func(path string) *keys.MLDSA65Identity {
 		t.Helper()
 		var output struct{ Key, Fp string }
-		raw := f.call(t, 0, "keygen", "--root", "--out", path, "--json")
+		raw := f.call(t, 0, "keygen", "--for-root", "--out", path, "--json")
 		if err := json.Unmarshal([]byte(raw), &output); err != nil {
 			t.Fatal(err)
 		}
@@ -482,13 +504,13 @@ func TestRootKeyCommands(t *testing.T) {
 		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
 			t.Fatalf("root key permissions: %v, %v", st, err)
 		}
-		if _, err := keys.Load(path); err == nil {
+		if _, err := legacyLoad(path); err == nil {
 			t.Fatal("ML-DSA-65 key accepted by legacy Ed25519 loader")
 		}
 		return root
 	}
 	root, other := generate(rootPath), generate(otherPath)
-	f.call(t, 3, "keygen", "--root", "--out", rootPath)
+	f.call(t, 3, "keygen", "--for-root", "--out", rootPath)
 	var initOutput struct {
 		ID     string `json:"id"`
 		RootFP string `json:"root_fp"`
@@ -500,7 +522,7 @@ func TestRootKeyCommands(t *testing.T) {
 	f.call(t, 0, "net add-node", "--dir", d, "--name", "n1", "--generate-key")
 	f.call(t, 0, "net root add", "--dir", d, other.RootID().String())
 	f.call(t, 3, "net root add", "--dir", d, other.RootID().String())
-	raw = f.call(t, 0, "net sign", "--dir", d, "--root-key", rootPath, "--root-key", otherPath, "--json")
+	raw = f.call(t, 0, "net sign", "--dir", d, "--root-key-file", rootPath, "--root-key-file", otherPath, "--json")
 	var summary struct{ Signers []string }
 	if err := json.Unmarshal([]byte(raw), &summary); err != nil || len(summary.Signers) != 2 ||
 		!slices.Contains(summary.Signers, keys.RootFingerprint(root.RootID())) ||
@@ -513,7 +535,7 @@ func TestRootKeyCommands(t *testing.T) {
 		t.Fatalf("signed v2 manifest: %+v, %v", m, err)
 	}
 	f.call(t, 0, "net root remove", "--dir", d, keys.RootFingerprint(root.RootID()))
-	f.call(t, 0, "net sign", "--dir", d, "--root-key", rootPath, "--root-key", otherPath)
+	f.call(t, 0, "net sign", "--dir", d, "--root-key-file", rootPath, "--root-key-file", otherPath)
 	raw = f.call(t, 0, "net verify", "--dir", d, "--json")
 	summary.Signers = nil
 	if err := json.Unmarshal([]byte(raw), &summary); err != nil ||
@@ -528,13 +550,13 @@ func TestRootKeyCommands(t *testing.T) {
 	// Root key files and editable sources from the Ed25519 format must
 	// never be reinterpreted as ML-DSA identities.
 	legacyDir := t.TempDir()
-	legacy, err := keys.Generate()
+	legacy, err := legacyGenerate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(legacy)
 	legacyPath := filepath.Join(legacyDir, "root.key")
-	if err := keys.Save(legacyPath, legacy); err != nil {
+	if err := legacySave(legacyPath, legacy); err != nil {
 		t.Fatal(err)
 	}
 	f.call(t, 3, "net init", "--dir", legacyDir, "--base-domain", "test.lab")
@@ -542,13 +564,13 @@ func TestRootKeyCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.call(t, 3, "net sign", "--dir", d, "--root-key", legacyPath)
+	f.call(t, 3, "net sign", "--dir", d, "--root-key-file", legacyPath)
 	if after, err := os.ReadFile(signed); err != nil || !bytes.Equal(after, before) {
 		t.Fatal("legacy signer changed the accepted manifest")
 	}
 	source := filepath.Join(d, "network.hjson")
 	for _, version := range []string{"1", "2"} {
-		legacySource := []byte(`{"v":` + version + `,"root_keys":["` + keys.PublicHex(legacy) + `"]}`)
+		legacySource := []byte(`{"v":` + version + `,"root_keys":["` + legacyPublicHex(legacy) + `"]}`)
 		if err := os.WriteFile(source, legacySource, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -565,12 +587,12 @@ func TestTrustResetRejectsLegacyNodeCredential(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := keys.Generate()
+	legacy, err := legacyGenerate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(legacy)
-	if err := keys.Save(filepath.Join(dir, "node.key"), legacy); err != nil {
+	if err := legacySave(filepath.Join(dir, "node.key"), legacy); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "trust.json"), []byte("existing state"), 0600); err != nil {
@@ -592,7 +614,7 @@ func TestSignRefusesForeignKey(t *testing.T) {
 	f := testCLI(t)
 	d := t.TempDir()
 	foreign := filepath.Join(t.TempDir(), "foreign.key")
-	f.call(t, 0, "keygen", "--root", "--out", foreign)
+	f.call(t, 0, "keygen", "--for-root", "--out", foreign)
 	f.call(t, 0, "net init", "--dir", d, "--base-domain", "test.lab", "--id", "a1b2c3")
 	f.call(t, 0, "net add-node", "--dir", d, "--name", "n1", "--generate-key")
 	f.call(t, 0, "net add-node", "--dir", d, "--name", "n2", "--generate-key")
@@ -619,21 +641,21 @@ func TestSignRefusesForeignKey(t *testing.T) {
 			t.Fatal(what, "printed no warning:", f.err.String())
 		}
 	}
-	f.call(t, 1, "net sign", "--dir", d, "--root-key", foreign)
+	f.call(t, 1, "net sign", "--dir", d, "--root-key-file", foreign)
 	unchanged("net sign")
-	f.call(t, 1, "net add-node", "--dir", d, "--name", "n3", "--generate-key", "--root-key", foreign)
+	f.call(t, 1, "net add-node", "--dir", d, "--name", "n3", "--generate-key", "--root-key-file", foreign)
 	unchanged("net add-node")
 	if exists(nodeKeyPath(d, "n3")) {
 		t.Fatal("failed add-node left its generated key")
 	}
-	f.call(t, 1, "net remove-node", "--dir", d, "--name", "n1", "--root-key", foreign)
+	f.call(t, 1, "net remove-node", "--dir", d, "--name", "n1", "--root-key-file", foreign)
 	unchanged("net remove-node")
 	if !exists(nodeKeyPath(d, "n1")) {
 		t.Fatal("failed remove-node deleted the node key")
 	}
 
 	// A foreign key next to a listed root signs with a warning.
-	f.call(t, 0, "net sign", "--dir", d, "--root-key", filepath.Join(d, "root.key"), "--root-key", foreign)
+	f.call(t, 0, "net sign", "--dir", d, "--root-key-file", filepath.Join(d, "root.key"), "--root-key-file", foreign)
 	if !strings.Contains(f.err.String(), "not in root_keys") {
 		t.Fatal("no warning for the foreign co-signer:", f.err.String())
 	}

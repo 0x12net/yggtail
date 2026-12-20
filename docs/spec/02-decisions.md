@@ -11,7 +11,7 @@
 9. **We do not use `GroupPassword`.** Isolation is provided by `KeyFilter`.
 10. **There is no network name.**
 11. **Multicast with blind beacons:** a beacon contains neither the node key nor the open port. Multicast links go through `KeyFilter`.
-12. **Joining by invite file.** An invite is always a passphrase-encrypted file with the signed manifest inside; the node key is either inside it or supplied by the node (`--key`). The first node of a network joins the same way. The joining node delivers the new manifest to the network itself (section 6.7), so adding a node needs no publishing.
+12. **Joining by invite file.** An invite is always a passphrase-encrypted file with the signed manifest inside; the node key is either inside it or supplied by the node (`join --key-file`). The first node of a network joins the same way. The joining node delivers the new manifest to the network itself (section 6.7), so adding a node needs no publishing.
 13. **Transports:** only `quic` and `tls`, by default on port `0x5a00 + <last byte of id>`. `tcp`, `ws` and `wss` are forbidden. A node behind a reverse proxy is reached via `tls` with SNI passthrough (package node). Proxies for outgoing connections are not supported.
 14. **The local config** contains only machine settings. State is stored separately.
 15. **The format** of the local config and of the manifest source is HJSON. The signed manifest is JSON in an envelope.

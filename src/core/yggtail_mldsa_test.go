@@ -208,7 +208,10 @@ func TestMLDSAMetadataVersionAndProofContexts(t *testing.T) {
 	peer.nonce = bytes.Repeat([]byte{2}, linkNonceSize)
 	binding := make([]byte, linkBindingSize)
 	msg := linkProofMessageContext(mlDSALinkContext, 0, binding, &m, &peer)
-	sig := key.Sign(mlDSALinkContext, msg)
+	sig, err := key.Sign(mlDSALinkContext, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !key.Suite().Verify(key.ID(), key.PublicBytes(), mlDSALinkContext, msg, sig) {
 		t.Fatal("ML-DSA proof invalid")
 	}

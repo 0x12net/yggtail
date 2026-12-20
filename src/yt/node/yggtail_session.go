@@ -12,15 +12,15 @@ import (
 // each application datagram. Pending and grace are neighbor-only exceptions.
 func (n *runtimeNode) allowSession(id types.NodeID, outgoing bool, subtype *byte, data bool, neighbor, outboundNeighbor bool) bool {
 	v := n.view.Load()
-	key := hex.EncodeToString(id[:])
-	if v == nil || key == n.self {
+	if v == nil || id == v.selfID {
 		return false
 	}
-	_, member := v.members[key]
+	// The member lookup runs for every datagram: by NodeID, without hex.
+	_, member := v.ids[id]
 	if v.active && member {
 		return true
 	}
-	if data || (v.active && !n.inGrace(key, time.Now())) || (!v.active && v.serial != 0 && !member) {
+	if data || (v.active && !n.inGrace(hex.EncodeToString(id[:]), time.Now())) || (!v.active && v.serial != 0 && !member) {
 		return false
 	}
 	if !neighbor {

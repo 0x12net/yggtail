@@ -47,6 +47,9 @@ func (c *crypto) initIdentity(secret ed25519.PrivateKey, identity types.NodeIden
 			return err
 		}
 	}
+	if err := checkSigner(identity); err != nil { // yggtail: refuse an identity that cannot sign.
+		return err
+	}
 	c.identity = identity
 	c.privateKey = append(ed25519.PrivateKey(nil), secret...)
 	id, ok := identity.Suite().ID(identity.PublicBytes())

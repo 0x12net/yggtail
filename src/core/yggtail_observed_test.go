@@ -24,9 +24,12 @@ func TestTLSObservedLinkID(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		in, out := a.GetPeers(), b.GetPeers()
+		// An inbound link reports Up as soon as it exists; its key and link
+		// ID come after the metadata handshake.
+		linked := func(p PeerInfo) bool { return p.Up && len(p.Key) > 0 }
 		up := func(ps []PeerInfo) (n int) {
 			for _, p := range ps {
-				if p.Up {
+				if linked(p) {
 					n++
 				}
 			}
@@ -36,6 +39,9 @@ func TestTLSObservedLinkID(t *testing.T) {
 			ids := map[string]int{}
 			for _, ps := range [][]PeerInfo{in, out} {
 				for _, p := range ps {
+					if !linked(p) {
+						continue
+					}
 					if len(p.LinkID) != 32 {
 						t.Fatalf("tls link without an observed-link ID: %+v", p)
 					}

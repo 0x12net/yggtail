@@ -30,6 +30,9 @@
 //
 // # Locks and the service worker
 //
+// The fields of runtimeNode (node.go) are grouped by how goroutines share
+// them: set once before any reader starts, lock-free (atomics, sync.Map,
+// the push limiter), guarded by n.mu, and the service state under svcMu.
 // n.mu guards the gossip, discovery, NAT, peer cache and admin state: the
 // ext handlers, push acceptance, the tick and the admin handlers take it.
 // It is never held while an external program runs. Firewall, tun and DNS
@@ -48,9 +51,11 @@
 // wait for it either; aclShow waits for the pass in progress, never for
 // n.mu.
 //
-// A pass redoes only what changed or failed: the ACL when the view changed
-// or it failed, tun when it is missing, DNS when the view changed or it
-// failed. A DNS error (port 53 taken) is retried each minute without
+// A pass (syncLocked) redoes only what changed or failed, one function per
+// part: a reported tun fault (takeTunFault), the pending teardown
+// (stopPending), the ACL when the view changed or it failed (syncACL), tun
+// when it is missing (syncTun), then the gate reopens and DNS follows when
+// the view changed or it failed (syncDNS). A DNS error (port 53 taken) is retried each minute without
 // touching the firewall, the gate or conntrack. Whatever closes both closes
 // DNS before tun: `resolvectl revert <tun>` needs the interface.
 //
@@ -101,8 +106,12 @@
 // filters tun by name and would cut the machine off it; a tun left over from
 // a crashed run is accepted). The deny-all table is
 // installed before core and tun and a failure is fatal (section 13, item 6).
-// Then come core with its filters, the listeners, NAT, the ACL, tun when active and DNS, linkmgr, beacons, the ext handler and last the admin API, so
-// the socket appears only when the node can answer.
+// Then come core with its filters, the listeners, NAT, the ACL, tun when
+// active and DNS, linkmgr, beacons, the ext handler and last the admin API,
+// so the socket appears only when the node can answer. Run (run.go) is that
+// list of steps: each step that holds something returns its stop function,
+// which Run defers at once, so a failure at any step undoes exactly the
+// steps before it.
 //
 // Shutdown runs the deferred steps in reverse: the service worker (after
 // its pass in progress), the table monitor, admin API, linkmgr, NAT

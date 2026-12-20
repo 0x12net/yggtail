@@ -69,6 +69,8 @@ type serviceStatus struct {
 //     against reopening the gate (the worker), so the gate opens only for
 //     the view whose policy is installed.
 //   - packets, device, tun, tunFault and status are safe for any goroutine.
+//   - firewall (the pointer) is set once by prepareFirewall and wake once by
+//     startServices, both before any goroutine reads them.
 type services struct {
 	packets            packetGate
 	svcMu, swapMu      sync.Mutex
@@ -234,93 +236,138 @@ func (n *runtimeNode) syncServices() error {
 	n.svcMu.Lock()
 	defer n.svcMu.Unlock()
 	defer n.publishStatus()
-	return n.syncLocked(time.Now())
+	return n.syncLocked(n.now())
 }
 
 // syncLocked is one pass; n.svcMu is held. Each part runs only when its
-// input changed or it failed before, so a DNS error retries only DNS.
+// input changed or it failed before, so a DNS error retries only DNS. The
+// parts run in this order: a tun fault, the pending teardown, the ACL, tun,
+// the packet gate, DNS. A failed ACL or a tun waiting for its retry ends the
+// pass with the gate closed.
 func (n *runtimeNode) syncLocked(now time.Time) error {
 	v := n.view.Load()
+	n.takeTunFault(v, now)
+	if !v.active {
+		n.stopPending()
+	}
+	if !n.syncACL(v, now) {
+		return nil
+	}
+	if ok, err := n.syncTun(v, now); !ok {
+		return err
+	}
+	n.reopen(v)
+	n.syncDNS(v, now)
+	return nil
+}
+
+// takeTunFault takes a failure the tun copies reported and schedules the
+// rebuild; DNS closes since it listens on the address of the vanished tun.
+func (n *runtimeNode) takeTunFault(v *membership, now time.Time) {
 	if p := n.tunFault.Swap(nil); p != nil && v.active {
 		n.log.Errorf("Tun %s failed, rebuilding it within a minute: %s", n.tunName(), *p)
-		n.stopDNS() // it listens on the address of the vanished tun
+		n.stopDNS()
 		n.tunError = (*p).Error()
 		n.retry = now.Add(time.Minute)
 	}
-	if !v.active {
-		// Pending: DNS before tun, tun before the deny-all table below.
+}
+
+// stopPending brings a pending node's DNS and tun down, DNS before tun and
+// both before the deny-all table that syncACL installs.
+func (n *runtimeNode) stopPending() {
+	n.stopDNS()
+	n.stopTun()
+	n.tunError = "" // tun stays down while pending
+}
+
+// syncACL installs the policy of v, or deny-all while pending, when v is not
+// the installed view or the last try failed. It reports false when the
+// policy failed: the node is then closed (DNS and tun down, deny-all) until
+// the retry succeeds, since the previous, possibly wider table is never kept.
+func (n *runtimeNode) syncACL(v *membership, now time.Time) bool {
+	if n.firewall == nil || (n.aclView == v && n.aclError == "") {
+		return true
+	}
+	n.packets.setBlocked(true)
+	var p *acl.Policy
+	var err error
+	if v.active {
+		p, err = acl.Compile(v.manifest)
+	}
+	if err == nil {
+		err = n.firewall.Apply(p)
+	}
+	// Never keep the previous, possibly wider table: close the node until a retry succeeds.
+	if err != nil && v.active {
 		n.stopDNS()
 		n.stopTun()
-		n.tunError = "" // tun stays down while pending
-	}
-	if n.firewall != nil && (n.aclView != v || n.aclError != "") {
-		n.packets.setBlocked(true)
-		var p *acl.Policy
-		var err error
-		if v.active {
-			p, err = acl.Compile(v.manifest)
-		}
-		if err == nil {
-			err = n.firewall.Apply(p)
-		}
-		// Never keep the previous, possibly wider table: close the node until a retry succeeds.
-		if err != nil && v.active {
-			n.stopDNS()
-			n.stopTun()
-			if denyErr := n.firewall.Apply(nil); denyErr != nil {
-				err = fmt.Errorf("%w; deny-all: %v", err, denyErr)
-			}
-		}
-		if err != nil {
-			n.log.Errorln("Applying ACL:", err)
-			n.aclError = err.Error()
-			n.aclView, n.policy = nil, nil
-			n.retry = now.Add(time.Minute)
-			return nil
-		}
-		if n.aclError != "" {
-			n.log.Infoln("ACL applied after an earlier error")
-		}
-		n.aclError = ""
-		n.aclView, n.policy = v, p
-	}
-	if v.active && n.device.Load() == nil {
-		if n.tunError != "" && now.Before(n.retry) {
-			return nil // a failed tun is rebuilt by the retry
-		}
-		if err := n.startTun(n.policy); err != nil {
-			if !n.running {
-				return err // the first start during startup
-			}
-			// After startup (a failed tun, or one an ACL error closed): keep
-			// retrying rather than stopping the node.
-			n.tunError = err.Error()
-			n.log.Errorln("Rebuilding tun:", err)
-			n.retry = now.Add(time.Minute)
-			return nil
-		}
-		if n.tunError != "" {
-			n.log.Infoln("Tun rebuilt after an earlier failure")
-			n.tunError = ""
+		if denyErr := n.firewall.Apply(nil); denyErr != nil {
+			err = fmt.Errorf("%w; deny-all: %v", err, denyErr)
 		}
 	}
-	n.reopen(v)
-	if v.active && n.cfg.DNS.Enabled && (n.resolver == nil || n.dnsView != v || n.dnsError != "") {
-		var err error
-		if n.resolver != nil {
-			err = n.resolver.Update(v.manifest)
-		} else {
-			a := netip.AddrFrom16([16]byte(n.rwc.Address()))
-			n.resolver, err = startResolver(n.cfg.DNS, n.tunName(), n.dir, a, v.manifest, func(s string) { n.log.Warnln("DNS:", s) })
-		}
-		n.dnsError, n.dnsView = "", v
-		if err != nil {
-			n.dnsError, n.dnsView = err.Error(), nil
-			n.retry = now.Add(time.Minute)
-			n.log.Errorln("Configuring DNS:", err)
-		}
+	if err != nil {
+		n.log.Errorln("Applying ACL:", err)
+		n.aclError = err.Error()
+		n.aclView, n.policy = nil, nil
+		n.retry = now.Add(time.Minute)
+		return false
 	}
-	return nil
+	if n.aclError != "" {
+		n.log.Infoln("ACL applied after an earlier error")
+	}
+	n.aclError = ""
+	n.aclView, n.policy = v, p
+	return true
+}
+
+// syncTun creates tun for an active node that has none. It reports false
+// when tun is still missing and the pass ends: the error is returned only
+// for the first start during startup; later failures wait for the retry.
+func (n *runtimeNode) syncTun(v *membership, now time.Time) (bool, error) {
+	if !v.active || n.device.Load() != nil {
+		return true, nil
+	}
+	if n.tunError != "" && now.Before(n.retry) {
+		return false, nil // a failed tun is rebuilt by the retry
+	}
+	if err := n.startTun(n.policy); err != nil {
+		if !n.running {
+			return false, err // the first start during startup
+		}
+		// After startup (a failed tun, or one an ACL error closed): keep
+		// retrying rather than stopping the node.
+		n.tunError = err.Error()
+		n.log.Errorln("Rebuilding tun:", err)
+		n.retry = now.Add(time.Minute)
+		return false, nil
+	}
+	if n.tunError != "" {
+		n.log.Infoln("Tun rebuilt after an earlier failure")
+		n.tunError = ""
+	}
+	return true, nil
+}
+
+// syncDNS starts the resolver of an active node or gives it the zone of v,
+// when v is not the installed zone or the last try failed. A failure is
+// retried each minute without touching the firewall, tun or the gate.
+func (n *runtimeNode) syncDNS(v *membership, now time.Time) {
+	if !v.active || !n.cfg.DNS.Enabled || (n.resolver != nil && n.dnsView == v && n.dnsError == "") {
+		return
+	}
+	var err error
+	if n.resolver != nil {
+		err = n.resolver.Update(v.manifest)
+	} else {
+		a := netip.AddrFrom16([16]byte(n.rwc.Address()))
+		n.resolver, err = startResolver(n.cfg.DNS, n.tunName(), n.dir, a, v.manifest, func(s string) { n.log.Warnln("DNS:", s) })
+	}
+	n.dnsError, n.dnsView = "", v
+	if err != nil {
+		n.dnsError, n.dnsView = err.Error(), nil
+		n.retry = now.Add(time.Minute)
+		n.log.Errorln("Configuring DNS:", err)
+	}
 }
 
 // checkFirewall runs on a table event and on the fallback poll.
@@ -336,9 +383,9 @@ func (n *runtimeNode) checkFirewall() {
 		n.stopDNS()
 		n.stopTun()
 		n.aclError = err.Error()
-		n.lastACLDrift = time.Now().UTC().Format(time.RFC3339)
+		n.lastACLDrift = n.now().UTC().Format(time.RFC3339)
 		n.log.Errorln("Verifying instance firewall:", err)
-		if err := n.syncLocked(time.Now()); err != nil {
+		if err := n.syncLocked(n.now()); err != nil {
 			n.fail(err)
 		}
 	}

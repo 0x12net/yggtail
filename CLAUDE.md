@@ -58,8 +58,10 @@ scripts/            check.sh, status.sh, lint.py, git-hooks/
 - Inner loop: `go test ./src/yt/<pkg>/` (all unit tests take ~5 s).
 - `scripts/check.sh --quick`: gofmt, build, vet, unit tests, lint.
 - `scripts/check.sh`: + golangci-lint, `-race` (~1 min). Before each commit.
-- `scripts/check.sh --full`: + netns bench in Docker (long). Before closing a
-  block. A single scenario: `test/netns/docker.sh -test.run 'TestName'`.
+- Heavy benches (netns, containers, fuzz) run only on the owner's command,
+  never in CI or hooks: `scripts/benches.py` names those the changes call
+  for; `scripts/check.sh --full` adds govulncheck and the whole netns bench.
+  A single scenario: `test/netns/docker.sh -test.run 'TestName'`.
   There is no passwordless sudo; use the Docker runners.
 - `scripts/status.sh`: branch, plan, defects, worktrees.
 - One-time setup: `git config core.hooksPath scripts/git-hooks`.

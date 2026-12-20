@@ -92,7 +92,7 @@ func (c cli) join(o options) error {
 	var key *keys.MLDSA65Identity
 	switch {
 	case i.Key != "" && o.key != "":
-		return usage("--key cannot be combined with an invite containing a key")
+		return usage("--key-file cannot be combined with an invite containing a key")
 	case i.Key != "":
 		seed, err := hex.DecodeString(i.Key)
 		if err != nil {
@@ -104,7 +104,7 @@ func (c cli) join(o options) error {
 			return err
 		}
 	case o.key == "":
-		return usage("the invite has no node key: supply the node's key with --key")
+		return usage("the invite has no node key: supply the node's key with --key-file")
 	default:
 		if key, err = c.loadKey(o.key); err != nil {
 			return err
@@ -203,9 +203,27 @@ func (c cli) startCommands(id string) []string {
 	}
 }
 
+// oldRoots returns the fingerprints of the roots trust.json lists, or nil
+// when it cannot be read: trust reset also repairs a damaged file.
+func oldRoots(path string) []string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var st trust.State
+	if json.Unmarshal(raw, &st) != nil {
+		return nil
+	}
+	fps := []string{}
+	for _, r := range st.RootKeys {
+		fps = append(fps, keys.RootFingerprint(r))
+	}
+	return fps
+}
+
 func (c cli) reset(o options) error {
 	if (o.file == "") == (len(o.roots) == 0) {
-		return usage("supply --manifest or one or more --root IDs")
+		return usage("supply --manifest-file or one or more --root IDs")
 	}
 	id, err := c.instance(o)
 	if err != nil {
@@ -254,8 +272,18 @@ func (c cli) reset(o options) error {
 	if err != nil {
 		return err
 	}
+	old := oldRoots(filepath.Join(dir, "trust.json"))
 	if err = statefile.Write(filepath.Join(dir, "trust.json"), b, 0600); err != nil {
 		return err
 	}
-	return c.print(o, "Trust reset for network "+id, map[string]string{"id": id})
+	fps := make([]string, len(roots))
+	for i, r := range roots {
+		fps[i] = keys.RootFingerprint(r)
+	}
+	before := "unreadable"
+	if old != nil {
+		before = strings.Join(old, ", ")
+	}
+	text := "Trust reset for network " + id + "\nRoot keys before: " + before + "\nRoot keys now:    " + strings.Join(fps, ", ")
+	return c.print(o, text, map[string]any{"id": id, "old_root_fps": old, "root_fps": fps})
 }

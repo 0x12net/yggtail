@@ -111,7 +111,10 @@ func (m *version_metadata) encodeIdentity(identity types.NodeIdentity, password 
 	if identity.Suite().InlineKeySize() != 0 {
 		bs = append(bs, identity.PublicBytes()...)
 	}
-	proof := identity.Sign(metadataIdentityContext(identity.Suite()), hash)
+	proof, err := identity.Sign(metadataIdentityContext(identity.Suite()), hash) // yggtail: signing reports its error.
+	if err != nil {
+		return nil, err
+	}
 	if len(proof) != identity.Suite().SignatureSize() {
 		return nil, ErrHandshakeInvalidProof
 	}

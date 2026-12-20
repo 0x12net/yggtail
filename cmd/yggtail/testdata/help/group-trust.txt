@@ -1,0 +1,8 @@
+Usage: yggtail trust <command> [options]
+
+The trusted root keys of a node.
+
+Commands:
+  trust reset  Replace the trusted root keys of a stopped node
+
+Run yggtail trust <command> --help for the options of a command.

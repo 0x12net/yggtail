@@ -69,7 +69,7 @@ func SignEnvelope(context string, payload []byte, privateKeys ...*keys.MLDSA65Id
 			return nil, errors.New("the same signing key is given twice")
 		}
 		seen[key.IDHex()] = true
-		sig, err := key.SignContext(context, payload)
+		sig, err := key.Sign(context, payload)
 		if err != nil {
 			return nil, err
 		}

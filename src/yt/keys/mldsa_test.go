@@ -61,7 +61,10 @@ func TestMLDSA65Identity(t *testing.T) {
 		t.Fatal("certificate ID")
 	}
 	msg := []byte("session")
-	sig := key.Sign(context, msg)
+	sig, err := key.Sign(context, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(sig) != MLDSA65SignatureSize || !suite.Verify(id, pub, context, msg, sig) {
 		t.Fatal("signature failed")
 	}
@@ -90,7 +93,7 @@ func TestMLDSA65Identity(t *testing.T) {
 			t.Fatal("invalid signature accepted")
 		}
 	}
-	if key.Sign(strings.Repeat("a", 256), msg) != nil {
+	if sig, err := key.Sign(strings.Repeat("a", 256), msg); err == nil || sig != nil {
 		t.Fatal("accepted oversized context")
 	}
 	if !suite.ValidID(types.NodeID{}) {
@@ -120,14 +123,7 @@ func TestMLDSA65PKCS8(t *testing.T) {
 	if err != nil || parsed.ID() != key.ID() || !bytes.Equal(parsed.Seed(), key.Seed()) {
 		t.Fatalf("PKCS#8 round trip: %v", err)
 	}
-	if _, err := Parse(pemKey); err == nil {
-		t.Fatal("legacy Ed25519 parser accepted ML-DSA")
-	}
-	legacy, err := Marshal(ed25519.NewKeyFromSeed(make([]byte, 32)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParseMLDSA65(legacy); err == nil {
+	if _, err := ParseMLDSA65(legacyPEM(t)); err == nil {
 		t.Fatal("ML-DSA parser accepted Ed25519")
 	}
 	other, err := mldsa.GenerateKey(mldsa.MLDSA44())

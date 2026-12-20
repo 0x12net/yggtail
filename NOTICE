@@ -1,0 +1,27 @@
+yggtail
+=======
+
+yggtail is a fork of yggdrasil-go and is distributed under the GNU Lesser
+General Public License, version 3, with the linking exception of the
+yggdrasil-go project. The license text is in the file LICENSE.
+
+Ironwood (Mozilla Public License 2.0)
+-------------------------------------
+
+The directory src/ironwood contains a modified copy of Ironwood, the routing
+and encryption library of Yggdrasil:
+
+    Repository: https://github.com/Arceliar/ironwood
+    Revision:   see src/ironwood/ORIGIN
+    Copyright (c) 2023 The Ironwood Authors. All rights reserved.
+
+Ironwood is licensed under the Mozilla Public License, version 2.0. Its
+license text is in src/ironwood/LICENSE; the packages install it next to this
+file as LICENSE.ironwood. The files of src/ironwood, with the changes yggtail
+made to them, stay under that license.
+
+The source code of every file of this program, including the Ironwood files
+and the changes yggtail made to them, is available from
+https://github.com/0x12net/yggtail (the tag of the installed version, or the
+branch yggtail), and the file src/ironwood/upstream.sha256 lists the digests
+of the unmodified upstream Ironwood files.

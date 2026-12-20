@@ -220,7 +220,7 @@ func TestPushVerdicts(t *testing.T) {
 	n := f.n
 	pad := strings.Repeat("x", manifest.MaxPayload)
 	payload := []byte(`{"pad":"` + pad + `"}`)
-	signature, err := f.root.SignContext(manifest.ManifestContext, payload)
+	signature, err := f.root.Sign(manifest.ManifestContext, payload)
 	if err != nil {
 		t.Fatal(err)
 	}

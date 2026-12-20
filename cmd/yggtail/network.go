@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -104,7 +105,7 @@ func (c cli) offline(cmd string, o options) error {
 		if err != nil {
 			return negative(err)
 		}
-		return c.signSummary(o, m, raw, m.RootKeys)
+		return c.signSummary(o, m, raw, m.RootKeys, "", nil)
 	}
 	sourcePath := filepath.Join(o.dir, "network.hjson")
 	src, err := os.ReadFile(sourcePath)
@@ -129,10 +130,19 @@ func (c cli) offline(cmd string, o options) error {
 		if err != nil {
 			return err
 		}
-		return statefile.Write(sourcePath, src, 0600)
+		if err = statefile.Write(sourcePath, src, 0600); err != nil {
+			return err
+		}
+		return c.printRoots(o, doc.NK("root_keys"))
 	case "net add-node":
 		if o.name == "" || (o.key == "") != o.generate {
 			return usage("supply --name and exactly one of --key or --generate-key")
+		}
+		if err = checkNewNode(doc.NK("nodes"), strings.ToLower(o.name), o.key); err != nil {
+			return err
+		}
+		if o.generate && exists(nodeKeyPath(o.dir, strings.ToLower(o.name))) {
+			return fmt.Errorf("%s already exists, left from an earlier node %s: delete it, or add the node with --key", nodeKeyPath(o.dir, strings.ToLower(o.name)), strings.ToLower(o.name))
 		}
 		if len(o.addresses) > 0 {
 			var head manifest.Manifest
@@ -200,23 +210,29 @@ func (c cli) offline(cmd string, o options) error {
 				return err
 			}
 		}
-		if err = c.sign(o, doc, sourcePath); err != nil {
+		note, removed := "Removed node "+o.name, map[string]any{"removed": o.name, "key": key}
+		if id, err := keys.ParseNodeID(key); err == nil {
+			note += " (" + keys.NodeFingerprint(id) + ")"
+			removed["fp"] = keys.NodeFingerprint(id)
+		}
+		if err = c.sign(o, doc, sourcePath, note, removed); err != nil {
 			return err
 		}
+		fmt.Fprintf(c.stderr, "Run yggtail net publish so the members drop %s; until then they keep the old manifest.\n", o.name)
 		if admin != nil && key != "" && editBootstrap(admin, nil, key) {
 			if err = saveSource(filepath.Join(o.dir, "admin.hjson"), admin); err != nil {
-				return err
+				return c.afterSigned(o, err)
 			}
 		}
 		if err = os.Remove(nodeKeyPath(o.dir, o.name)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return err
+		return c.afterSigned(o, err)
 	case "net sign":
 	default:
 		return fmt.Errorf("unknown net command %q", cmd)
 	}
-	if err = c.sign(o, doc, sourcePath); err != nil {
+	if err = c.sign(o, doc, sourcePath, "", nil); err != nil {
 		if keyFile != "" {
 			os.Remove(keyFile)
 		}
@@ -225,16 +241,40 @@ func (c cli) offline(cmd string, o options) error {
 	if admin != nil && editBootstrap(admin, addresses, "") {
 		// Only after network.signed was written.
 		if err = saveSource(filepath.Join(o.dir, "admin.hjson"), admin); err != nil {
-			return err
+			return c.afterSigned(o, err)
 		}
 	}
 	if cmd == "net add-node" {
 		a, err := readAdmin(o.dir)
 		if err != nil {
-			return err
+			return c.afterSigned(o, err)
 		}
 		if len(a.Bootstrap) == 0 {
 			fmt.Fprintln(c.stderr, "Warning: admin.hjson has no bootstrap addresses; invites will rely on multicast in the LAN. Use --address for reachable nodes or edit admin.hjson")
+		}
+	}
+	return nil
+}
+
+// checkNewNode refuses a node name or key that network.hjson already has,
+// before a key is generated or anything is signed.
+func checkNewNode(nodes *hjson.Node, name, key string) error {
+	if nodes == nil {
+		return nil
+	}
+	for j := 0; j < nodes.Len(); j++ {
+		item := nodes.NI(j)
+		if n := item.NK("name"); n != nil && n.Value == name {
+			return negative(fmt.Errorf("node %s is already in network.hjson: pick another name, or remove it first with yggtail net remove-node --name %s", name, name))
+		}
+		if k := item.NK("key"); key != "" && k != nil {
+			if s, _ := k.Value.(string); strings.EqualFold(s, key) {
+				other := "?"
+				if n := item.NK("name"); n != nil {
+					other, _ = n.Value.(string)
+				}
+				return negative(fmt.Errorf("the key is already in network.hjson as node %s: each node needs its own key", other))
+			}
 		}
 	}
 	return nil
@@ -296,7 +336,7 @@ func (c cli) initNet(o options) error {
 	path := filepath.Join(o.dir, "network.hjson")
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
-			return os.ErrExist
+			return fmt.Errorf("%s already holds a network (%s exists): use another --dir, or edit it and run yggtail net sign", o.dir, path)
 		}
 		return err
 	}
@@ -380,7 +420,23 @@ func editRoots(cmd string, n *hjson.Node, arg string) error {
 	return err
 }
 
-func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
+// printRoots shows the root set that network.hjson now lists; nothing is
+// signed yet.
+func (c cli) printRoots(o options, list *hjson.Node) error {
+	fps := []string{}
+	for j := 0; j < list.Len(); j++ {
+		s, _ := list.NI(j).Value.(string)
+		if id, err := keys.ParseRootID(s); err == nil {
+			fps = append(fps, keys.RootFingerprint(id))
+		}
+	}
+	text := "Root keys in network.hjson: " + strings.Join(fps, ", ") + "\nNot signed yet: sign with yggtail net sign and the root key you choose"
+	return c.print(o, text, map[string]any{"root_fps": fps})
+}
+
+// sign signs doc into network.signed and prints the summary, after note
+// (a line about the change) and with extra in the JSON object.
+func (c cli) sign(o options, doc *hjson.Node, sourcePath, note string, extra map[string]any) error {
 	path := filepath.Join(o.dir, "network.signed")
 	prev, err := readOptional(path)
 	if err != nil {
@@ -436,7 +492,7 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 		}
 	}
 	if !rooted {
-		return negative(errors.New("no signer is in root_keys; pass --root-key with a key listed there"))
+		return negative(errors.New("no signer is in root_keys; pass --root-key-file with a key listed there"))
 	}
 	raw, err := manifest.Sign(m, signers...)
 	if err != nil {
@@ -452,10 +508,10 @@ func (c cli) sign(o options, doc *hjson.Node, sourcePath string) error {
 	for i, signer := range signers {
 		roots[i] = signer.RootID()
 	}
-	return c.signSummary(o, m, raw, roots)
+	return c.signSummary(o, m, raw, roots, note, extra)
 }
 
-func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte, roots []keys.RootID) error {
+func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte, roots []keys.RootID, note string, extra map[string]any) error {
 	e, err := manifest.ParseManifestEnvelope(raw)
 	if err != nil {
 		return err
@@ -468,5 +524,27 @@ func (c cli) signSummary(o options, m *manifest.Manifest, raw []byte, roots []ke
 	for _, id := range signers {
 		fps = append(fps, keys.RootFingerprint(id))
 	}
-	return c.print(o, fmt.Sprintf("Serial %d, signed by %s", m.Network.Serial, strings.Join(fps, ", ")), map[string]any{"serial": m.Network.Serial, "signers": fps})
+	text := fmt.Sprintf("Serial %d, signed by %s", m.Network.Serial, strings.Join(fps, ", "))
+	if note != "" {
+		text = note + "\n" + text
+	}
+	data := map[string]any{"serial": m.Network.Serial, "signers": fps}
+	maps.Copy(data, extra)
+	return c.print(o, text, data)
+}
+
+// afterSigned reports an error of a step after network.signed was written.
+// With --json the summary object is already on stdout, so the error goes to
+// stderr and stdout keeps exactly one JSON value.
+func (c cli) afterSigned(o options, err error) error {
+	if err == nil || !o.json {
+		return err
+	}
+	fmt.Fprintln(c.stderr, err)
+	code := 3
+	var ce cliError
+	if errors.As(err, &ce) {
+		code = ce.code
+	}
+	return cliError{code: code, err: err, shown: true}
 }

@@ -1,0 +1,16 @@
+Usage: yggtail net <command> [options]
+
+Network administration on the admin machine, in the admin working directory (--dir).
+
+Commands:
+  net init                                 Create a network and its root key in the admin directory
+  net add-node                             Add a node to network.hjson and sign
+  net remove-node                          Remove a node from network.hjson and sign
+  net invite                               Write an invite file for a node
+  net sign                                 Sign network.hjson into network.signed
+  net verify [file]                        Verify a signed manifest against its own root keys
+  net publish [file]                       Push the signed manifest to the members
+  net root add <root ID>                   Add a root key to network.hjson (not signed)
+  net root remove <root ID | fingerprint>  Remove a root key from network.hjson (not signed)
+
+Run yggtail net <command> --help for the options of a command.

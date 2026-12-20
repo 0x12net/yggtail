@@ -227,10 +227,10 @@ func TestForwardAndLocalServer(t *testing.T) {
 	if err := s.Update(m); err != nil || len(warnings) != 1 {
 		t.Fatal("repeated warning", warnings, err)
 	}
-	if r := forward(new(wire.Msg).SetQuestion("internet.test.", wire.TypeA), nil); r.Rcode != wire.RcodeServerFailure {
+	if r := forward(new(wire.Msg).SetQuestion("internet.test.", wire.TypeA), nil, &s.health); r.Rcode != wire.RcodeServerFailure {
 		t.Fatal(r)
 	}
-	if localClient(&net.UDPAddr{IP: net.ParseIP("192.0.2.199"), Port: 5050}, s.addr.Addr()) {
+	if s.localClient(&net.UDPAddr{IP: net.ParseIP("192.0.2.199"), Port: 5050}) {
 		t.Fatal("remote query accepted")
 	}
 }

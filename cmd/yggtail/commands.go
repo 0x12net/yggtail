@@ -27,12 +27,15 @@ func systemCLI(out, errout io.Writer) cli {
 type cliError struct {
 	code int
 	err  error
+	// shown marks an error the command already reported in its output
+	// (net publish --json puts it into the summary object).
+	shown bool
 }
 
 func (e cliError) Unwrap() error { return e.err }
 func (e cliError) Error() string { return e.err.Error() }
-func usage(s string) error       { return cliError{2, errors.New(s)} }
-func negative(err error) error   { return cliError{1, err} }
+func usage(s string) error       { return cliError{code: 2, err: errors.New(s)} }
+func negative(err error) error   { return cliError{code: 1, err: err} }
 
 type options struct {
 	dir, id, domain, out, key, name, tags, file, passFile string
@@ -42,20 +45,28 @@ type options struct {
 	require                                               int
 }
 
-func parseOptions(command string, args []string, w io.Writer) (options, error) {
-	var o options
+// commandFlags defines the options of a command on o; the parser and the
+// help text both use it.
+func commandFlags(command string, o *options) *flag.FlagSet {
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
-	f.SetOutput(w)
-	if strings.HasPrefix(command, "net ") {
-		f.StringVar(&o.dir, "dir", ".", "admin working directory")
+	f.SetOutput(io.Discard)
+	f.Usage = func() {}
+	if command == "help" {
+		return f
 	}
-	f.BoolVar(&o.json, "json", false, "print JSON")
+	if strings.HasPrefix(command, "net ") {
+		f.StringVar(&o.dir, "dir", ".", "admin working `directory`")
+	}
+	// The daemon logs as text; --json there would be accepted and ignored.
+	if command != "run" {
+		f.BoolVar(&o.json, "json", false, "print JSON, errors included")
+	}
 	switch command {
-	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "dns restore", "trust reset", "net init", "net publish":
+	case "run", "status", "peers", "nodes", "connect", "acl show", "acl check", "dns restore", "trust reset", "net init", "net publish", "config check":
 		f.StringVar(&o.id, "id", "", "network ID")
 	}
 	if command == "join" || command == "net invite" {
-		f.StringVar(&o.passFile, "passphrase-file", "", "invite passphrase file")
+		f.StringVar(&o.passFile, "passphrase-file", "", "invite passphrase `file`")
 	}
 	if command == "net add-node" {
 		f.BoolVar(&o.generate, "generate-key", false, "generate the node key into keys/<name>.key")
@@ -64,40 +75,48 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		f.BoolVar(&o.force, "force", false, "use network.signed although network.hjson has unsigned edits")
 	}
 	if command == "run" || command == "net invite" {
-		f.Func("bootstrap", "bootstrap URI", func(s string) error { o.hints = append(o.hints, s); return nil })
+		f.Func("bootstrap", "bootstrap `URI`, repeatable", func(s string) error { o.hints = append(o.hints, s); return nil })
 	}
 	switch command {
 	case "net init":
 		f.StringVar(&o.domain, "base-domain", "", "network DNS domain")
 	case "keygen":
-		f.StringVar(&o.out, "out", "node.key", "private key file (default root.key with --root)")
-		f.BoolVar(&o.root, "root", false, "generate an ML-DSA-65 root identity (default root.key)")
+		f.StringVar(&o.out, "out", "node.key", "private key `file` (default root.key with --for-root)")
+		f.BoolVar(&o.root, "for-root", false, "generate an ML-DSA-65 root key instead of a node key")
 	case "net invite":
-		f.StringVar(&o.out, "out", "", "invite file (default <name>.invite)")
+		f.StringVar(&o.out, "out", "", "invite `file` (default <name>.invite in --dir)")
 	case "net sign", "net add-node", "net remove-node":
-		f.Func("root-key", "root key file", func(s string) error { o.roots = append(o.roots, s); return nil })
+		f.Func("root-key-file", "root key `file` to sign with, repeatable (default root.key)", func(s string) error { o.roots = append(o.roots, s); return nil })
 	}
 	switch command {
 	case "net add-node", "net remove-node", "net invite":
 		f.StringVar(&o.name, "name", "", "node name")
 		if command == "net add-node" {
-			f.Func("address", "where the node can be dialed: host, host:port or a quic:// or tls:// URI", func(s string) error { o.addresses = append(o.addresses, s); return nil })
+			f.Func("address", "where the node can be dialed: `host`, host:port or a quic:// or tls:// URI, repeatable", func(s string) error { o.addresses = append(o.addresses, s); return nil })
 			f.StringVar(&o.key, "key", "", "node ID")
 			f.StringVar(&o.tags, "tags", "", "comma-separated tags")
 		}
 	case "join":
-		f.StringVar(&o.key, "key", "", "existing private key file")
+		f.StringVar(&o.key, "key-file", "", "node key `file`, when the invite carries no key")
 	case "trust reset":
-		f.StringVar(&o.file, "manifest", "", "local signed manifest")
-		f.Func("root", "full trusted root ID", func(s string) error { o.roots = append(o.roots, s); return nil })
+		f.StringVar(&o.file, "manifest-file", "", "signed manifest `file` to take the roots, manifest and floor from")
+		f.Func("root", "full trusted root `ID`, repeatable", func(s string) error { o.roots = append(o.roots, s); return nil })
 	case "net publish":
 		f.BoolVar(&o.local, "local", false, "publish through the node running on this machine")
 		f.BoolVar(&o.wait, "wait", false, "with --local, wait for propagation")
-		f.Func("to", "member URI with ?key= to push to, instead of admin.hjson", func(s string) error { o.to = append(o.to, s); return nil })
+		f.Func("to", "member `URI` with ?key= to push to instead of admin.hjson, repeatable", func(s string) error { o.to = append(o.to, s); return nil })
 		f.IntVar(&o.require, "require", 0, "succeed when this many destinations accepted (default: all)")
 	case "connect":
 		f.BoolVar(&o.forget, "forget", false, "remove the bootstrap hint")
+	case "config check":
+		f.StringVar(&o.file, "file", "", "config `file`")
 	}
+	return f
+}
+
+func parseOptions(command string, args []string) (options, error) {
+	var o options
+	f := commandFlags(command, &o)
 	// Allow options on either side of a positional argument.
 	var flags []string
 	for len(args) > 0 {
@@ -125,7 +144,10 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 		}
 	}
 	if err := f.Parse(flags); err != nil {
-		return o, cliError{2, err}
+		if errors.Is(err, flag.ErrHelp) {
+			return o, err
+		}
+		return o, cliError{code: 2, err: fmt.Errorf("%w; run yggtail %s --help for the options", err, command)}
 	}
 	if command == "keygen" && o.root {
 		outSpecified := false
@@ -171,7 +193,7 @@ func parseOptions(command string, args []string, w io.Writer) (options, error) {
 }
 
 func (c cli) command(cmd string, args []string) int {
-	o, err := parseOptions(cmd, args, c.stderr)
+	o, err := parseOptions(cmd, args)
 	if err == nil {
 		switch cmd {
 		case "keygen":
@@ -192,6 +214,8 @@ func (c cli) command(cmd string, args []string) int {
 			}
 		case "status", "peers", "nodes", "connect", "acl show", "acl check":
 			err = c.online(cmd, o)
+		case "config default", "config check":
+			err = c.configCommand(cmd, o)
 		default:
 			err = c.offline(cmd, o)
 		}
@@ -200,17 +224,40 @@ func (c cli) command(cmd string, args []string) int {
 		return 0
 	}
 	if errors.Is(err, flag.ErrHelp) {
+		help, _ := findCommand(cmd)
+		printCommandHelp(c.stdout, help)
 		return 0
 	}
 	if errors.Is(err, errDenied) {
 		return 1
 	}
-	fmt.Fprintln(c.stderr, err)
+	code := 3
 	var ce cliError
 	if errors.As(err, &ce) {
-		return ce.code
+		code = ce.code
 	}
-	return 3
+	switch {
+	case ce.shown:
+	case o.json || (cmd != "run" && wantsJSON(args)):
+		// Scripts read one JSON value from stdout, also on failure.
+		_ = json.NewEncoder(c.stdout).Encode(map[string]any{"error": err.Error(), "code": code})
+	default:
+		fmt.Fprintln(c.stderr, err)
+	}
+	return code
+}
+
+// wantsJSON finds --json in arguments that did not parse.
+func wantsJSON(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--json" || a == "-json" || a == "--json=true" || a == "-json=true" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c cli) print(o options, text string, data any) error {
@@ -225,7 +272,7 @@ func (c cli) instance(o options) (string, error) {
 	if o.id != "" {
 		return o.id, nil
 	}
-	return instanceID(c.state)
+	return instanceID(c.state, filepath.Join(c.run, "yggtail"))
 }
 
 func readOptional(path string) ([]byte, error) {

@@ -38,14 +38,22 @@
 // with a warning, because they would loop. A query goes over UDP, is retried
 // over TCP on truncation, with a 2 s timeout per server (section 13); servers
 // are tried in turn and SERVFAIL comes back when all fail or the list is
-// empty. There is no cache: systemd-resolved or the client caches.
+// empty. A server that did not answer (timeout or no connection) goes after
+// the others for 30 s, so a dead first server delays one query instead of
+// every query; an answer, even SERVFAIL, clears the hold, and when every
+// server is held all are tried in list order (section 15, item 170). There
+// is no answer cache: systemd-resolved or the client caches.
 //
 // # Never an open resolver
 //
 // The resolver forwards, so it answers only queries whose source is an
 // address of this machine (loopback or any local interface address) and
 // silently drops the rest. The resolver's own address, the usual source, is
-// checked before listing the interface addresses. The check is in the
+// checked before listing the interface addresses. A listing is reused for
+// 2 s only to refuse: a flood of foreign queries costs one listing per 2 s,
+// while an address the listing has is admitted only after a fresh listing
+// still has it. A removed address is refused at once and a new one is
+// admitted within 2 s (section 15, item 171). The check is in the
 // server itself, so it holds with firewall "none"; package acl additionally
 // closes the port to the network (section 13).
 //

@@ -73,11 +73,11 @@ done
 first=$(serial)
 cp "$work/admin/network.signed" "$work/pub1/first.signed"
 invite_for admin pub1 "$work/pub1/pub1.invite"
-node pub1 join "$work/pub1/pub1.invite" --key "$work/pub1/node.key" --passphrase-file "$pass"
+node pub1 join "$work/pub1/pub1.invite" --key-file "$work/pub1/node.key" --passphrase-file "$pass"
 start pub1
 for n in a1 a2 b1; do
     invite_for admin "$n" "$work/$n/$n.invite" --bootstrap tls://203.0.113.10:23235
-    node "$n" join "$work/$n/$n.invite" --key "$work/$n/node.key" --passphrase-file "$pass"
+    node "$n" join "$work/$n/$n.invite" --key-file "$work/$n/node.key" --passphrase-file "$pass"
     start "$n"
 done
 await_state active "$first" "${nodes[@]}"
@@ -112,10 +112,10 @@ for n in "${nodes[@]}"; do
     admin2 add-node --name "$n" --key "$key2"
 done
 invite_for admin2 pub1 "$work/pub1/second.invite"
-node pub1 join "$work/pub1/second.invite" --key "$work/pub1/node2.key" --passphrase-file "$pass"
+node pub1 join "$work/pub1/second.invite" --key-file "$work/pub1/node2.key" --passphrase-file "$pass"
 for n in a1 a2 b1; do
     invite_for admin2 "$n" "$work/$n/second.invite" --bootstrap tls://203.0.113.10:$((0x5af6))
-    node "$n" join "$work/$n/second.invite" --key "$work/$n/node2.key" --passphrase-file "$pass"
+    node "$n" join "$work/$n/second.invite" --key-file "$work/$n/node2.key" --passphrase-file "$pass"
 done
 for n in "${nodes[@]}"; do
     printf '%s\n' '{"firewall":"nftables","log_level":"debug","dns":{"enabled":false}}' > "$work/$n/etc/yggtail/$second/config.hjson"
@@ -196,13 +196,13 @@ ip netns exec "$prefix-a1" ping -6 -n -i .3 "${addr[b1]}" > "$work/rotation.log"
 ping_pid=$!
 pids+=("$ping_pid")
 oldroot=$(jq -er '.sigs[0].key' "$work/admin/network.signed")
-newroot=$("$bin" keygen --root --out "$work/admin/new.key" --json | jq -er .key)
+newroot=$("$bin" keygen --for-root --out "$work/admin/new.key" --json | jq -er .key)
 admin root add "$newroot"
 admin sign
 publish a2
 await_state active "$(serial)" "${nodes[@]}"
 admin root remove "$oldroot"
-admin sign --root-key "$work/admin/new.key"
+admin sign --root-key-file "$work/admin/new.key"
 publish b1
 await_state active "$(serial)" "${nodes[@]}"
 kill -INT "$ping_pid"
@@ -210,7 +210,7 @@ wait "$ping_pid"
 grep -Eq ', 0(\.0+)?% packet loss' "$work/rotation.log"
 unset 'pids[-1]'
 
-admin remove-node --name b1 --root-key "$work/admin/new.key"
+admin remove-node --name b1 --root-key-file "$work/admin/new.key"
 publish a1
 revoked=$(serial)
 await_state pending "$revoked" b1
@@ -221,7 +221,7 @@ if node pub1 net publish --local "$work/pub1/first.signed" >"$work/rollback.log"
 fi
 # Prove rollback rejection by serial with a manifest signed by the current root.
 cp "$work/a1/update.signed" "$work/pub1/before-add.signed"
-admin add-node --name b1 --key "${pub[b1]}" --root-key "$work/admin/new.key"
+admin add-node --name b1 --key "${pub[b1]}" --root-key-file "$work/admin/new.key"
 publish pub1
 await_state active "$(serial)" "${nodes[@]}"
 if node pub1 net publish --local "$work/pub1/before-add.signed" >"$work/rollback.log" 2>&1; then

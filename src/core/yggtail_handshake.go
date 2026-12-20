@@ -149,7 +149,10 @@ func (l *links) authenticate(conn *linkConn, inbound bool, ours, theirs *version
 			return err
 		}
 	}
-	proof := l.core.identity.Sign(context, linkProofMessageContext(context, role, binding, dialer, listener))
+	proof, err := l.core.identity.Sign(context, linkProofMessageContext(context, role, binding, dialer, listener))
+	if err != nil {
+		return fmt.Errorf("sign handshake proof: %w", err)
+	}
 	if len(proof) != suite.SignatureSize() {
 		return ErrHandshakeInvalidProof
 	}

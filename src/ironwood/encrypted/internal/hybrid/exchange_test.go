@@ -3,6 +3,7 @@ package hybrid
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"testing"
 	"time"
 
@@ -69,5 +70,33 @@ func TestExchange(t *testing.T) {
 	}
 	if _, err := AcceptReply(h, i.Suite(), init, reply, e); err == nil {
 		t.Fatal("accepted reply after disposal")
+	}
+}
+
+// failingSigner is a key whose signer fails, like an ML-DSA key asked for an oversized context.
+type failingSigner struct{ *types.Ed25519Identity }
+
+func (failingSigner) Sign(string, []byte) ([]byte, error) { return nil, errors.New("cannot sign") }
+
+func TestExchangeReportsSignError(t *testing.T) {
+	identity := func(seed byte) *types.Ed25519Identity {
+		key, err := types.NewEd25519Identity(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	i, r := identity(1), identity(2)
+	h := Header{Initiator: types.NodeID(i.PublicBytes()), Responder: types.NodeID(r.PublicBytes()), Attempt: EpochID{1}}
+	cookie := NewCookieService().Answer(time.Unix(1000, 0), h.Responder, h.Initiator, h.Probe(), nil, nil)
+	if init, _, err := MakeInit(h, failingSigner{i}, cookie[headerSize:]); err == nil || init != nil {
+		t.Fatal("init without a signature")
+	}
+	init, _, err := MakeInit(h, i, cookie[headerSize:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply, _, err := MakeReply(h, failingSigner{r}, init); err == nil || reply != nil {
+		t.Fatal("reply without a signature")
 	}
 }

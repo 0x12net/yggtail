@@ -296,12 +296,13 @@ func (c cli) netInvite(o options) error {
 	if len(i.Bootstrap) == 0 {
 		fmt.Fprintln(c.stderr, "Warning: the invite has no bootstrap addresses; the node will find other members only via multicast in the LAN")
 	}
-	if !strings.Contains(strings.Join(i.Bootstrap, " "), "?key=") {
+	// The first node has no member to learn its key from: nothing to publish.
+	if len(m.Nodes) > 1 && !strings.Contains(strings.Join(i.Bootstrap, " "), "?key=") {
 		fmt.Fprintln(c.stderr, "No bootstrap address pins a member key: after the node joins, run yggtail net publish --to <member URI with ?key=>, or yggtail net publish --local on a member, so the network learns its key")
 	}
 	fmt.Fprintln(c.stderr, "Send the passphrase over a different channel than the invite file.")
 	if i.Key == "" {
-		fmt.Fprintf(c.stderr, "The invite has no node key: the node joins with yggtail join %s --key <its node.key>\n", filepath.Base(out))
+		fmt.Fprintf(c.stderr, "The invite has no node key: the node joins with yggtail join %s --key-file <its node.key>\n", filepath.Base(out))
 	}
 	return c.print(o, "Wrote "+out, map[string]any{"file": out, "name": name, "key": i.Key != ""})
 }

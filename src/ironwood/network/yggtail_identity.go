@@ -1,6 +1,10 @@
 package network
 
-import "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
+import (
+	"fmt"
+
+	"github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
+)
 
 const (
 	parentContext = "yggtail-tree-parent-v1"
@@ -13,8 +17,25 @@ func WithIdentity(identity types.NodeIdentity) Option {
 	return func(c *config) { c.identity = identity }
 }
 
+// checkSigner signs once under each context of the router, so a key that
+// cannot sign fails construction instead of sending empty proofs.
+func checkSigner(identity types.NodeIdentity) error {
+	for _, context := range []string{parentContext, childContext, pathContext} {
+		if _, err := identity.Sign(context, nil); err != nil {
+			return fmt.Errorf("identity cannot sign %s: %w", context, err)
+		}
+	}
+	return nil
+}
+
+// sign signs under one of the fixed contexts that checkSigner tried at
+// construction; the router has no error path for its announcements, so a
+// later failure is a broken identity and panics.
 func (c *crypto) sign(context string, message []byte) signature {
-	sig := c.identity.Sign(context, message)
+	sig, err := c.identity.Sign(context, message)
+	if err != nil {
+		panic(fmt.Sprintf("ironwood: sign %s: %v", context, err))
+	}
 	if c.identity.Suite().InlineKeySize() == 0 {
 		return signature(sig)
 	}

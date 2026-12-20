@@ -12,7 +12,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 )
 
-func signed(t *testing.T, id string, root *keys.MLDSA65Identity, node *keys.MLDSA65Identity) []byte {
+func signed(t testing.TB, id string, root *keys.MLDSA65Identity, node *keys.MLDSA65Identity) []byte {
 	t.Helper()
 	all := []string{"*"}
 	m := &manifest.Manifest{V: manifest.Version, Network: manifest.Network{ID: id, BaseDomain: "test.lab", Serial: 1}, RootKeys: []keys.RootID{root.RootID()},
@@ -24,7 +24,7 @@ func signed(t *testing.T, id string, root *keys.MLDSA65Identity, node *keys.MLDS
 	return raw
 }
 
-func generate(t *testing.T) *keys.MLDSA65Identity {
+func generate(t testing.TB) *keys.MLDSA65Identity {
 	t.Helper()
 	k, err := keys.GenerateMLDSA65()
 	if err != nil {
@@ -33,7 +33,7 @@ func generate(t *testing.T) *keys.MLDSA65Identity {
 	return k
 }
 
-func generateRoot(t *testing.T) *keys.MLDSA65Identity {
+func generateRoot(t testing.TB) *keys.MLDSA65Identity {
 	t.Helper()
 	k, err := keys.GenerateMLDSA65()
 	if err != nil {
