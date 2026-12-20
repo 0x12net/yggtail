@@ -21,6 +21,10 @@ jobs:
           go-version-file: "go.mod"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          # The one place for the version: scripts/check.sh warns when the
+          # local golangci-lint differs. Bump it in a commit of its own.
+          version: v2.16.0
 
   codeql:
     name: Analyse

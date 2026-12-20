@@ -29,7 +29,7 @@ why, keep the entry so it is not proposed again).
 
 ---
 
-## IDEA-07 [ ] Re-register split DNS after systemd-resolved restarts (2026-12-18)
+## IDEA-07 [-] Re-register split DNS after systemd-resolved restarts (2026-12-18)
 - problem: since task 18.17 the 30 s ticker retries a failed registration,
   but when systemd-resolved itself restarts its per-link settings may be
   lost while the node still counts as registered (`registered` in
@@ -39,7 +39,11 @@ why, keep the entry so it is not proposed again).
   setting is gone; first reproduce it in `test/resolved`.
 - cost / risk: small; one more `resolvectl` call per 30 s. No invariant at
   stake (invariant 29 is about the resolver's own answers).
-- decision:
+- decision: accepted by the owner on 2026-12-20 if a bench reproduces it;
+  task 20.3 did not: on systemd 252 (Debian 12) `systemctl restart
+  systemd-resolved` keeps the link's DNS server and `~mesh.test` routing
+  domain, because resolved restores its per-link settings itself. Not
+  needed; `test/init/sandbox.sh` keeps the restart as a regression step.
 
 ## IDEA-06 [+] The listener proves its key only after the dialer did (2026-12-18)
 - problem: task 18.6 applies `KeyFilter` to the claimed key before the
@@ -62,7 +66,7 @@ why, keep the entry so it is not proposed again).
   is verified before `KeyFilter`, so a bad proof and a refused claim also
   take the same time).
 
-## IDEA-05 [ ] Manifest exchange at the link level (2026-12-10)
+## IDEA-05 [-] Manifest exchange at the link level (2026-12-10)
 - problem: manifest gossip between two neighbors uses ext messages over
   ironwood (spec 6.2), and ironwood looks up the path along the spanning tree
   (`_sendMulticast` in its `network/bloomfilter.go`), not over the direct
@@ -80,7 +84,10 @@ why, keep the entry so it is not proposed again).
   `pending`, the 10 s grace, "only on request" and size and rate limits
   (invariants 1, 5, 12, 13) must hold on the new path. Overlaps with the
   chunked transfer of task 16.7. Reproduce the delay on the bench first.
-- decision:
+- decision: rejected by the owner on 2026-12-20: the removing manifest already
+  arrives by `net publish` over a push connection of its own (section 13
+  item 10), so a faster gossip path alone does not pay for a new wire
+  message and a larger difference from upstream.
 
 ## IDEA-04 [ ] Userspace mode (2026-12-06)
 - problem: a node needs root, `/dev/net/tun` and nftables; it cannot run in
@@ -147,9 +154,9 @@ why, keep the entry so it is not proposed again).
   loopback, the host's own, multicast, link-local, overlay or
   `169.254.0.0/16` addresses. Reverses the owner's 2026-12-06 choice of
   both modes and an own RA sender.
-- decision:
+- decision: kept as an idea by the owner on 2026-12-20; not scheduled.
 
-## IDEA-01 [ ] Pin the golangci-lint version in CI (2026-12-05)
+## IDEA-01 [+] Pin the golangci-lint version in CI (2026-12-05)
 - problem: `.github/workflows/ci.yml` runs golangci-lint-action without
   `version:`, so CI takes the latest release (2.15.0) while
   `scripts/check.sh` uses whatever is installed locally (2.13.1). The newer
@@ -160,4 +167,4 @@ why, keep the entry so it is not proposed again).
   the local binary differs); bump both together.
 - cost / risk: two lines plus a version check; lint upgrades become
   deliberate commits. No security invariants involved.
-- decision:
+- decision: accepted by the owner on 2026-12-20, task 20.2.

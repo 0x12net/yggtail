@@ -70,6 +70,17 @@ wait_for '"listen":"\[[0-9a-f:]+\]:53"'
 if test "$kind" = systemd; then
     wait_for '"registered":true'
     resolvectl domain "yggtail-$id" | grep -q 'mesh\.test'
+    # IDEA-07: a restart of systemd-resolved keeps the split DNS (resolved
+    # restores its per-link settings); the node's 30 s ticker stays the
+    # fallback, so allow 35 s.
+    dns_server=$(resolvectl dns "yggtail-$id")
+    systemctl restart systemd-resolved
+    for _ in $(seq 1 350); do
+        if resolvectl domain "yggtail-$id" 2>/dev/null | grep -q 'mesh\.test'; then break; fi
+        sleep 0.1
+    done
+    resolvectl domain "yggtail-$id" | grep -q 'mesh\.test'
+    test "$(resolvectl dns "yggtail-$id")" = "$dns_server"
     systemd-analyze security --no-pager "yggtail@$id.service"
 fi
 

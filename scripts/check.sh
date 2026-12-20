@@ -30,6 +30,12 @@ python3 scripts/lint.py
 
 if [ "$mode" != "--quick" ]; then
     if command -v golangci-lint >/dev/null; then
+        # CI pins the version; another release may judge the code differently.
+        pinned=$(sed -n 's/^ *version: *\(v[0-9][0-9.]*\) *$/\1/p' .github/workflows/ci.yml | head -n 1)
+        installed=$(golangci-lint version 2>/dev/null | sed -n 's/.* version \([0-9][0-9.]*\) .*/v\1/p')
+        if [ "$installed" != "$pinned" ]; then
+            echo "check: warning: golangci-lint ${installed:-of unknown version} differs from $pinned pinned in .github/workflows/ci.yml" >&2
+        fi
         golangci-lint run ./...
     else
         echo "check: golangci-lint not installed, skipped" >&2

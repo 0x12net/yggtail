@@ -13,10 +13,6 @@ No block is open.
 
 Not scheduled. A candidate becomes a task only by the owner's decision.
 
-- Simplification review (proposed 2026-12-19, waiting for the owner's
-  decision): a table of mechanisms (NAT traversal, two transports, three
-  init systems, two system DNS modes, LAN discovery, each limiter) with
-  their size and the threat each answers, for the owner to strike out.
 - Audit 2026-12-18, not scheduled:
   - CLI: `version` command and build stamping (package versions come from
     upstream tags), help with descriptions, errors that name the next step,
