@@ -16,22 +16,25 @@ Format:
 
 ---
 
-## D-30 [ ] acl, test: `TestACLExamplesOnWire` is never run by any runner
+## D-30 [x] acl, test: `TestACLExamplesOnWire` is never run by any runner
 - found: 2026-12-20, task 23.11 | repro: `test/netns/docker.sh` builds only `./test/netns` (`go test -c -tags netns ./test/netns`), so the scenario in `src/yt/acl/netns_test.go` runs only by hand in the netns image
 - expected / actual: the acl `doc.go` says it runs through the netns bench / no runner, CI or `scripts/benches.py` line runs it; task 23.11 ran it by hand (pass).
+- fix: task 24.2, netns scenario TestACLExamplesOnWire (test/netns/acl_examples_test.go)
 
 ## D-29 [x] node: a subnet router refuses to restart because of its own LAN route
 - found: 2026-12-20, task 23.2 | repro: a node with `<subnet>::1/64 dev lan0` (usage 8.7) restarts; `checkRoute` sees a route inside fd<id>::/32 that is not on tun
 - expected / actual: the node's own subnet routed to a LAN is no conflict / the start is refused with a prefix conflict.
 - fix: task 23.2 and 23.11 (exempt only with `subnet.interfaces` set), TestMeshRouteConflicts
 
-## D-28 [ ] trust: a floor manifest signed only outside its own `root_keys` cannot be restored
+## D-28 [-] trust: a floor manifest signed only outside its own `root_keys` cannot be restored
 - found: 2026-12-20, review of task 23.5 | repro: not reproduced, by reading `newer`/`accept` in `src/yt/trust/trust.go`; accept a manifest with `root_keys: {b}` signed only by the then-trusted `a` (allowed by section 15 item 119), then damage the stored envelope
 - expected / actual: any trusted envelope of the floor's payload restores the node / restoring needs a signature from a root in the floor's own `root_keys`, so no envelope of that payload does and only `trust reset --manifest-file` recovers it.
+- won't fix: owner's decision 2026-12-20; a damaged `trust.json` is recovered with `trust reset --manifest-file` by design, and a hand-off signed only by an outgoing root is a rare rotation step.
 
-## D-27 [ ] node, linkmgr: a punch probe that ends can cancel linkmgr's call to the same member
+## D-27 [x] node, linkmgr: a punch probe that ends can cancel linkmgr's call to the same member
 - found: 2026-12-20, review of task 23.10 | repro: not reproduced, by reading `probePeer` in `src/yt/node/nat.go` and `RemoveCall`; the probe's call fails, linkmgr dials the same member on the same URI (same pin), the probe times out and removes the call
 - expected / actual: ending a probe removes only the probe's own call / `RemoveCall` matches by URI and pin set, not by caller, so linkmgr's call to that member is closed and its endpoint backed off. Only links to the same member are affected (not D-25). A per-call token returned by `CallPeer` would fix it.
+- fix: task 24.1, TestRemoveCallSamePin, TestRemoveCallStaleID, TestCancelKeepsSamePinCall, TestAlreadyConfiguredKeepsNoAttempt, TestProbeRemovesOnlyItsCalls
 
 ## D-26 [x] acl: forwarding into tun takes a subnet source from any interface
 - found: 2026-12-20, review of the audit (block 23) | repro: by reading the forward chain in `src/yt/acl/testdata/active.nft` (`iifname != tun oifname tun ip6 saddr != <subnet> drop`); on a subnet router with forwarding on, a host on the uplink segment sends a frame to the router's MAC with a member as destination and a source inside the router's /64

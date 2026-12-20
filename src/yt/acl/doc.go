@@ -109,7 +109,8 @@
 //
 //	UPDATE_GOLDEN=1 go test ./src/yt/acl/ -run TestNftGolden
 //
-// TestACLExamplesOnWire (build tag netns, run through the netns bench)
-// installs the real tables in network namespaces and checks the example
-// rules on the wire, including forwarding into a subnet.
+// TestACLExamplesOnWire (build tag netns) installs the real tables in network namespaces and checks the example
+// rules on the wire, including forwarding into a subnet. The netns bench
+// runs it through its scenario of the same name, which runs this package's
+// test binary: test/netns/docker.sh -test.run '^TestACLExamplesOnWire$'.
 package acl

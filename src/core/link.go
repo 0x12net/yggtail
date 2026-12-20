@@ -68,7 +68,8 @@ type link struct {
 	kick      chan struct{}      // Attempt to reconnect now, if backing off
 	linkType  linkType           // Type of link, i.e. outbound/inbound, persistent/ephemeral
 	linkProto string             // Protocol carrier of link, e.g. TCP, AWDL
-	pins      string             // yggtail: the call's ?key= pins, matched by RemoveCall.
+	pins      string             // yggtail: the call's ?key= pins, matched by RemovePinnedCall.
+	call      CallID             // yggtail: the id Call returned, matched by RemoveCall.
 	// The remaining fields can only be modified safely from within the links actor
 	_conn    *linkConn // Connected link, if any, nil if not connected
 	_err     error     // Last error on the connection, if any
@@ -165,7 +166,7 @@ const ErrLinkSNINotSupported = linkError("SNI not supported on this link type")
 const ErrLinkNoSuitableIPs = linkError("peer has no suitable addresses")
 const ErrLinkToSelf = linkError("node cannot connect to self")
 
-func (l *links) add(u *url.URL, sintf string, linkType linkType) error {
+func (l *links) addCall(u *url.URL, sintf string, linkType linkType, call CallID) error { // yggtail: Call's id (yggtail_calls.go).
 	if _, err := l.dialerFor(u); err != nil {
 		return err
 	}
@@ -258,7 +259,8 @@ func (l *links) add(u *url.URL, sintf string, linkType linkType) error {
 			linkType:  linkType,
 			linkProto: strings.ToUpper(u.Scheme),
 			kick:      make(chan struct{}),
-			pins:      pinSet(options.pinnedEd25519Keys), // yggtail: RemoveCall removes only this call.
+			pins:      pinSet(options.pinnedEd25519Keys), // yggtail: RemovePinnedCall matches these pins.
+			call:      call,                              // yggtail: RemoveCall removes only this call.
 		}
 		state.ctx, state.cancel = context.WithCancel(l.core.ctx)
 

@@ -50,12 +50,15 @@
 // inside our own prefixes, then quic, then tls after a short head start for
 // quic. The first authenticated link wins and the other attempts are
 // cancelled. Every dial to a member carries ?key= so core
-// rejects any other key (key pinning). The manager removes a call only with
-// core's RemoveCall and the call's pin, never by transport URI alone: a
-// member may list another member's endpoint, and once the pinned call fails,
-// another caller (a punch probe, a beacon) may link to that member on the
-// same URI (D-25). A cancelled attempt uses its own dial URI; a duplicate or
-// idle link uses its member's key, or no pin for a bootstrap hint without one. Each endpoint backs off exponentially
+// rejects any other key (key pinning). The manager never removes a link by
+// transport URI alone: a member may list another member's endpoint, and once
+// a call fails, another caller (a punch probe, a beacon) may link on the same
+// URI, to that member or to the same key the call was pinned to (D-25,
+// D-27). A cancelled attempt removes only its own call, by the id core's
+// Call returned for it; a dial refused with ErrLinkAlreadyConfigured gets no
+// id and keeps no attempt, since the link is another caller's. A duplicate
+// or idle link is closed whoever made it, with RemovePinnedCall and its
+// member's key, or no pin for a bootstrap hint without one. Each endpoint backs off exponentially
 // after failures up to minutes; the counters persist in peers.cache through
 // [Manager.DialCache]. A global cap on parallel attempts bounds the work a large
 // or hostile record can cause.

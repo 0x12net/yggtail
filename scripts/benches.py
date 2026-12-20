@@ -17,7 +17,7 @@ import sys
 # the whole netns bench. Longer prefixes are listed before shorter ones only
 # for reading; every matching prefix counts.
 ACL = ["TestACLRevocation", "TestACLInterfaceBinding", "TestACLForwardSpoof", "TestDNSAndACL",
-       "TestMeshPrefixPinned"]
+       "TestMeshPrefixPinned", "TestACLExamplesOnWire"]
 LINKS = ["TestBlindLAN", "TestEndpointDiscovery", "TestNATTraversal", "TestFailoverSessions"]
 MANIFEST = ["TestManifestNetwork", "TestManifestPush", "TestLargeManifestTransfer",
             "TestTreeRootMembershipCatchup"]

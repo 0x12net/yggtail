@@ -23,11 +23,16 @@ import (
 type Core interface {
 	GetPeers() []core.PeerInfo
 	GetSessions() []core.SessionInfo
-	CallPeer(*url.URL, string) error
-	// RemoveCall removes only the outbound call added with the same ?key=
-	// pins (D-25): the transport URI may hold another caller's link by then.
-	// The manager never removes a link by transport URI alone.
-	RemoveCall(*url.URL, string) error
+	// Call dials once and returns the id of the call; the zero id, with
+	// ErrLinkAlreadyConfigured, when the transport URI holds another link.
+	Call(*url.URL, string) (core.CallID, error)
+	// RemoveCall removes only the call with that id: the transport URI may
+	// hold another caller's link by then, even to the same key (D-25, D-27).
+	RemoveCall(*url.URL, string, core.CallID) error
+	// RemovePinnedCall removes the outbound link on the URI if its call was
+	// pinned to the same keys, whoever added it. The manager never removes a
+	// link by transport URI alone.
+	RemovePinnedCall(*url.URL, string) error
 }
 
 type DialState struct {
@@ -129,6 +134,7 @@ func backoff(fails int) time.Duration {
 type attempt struct {
 	endpoint string
 	since    time.Time
+	call     core.CallID // core's id of this dial, for [Manager.cancel]
 }
 type candidate struct {
 	raw   string
@@ -423,11 +429,12 @@ func linkURI(raw string) string {
 	return u.String()
 }
 
-// cancel ends an attempt. It removes only the call it added: when that call
-// failed, another caller may have dialed the same transport URI for another
-// key since (D-25).
+// cancel ends an attempt. It removes only the call it added, by its id: when
+// that call failed, another caller may have dialed the same transport URI
+// since, for another key or the same one (D-25, D-27).
 func (m *Manager) cancel(id linkID) {
-	_ = m.core.RemoveCall(dialURI(m.attempts[id].endpoint, id.key), "")
+	a := m.attempts[id]
+	_ = m.core.RemoveCall(dialURI(a.endpoint, id.key), "", a.call)
 	delete(m.attempts, id)
 }
 
@@ -438,8 +445,8 @@ func (m *Manager) cancel(id linkID) {
 // stays up: its link is to an authenticated member, and removing that
 // member closes its links by key.
 func (m *Manager) removeLink(uri, key string) {
-	if err := m.core.RemoveCall(dialURI(uri, key), ""); errors.Is(err, core.ErrLinkNotConfigured) {
-		_ = m.core.RemoveCall(dialURI(uri, ""), "")
+	if err := m.core.RemovePinnedCall(dialURI(uri, key), ""); errors.Is(err, core.ErrLinkNotConfigured) {
+		_ = m.core.RemovePinnedCall(dialURI(uri, ""), "")
 	}
 }
 
@@ -896,10 +903,11 @@ func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 			continue
 		}
 		t.seen[c.raw] = true
-		err := m.core.CallPeer(dialURI(c.raw, key), "")
+		call, err := m.core.Call(dialURI(c.raw, key), "")
 		// Core already holds a link on this transport URI, to whichever key:
 		// the endpoint was not dialed, so it neither failed nor succeeded. It
-		// waits as long as a dial would, without a backoff step.
+		// waits as long as a dial would, without a backoff step, and no
+		// attempt is kept: the link is another caller's, not ours to cancel.
 		if errors.Is(err, core.ErrLinkAlreadyConfigured) {
 			m.retry[ep] = now.Add(10 * time.Second)
 			if key != "" {
@@ -911,7 +919,7 @@ func (m *Manager) runTask(key string, t *task, lonely bool, now time.Time) {
 			m.fail(ep, now)
 			continue
 		}
-		m.attempts[linkID{key, uri}] = attempt{c.raw, now}
+		m.attempts[linkID{key, uri}] = attempt{c.raw, now, call}
 	}
 	if waiting {
 		return

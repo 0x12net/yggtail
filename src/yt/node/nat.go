@@ -402,12 +402,16 @@ func (n *runtimeNode) probePeer(key string, v uint64, candidates []netip.AddrPor
 	defer ticker.Stop()
 	client := n.self < key
 	started := time.Now()
-	var calls []*url.URL
+	type call struct {
+		u  *url.URL
+		id core.CallID
+	}
+	var calls []call
 	var winner string
 	defer func() {
-		for _, u := range calls {
-			if u.Host != winner {
-				_ = n.core.RemoveCall(u, "") // only this call: the URI may hold another link by now (D-25)
+		for _, c := range calls {
+			if c.u.Host != winner {
+				_ = n.core.RemoveCall(c.u, "", c.id) // only this call: the URI may hold another link by now, even to key (D-25, D-27)
 			}
 		}
 	}()
@@ -446,8 +450,8 @@ func (n *runtimeNode) probePeer(key string, v uint64, candidates []netip.AddrPor
 				client = false
 				for _, ap := range candidates {
 					u, _ := url.Parse("quic://" + ap.String() + "?key=" + key)
-					if err := n.core.CallPeer(u, ""); err == nil {
-						calls = append(calls, u)
+					if id, err := n.core.Call(u, ""); err == nil {
+						calls = append(calls, call{u, id})
 					}
 				}
 			}

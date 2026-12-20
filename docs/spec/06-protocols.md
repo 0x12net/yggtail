@@ -157,7 +157,7 @@ The same list is shown by `yggtail status` and returned by `getStatus` (field `e
 **Hole punching.**
 - For 10 s, each side sends a probe packet every 100 ms from the **shared** QUIC UDP socket to each of the peer's candidates.
 - Probe packet: `0x00 || "YTP1" || nonce(8)`. The first byte is `0x00` (QUIC bit `0x40` is cleared), so quic-go hands the packet to `Transport.ReadNonQUICPacket` rather than to the QUIC stack.
-- The side with the smaller public key (byte comparison) is the **client**. 200 ms after hole punching starts, the client calls `CallPeer("quic://<candidate>?key=<hex B>")` in parallel for each candidate; the first successful link wins. The other side only sends probe packets; its QUIC listener accepts the connection the usual way.
+- The side with the smaller public key (byte comparison) is the **client**. 200 ms after hole punching starts, the client calls `Call("quic://<candidate>?key=<hex B>")` (core, section 11 item 2) in parallel for each candidate; the first successful link wins. The other side only sends probe packets; its QUIC listener accepts the connection the usual way.
 
 ```mermaid
 sequenceDiagram
@@ -176,7 +176,7 @@ sequenceDiagram
         B-->>A: probe 0x00 "YTP1" nonce
     end
     Note over A: +200 ms
-    A->>B: CallPeer quic://candidate?key=B (all candidates in parallel)
+    A->>B: Call quic://candidate?key=B (all candidates in parallel)
     B-->>A: QUIC accepted by the listener: first link wins
 ```
 

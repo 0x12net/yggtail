@@ -51,14 +51,17 @@ type dialRecorder struct {
 func (d *dialRecorder) GetPeers() []core.PeerInfo         { return nil }
 func (d *dialRecorder) GetSessions() []core.SessionInfo   { return nil }
 func (d *dialRecorder) RemovePeer(*url.URL, string) error { return nil }
-func (d *dialRecorder) RemoveCall(*url.URL, string) error { return nil }
-func (d *dialRecorder) CallPeer(u *url.URL, _ string) error {
+func (d *dialRecorder) RemoveCall(*url.URL, string, core.CallID) error {
+	return nil
+}
+func (d *dialRecorder) RemovePinnedCall(*url.URL, string) error { return nil }
+func (d *dialRecorder) Call(u *url.URL, _ string) (core.CallID, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !slices.Contains(d.calls, u.String()) {
 		d.calls = append(d.calls, u.String())
 	}
-	return nil
+	return core.CallID(len(d.calls)), nil
 }
 
 // Without a manifest the node has nothing to leak: it accepts any key on an
