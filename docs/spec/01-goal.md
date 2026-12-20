@@ -27,8 +27,8 @@ Linux only (x86_64, arm64). nftables is considered a standard environment; witho
 | Term | Meaning |
 | --- | --- |
 | node | a `yggtail run` process for one network on one machine |
-| node key | the node's ed25519 key; the public part is the node's identity |
-| root key | an ed25519 key used to sign the manifest; there may be several |
+| node key | the node's ML-DSA-65 key; its ID (SHA-256 of the public key) is the node's identity |
+| root key | an ML-DSA-65 key used to sign the manifest; there may be several |
 | manifest | a root-signed document: network id, root keys, nodes, ACL, DNS |
 | network id | 24 random bits, written as 6 lowercase hex characters (`"a1b2c3"`); defines the address prefix `fd<id>::/32` |
 | endpoint record | a record signed with the node key containing its external addresses |

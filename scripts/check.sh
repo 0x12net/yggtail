@@ -29,6 +29,7 @@ run go test ./...
 python3 scripts/lint.py
 run python3 scripts/lint_test.py
 run python3 scripts/benches_test.py
+run python3 scripts/status_test.py
 
 if [ "$mode" != "--quick" ]; then
     if command -v golangci-lint >/dev/null; then
