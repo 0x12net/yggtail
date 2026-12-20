@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
@@ -29,6 +30,16 @@ func TestConfigCommands(t *testing.T) {
 	want.Firewall = "none"
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("effective config = %+v, %v", got, err)
+	}
+	if strings.Contains(stderr.String(), "Warning") {
+		t.Fatalf("warning without subnet.interfaces: %s", stderr.String())
+	}
+	// subnet.interfaces is not enforced without nftables: config check says so.
+	if err := os.WriteFile(file, []byte("{firewall: none\nsubnet: {interfaces: [\"lan0\"]}\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code := execute([]string{"config", "check", "--file", file}, &out, &stderr); code != 0 || !strings.Contains(stderr.String(), "Warning: subnet.interfaces is enforced only with firewall \"nftables\"") {
+		t.Fatalf("check = %d, stderr %q", code, stderr.String())
 	}
 	if err := os.WriteFile(file, []byte("{typo:true}"), 0600); err != nil {
 		t.Fatal(err)

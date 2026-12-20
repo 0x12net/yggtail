@@ -655,6 +655,7 @@ Check a decision before publishing: `yggtail acl check laptop nas tcp/445`.
 | `links.direct_idle_timeout` | `"5m"` | when to close an idle direct link |
 | `tun.name` | `""` = `yggtail-<id>` | interface name, up to 15 characters of `A-Za-z0-9_.-`, not `lo`; it must not name an existing non-TUN interface |
 | `tun.mtu` | `65535` | MTU, at least 1280 |
+| `subnet.interfaces` | `[]` | interfaces of the LAN behind this node (subnet router, [8.7](#87-lan-behind-a-node-subnet-router)): only from them, and only with a source in the node `/64`, is anything forwarded into the network, and only to them is anything forwarded out of it (the ACL still decides). Empty: nothing is forwarded either way, whatever the sysctl and the ACL say. Enforced only with `firewall: "nftables"`; `config check` warns otherwise. Names as in `tun.name`, not `lo` or `yggtail-*` |
 | `dns.enabled` | `true` | run the node's DNS resolver |
 | `dns.listen` | `"auto"` | `[<node address>]:53`; set `"auto:5353"` if port 53 is taken |
 | `dns.system` | `"resolved"` | how the machine's DNS reaches the resolver, see [6.1](#61-dns-modes) |
@@ -797,6 +798,10 @@ The arguments after the image are a yggtail command. The container needs `/dev/n
 ### Isolation
 
 The service keeps only the rights it needs: `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, no new privileges. Under systemd the system is also read-only except yggtail's own directories and `/etc/resolv.conf`; `systemd-analyze security yggtail@a1b2c3` shows the details; each network's service can write only its own state directory. When the service stops, the node's DNS changes are undone (under systemd and BusyBox also after a crash).
+
+### Host changes
+
+A running node of network `a1b2c3` adds to the host: the interface `yggtail-a1b2c3` with the node address, the nftables table `inet yggtail_a1b2c3` (none with `firewall: "none"`), the routing table `0x79a1b2c3` (`2040640195`) and the rule `to fda1:b2c3::/32 lookup 2040640195` at priority 1000, ahead of `main`. The table routes the network prefix to the interface, holds it unreachable while the interface is down, and, with `subnet.interfaces` set, sends the node subnet back to `main` (a throw route), where the subnet router's LAN route lives; without it the subnet stays on the interface too. So a route inside the prefix in `main`, such as a router advertisement for a member's `/64`, does not move mesh traffic; the node logs such a route as a warning while it runs, and refuses to start while it exists. Each network has its own table. If another program deletes the rule or a route of the table (systemd-networkd removes foreign rules by default, also on `networkctl reload` or `netplan apply`), the node puts it back within 10 s and logs a warning. Shutdown removes rule and table; after a crash the next start replaces them, and if the node is not started again the network prefix stays unreachable until it is, or until a reboot. Inspect them with `ip -6 rule show to fda1:b2c3::/32` and `ip -6 route show table 2040640195`.
 
 ### Restarts and readiness
 
@@ -941,7 +946,15 @@ sysctl -w net.ipv6.conf.all.forwarding=1
 ip -6 addr add <subnet>::1/64 dev lan0          # <subnet> from yggtail status
 ```
 
-LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static) and a route to `fd<id>::/32` via the router. Advertise it with an RA route option or configure it statically. Then allow access in the manifest, for example `{ from: ["tag:admin"], to: ["subnet:router"], ports: ["*"] }`. The node forwards into the network only packets whose source is inside the `/64`: a LAN, a Docker bridge or a container masqueraded to the node address is dropped.
+and in `/etc/yggtail/<id>/config.hjson`:
+
+```hjson
+subnet: { interfaces: ["lan0"] }
+```
+
+The node forwards into the network only from the listed interfaces, and out of it only to them; a packet with a subnet source from any other interface (the uplink, a Docker bridge) is dropped, so an uplink neighbor cannot speak as the subnet. Without the key the node forwards nothing between the network and any interface, even with forwarding on and an ACL that allows it. The firewall enforces this: with `firewall: "none"` the key only routes the subnet, and the kernel forwards between tun and every interface (`config check` warns). Every host on a listed LAN does speak as `subnet:<node>`: list only a LAN you control, and grant rules `from: ["subnet:<node>"]` only as far as you trust every host on it.
+
+LAN hosts need addresses from the `/64` (radvd, `dnsmasq --enable-ra` or static) and a route to `fd<id>::/32` via the router. Advertise it with an RA route option or configure it statically. Then allow access in the manifest, for example `{ from: ["tag:admin"], to: ["subnet:router"], ports: ["*"] }`. The node forwards into the network only packets from `subnet.interfaces` whose source is inside the `/64`: a LAN, a Docker bridge or a container masqueraded to the node address is dropped.
 
 ### 8.8. Back up and restore a node
 
@@ -1023,7 +1036,7 @@ The user logs in again for the group to take effect.
 | `status` reports a missed root rotation | The node skipped the transition manifest. Run `trust reset --manifest-file network.signed` with the node stopped. |
 | `acl: error` | Policy installation or conntrack revocation failed. The node closes TUN, stops its resolver and attempts to install the deny-all table. It retries every minute and brings TUN back after a successful apply. |
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
-| `run` exits: prefix conflict | Another interface already routes `fd<id>::/32`. |
+| `run` exits: prefix conflict | Another interface already routes `fd<id>::/32` or a part of it outside the node subnet, or the node subnet itself when `subnet.interfaces` is empty (set it on a subnet router), for example a router advertisement for a member's `/64`. Find it with `ip -6 route show root fd<id>::/32`. |
 | `run` exits: port in use | Another network on this machine uses the same default port. Set `listen`. |
 | No direct link to a member on another private network routed to this one (VPN, office network) | A node dials a private address from a member's record only inside the prefixes of its own interfaces. Traffic still goes through other members. For a direct link, give the member a DNS name or public address in `advertise`. |
 | No direct link between two nodes behind NAT | Both NATs are symmetric, or hole punching is off. Traffic still flows through other nodes. Check `yggtail status` (NAT type) and `yggtail peers`. When a relay fails, idle QUIC links notice it within about 4 s (they send keepalives every second); an application then recovers on its own next retransmission. |

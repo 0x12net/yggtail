@@ -145,7 +145,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A rollback floor far ahead is cleared by trust reset (section 15 item 50).
-	high, err := json.Marshal(trust.State{V: trust.Version, ID: "a1b2c3", RootKeys: []keys.RootID{other.RootID()}, Serial: 1 << 40, Hash: "x"})
+	high, err := json.Marshal(trust.State{V: trust.Version, ID: "a1b2c3", RootKeys: []keys.RootID{other.RootID()}, Serial: 1 << 40, PayloadHash: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,12 +153,22 @@ func TestOfflineLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.call(t, 0, "trust reset", "--root", pub)
+	// A version 4 trust.json (floor keyed on the envelope) does not open,
+	// and trust reset replaces it.
+	v4 := []byte(`{"v":4,"id":"a1b2c3","root_keys":["` + other.RootID().String() + `"],"serial":9,"manifest_sha256":"00"}`)
+	if err = os.WriteFile(filepath.Join(dir, "trust.json"), v4, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = trust.Open(dir); err == nil || !strings.Contains(err.Error(), "trust reset") {
+		t.Fatalf("version 4 trust.json: %v", err)
+	}
+	f.call(t, 0, "trust reset", "--root", pub)
 	s, err = trust.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st, m, _ := s.Snapshot()
-	if m != nil || st.RootKeys[0] != other.RootID() || st.Serial != 0 || st.Hash != "" {
+	if m != nil || st.RootKeys[0] != other.RootID() || st.Serial != 0 || st.PayloadHash != "" {
 		t.Fatal(st, m)
 	}
 	// The file is still verified against its own root_keys.
@@ -190,7 +200,7 @@ func TestOfflineLifecycle(t *testing.T) {
 	if m == nil {
 		t.Fatal("manifest missing after reset")
 	}
-	if st.Serial != m.Network.Serial || st.Hash != trust.Hash(raw) {
+	if hash, _ := trust.PayloadHash(raw); st.Serial != m.Network.Serial || st.PayloadHash != hash {
 		t.Fatalf("rollback floor after reset: %+v", st)
 	}
 	hint := "tls://192.0.2.8:23235"

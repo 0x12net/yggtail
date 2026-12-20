@@ -45,6 +45,12 @@ respawned() {
     return 1
 }
 
+# mesh_rules <id> counts the rules that pin the network prefix of <id> to its
+# routing table (section 15 item 182).
+mesh_rules() {
+    /sbin/ip -6 rule show | grep -c "to fd$(echo "$1" | cut -c1-2):$(echo "$1" | cut -c3-6)::/32" || true
+}
+
 active() {
     id=$1
     for _ in $(seq 1 100); do
@@ -88,7 +94,10 @@ case "$kind" in
         grep -qx /etc/init.d/S42yggtail' start' /root/start-a1b2c3
         sh -e /root/start-a1b2c3 ;;
 esac
-for id in a1b2c3 d4e5f6; do active "$id"; done
+for id in a1b2c3 d4e5f6; do
+    active "$id"
+    test "$(mesh_rules "$id")" = 1
+done
 # A member of the yggtail group, not root: /var/lib/yggtail (0700) is closed
 # to it, so commands find the running nodes by their sockets in /run/yggtail.
 if command -v useradd >/dev/null 2>&1; then
@@ -100,6 +109,8 @@ su -s /bin/sh -c 'yggtail status --id a1b2c3 --json' member | grep -Eq '"state"[
 if su -s /bin/sh -c 'yggtail status' member >/tmp/member.out 2>&1; then exit 1; fi
 grep -q 'several nodes are running (a1b2c3, d4e5f6): choose one with --id' /tmp/member.out
 respawned d4e5f6
+# The respawned daemon replaced the rule the killed one left.
+test "$(mesh_rules d4e5f6)" = 1
 if test "$kind" = busybox; then
     # The supervisor survives the crash and its pid file still names it.
     tr '\0' ' ' <"/proc/$(cat /run/yggtail/d4e5f6.pid)/cmdline" | grep -q " supervise d4e5f6 \$"
@@ -153,5 +164,6 @@ for id in a1b2c3 d4e5f6; do
     if daemon_pid "$id" >/dev/null; then echo "Instance $id still runs" >&2; exit 1; fi
     test ! -S "/run/yggtail/$id.sock"
     test ! -e "/sys/class/net/yggtail-$id"
+    test "$(mesh_rules "$id")" = 0
     if yggtail status --id "$id" >/dev/null 2>&1; then exit 1; fi
 done

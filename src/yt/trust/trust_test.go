@@ -3,6 +3,8 @@ package trust
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +37,22 @@ func signed(t *testing.T, id string, n uint64, roots []keys.RootID, k *keys.MLDS
 		t.Fatal(err)
 	}
 	return b
+}
+func newState(t *testing.T, id string, roots []keys.RootID, serial uint64, raw []byte) State {
+	t.Helper()
+	state, err := NewState(id, roots, serial, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+func payloadHash(t *testing.T, raw []byte) string {
+	t.Helper()
+	hash, err := PayloadHash(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }
 func storeState(t *testing.T, dir string, state State) {
 	t.Helper()
@@ -71,10 +89,14 @@ func TestAcceptanceAndRotation(t *testing.T) {
 		}
 	}
 	accept(2, []keys.RootID{a}, 0)
-	for _, raw := range [][]byte{signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0)), signed(t, "d4e5f6", 3, []keys.RootID{a}, root(0))} {
+	for _, raw := range [][]byte{signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), signed(t, "a1b2c3", 2, []keys.RootID{a, b}, root(0)), signed(t, "d4e5f6", 3, []keys.RootID{a}, root(0))} {
 		if err := s.Accept(raw, ""); err == nil || !s.Rejected(Hash(raw)) {
 			t.Fatal("accepted rollback or foreign id")
 		}
+	}
+	// The accepted payload again is neither a commit nor a rejection.
+	if raw := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0)); !errors.Is(s.Accept(raw, ""), ErrAlreadyAccepted) || s.Rejected(Hash(raw)) {
+		t.Fatal("the accepted payload again")
 	}
 	accept(3, []keys.RootID{a, b}, 0)
 	accept(4, []keys.RootID{b}, 1)
@@ -235,7 +257,9 @@ func TestIgnoredManifest(t *testing.T) {
 	good := signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0))
 	for _, raw := range [][]byte{good[:len(good)/2], signed(t, "d4e5f6", 1, []keys.RootID{a}, root(0))} {
 		s := store(t)
-		storeState(t, s.dir, NewState("a1b2c3", []keys.RootID{a}, 1, raw))
+		state := newState(t, "a1b2c3", []keys.RootID{a}, 1, good)
+		state.Manifest = raw
+		storeState(t, s.dir, state)
 		reopened, err := Open(s.dir)
 		if err != nil || reopened.Ignored() == nil {
 			t.Fatal(err)
@@ -244,11 +268,11 @@ func TestIgnoredManifest(t *testing.T) {
 			t.Fatal("pending node has a manifest")
 		}
 	}
-	// A valid envelope of this network that is not the floor's is ignored;
-	// only the floor's own envelope is taken again.
+	// A valid envelope of this network whose payload is not the floor's is
+	// ignored; only an envelope of the floor's own payload is taken again.
 	s := store(t)
 	floor := signed(t, "a1b2c3", 5, []keys.RootID{a}, root(0))
-	mismatched := NewState("a1b2c3", []keys.RootID{a}, 5, floor)
+	mismatched := newState(t, "a1b2c3", []keys.RootID{a}, 5, floor)
 	mismatched.Manifest = signed(t, "a1b2c3", 5, []keys.RootID{a, root(1).RootID()}, root(0))
 	storeState(t, s.dir, mismatched)
 	r, err := Open(s.dir)
@@ -411,7 +435,7 @@ func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 	if err := s.Accept(latest, ""); err != nil {
 		t.Fatal(err)
 	}
-	corrupt := NewState("a1b2c3", []keys.RootID{a}, 5, latest)
+	corrupt := newState(t, "a1b2c3", []keys.RootID{a}, 5, latest)
 	corrupt.Manifest = []byte("{corrupt")
 	storeState(t, s.dir, corrupt)
 	open := func() *Store {
@@ -420,7 +444,7 @@ func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 		if err != nil || r.Ignored() == nil {
 			t.Fatal(err, r.Ignored())
 		}
-		if state, m, _ := r.Snapshot(); m != nil || state.Serial != 5 || state.Hash != Hash(latest) {
+		if state, m, _ := r.Snapshot(); m != nil || state.Serial != 5 || state.PayloadHash != payloadHash(t, latest) {
 			t.Fatalf("state %+v, manifest %v", state, m)
 		}
 		return r
@@ -432,17 +456,18 @@ func TestFloorSurvivesUnreadableManifest(t *testing.T) {
 	if err := r.Accept(old, member); !errors.Is(err, ErrNotNewer) {
 		t.Fatalf("gossip of an old envelope: %v", err)
 	}
-	// Another envelope with the floor's serial is not the committed one.
+	// Another payload with the floor's serial is not the committed one.
 	other := signed(t, "a1b2c3", 5, []keys.RootID{a, root(1).RootID()}, root(0))
 	if err := r.Accept(other, member); !errors.Is(err, ErrNotNewer) {
 		t.Fatalf("other envelope at the floor: %v", err)
 	}
-	// The committed envelope itself restores the manifest, once.
+	// The committed envelope itself restores the manifest, once; then it is
+	// the accepted one.
 	r = open()
 	if err := r.AcceptPushed(latest); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.AcceptPushed(latest); !errors.Is(err, ErrNotNewer) {
+	if err := r.AcceptPushed(latest); !errors.Is(err, ErrAlreadyAccepted) {
 		t.Fatalf("second acceptance of the floor: %v", err)
 	}
 	if err := r.Accept(signed(t, "a1b2c3", 6, []keys.RootID{a}, root(0)), member); err != nil {
@@ -577,7 +602,164 @@ func TestStateIsOneFile(t *testing.T) {
 	}
 	var state State
 	data, _ := os.ReadFile(filepath.Join(s.dir, "trust.json"))
-	if err := json.Unmarshal(data, &state); err != nil || !bytes.Equal(state.Manifest, raw) || state.Hash != Hash(raw) {
+	if err := json.Unmarshal(data, &state); err != nil || !bytes.Equal(state.Manifest, raw) || state.PayloadHash != payloadHash(t, raw) {
 		t.Fatal("trust.json does not carry the accepted envelope", err)
+	}
+}
+
+// variant adds a well-formed signature entry of an unknown signer to raw: the
+// payload and its trusted signature stay, the envelope bytes change (D-20).
+func variant(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	e, err := manifest.ParseManifestEnvelope(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := make([]byte, 1952)
+	if _, err := rand.Read(pub); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pub)
+	e.Sigs = append(e.Sigs, manifest.Signature{Key: hex.EncodeToString(sum[:]), Pub: pub, Sig: make([]byte, keys.MLDSA65SignatureSize)})
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifest.ParseManifestEnvelope(b); err != nil || bytes.Equal(b, raw) {
+		t.Fatal("variant is not a distinct well-formed envelope:", err)
+	}
+	return b
+}
+
+// D-20: a variant of the newest envelope pushed first does not make the
+// original bytes a rollback.
+func TestFloorVariantThenOriginal(t *testing.T) {
+	s := store(t)
+	a := root(0).RootID()
+	original := signed(t, "a1b2c3", 2, []keys.RootID{a}, root(0))
+	v := variant(t, original)
+	if err := s.AcceptPushed(v); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	s.write = func(path string, data []byte, mode fs.FileMode) error {
+		writes++
+		return statefile.Write(path, data, mode)
+	}
+	for _, from := range []string{"", node(10).IDHex()} {
+		if err := s.Accept(original, from); !errors.Is(err, ErrAlreadyAccepted) || s.Rejected(Hash(original)) {
+			t.Fatalf("original after a variant, from %q: %v", from, err)
+		}
+	}
+	if err := s.AcceptPushed(original); !errors.Is(err, ErrAlreadyAccepted) || !errors.Is(err, ErrNotNewer) {
+		t.Fatalf("pushed original after a variant: %v", err)
+	}
+	if state, m, stored := s.Snapshot(); writes != 0 || m.Network.Serial != 2 || !bytes.Equal(stored, v) || state.PayloadHash != payloadHash(t, original) {
+		t.Fatalf("an envelope of the accepted payload changed the state: %d writes", writes)
+	}
+	// Another payload at the same serial is still not newer, and cached.
+	other := signed(t, "a1b2c3", 2, []keys.RootID{a, root(1).RootID()}, root(0))
+	if err := s.Accept(other, ""); !errors.Is(err, ErrNotNewer) || errors.Is(err, ErrAlreadyAccepted) || !s.Rejected(Hash(other)) {
+		t.Fatalf("another payload at the accepted serial: %v", err)
+	}
+	if err := s.Accept(signed(t, "a1b2c3", 3, []keys.RootID{a}, root(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// D-20: with a damaged stored envelope, any trusted envelope of the floor's
+// payload restores the node, whichever variant was committed.
+func TestFloorVariantRestoresDamagedState(t *testing.T) {
+	a := root(0).RootID()
+	original := signed(t, "a1b2c3", 5, []keys.RootID{a}, root(0))
+	for _, tc := range []struct {
+		name              string
+		committed, offers []byte
+	}{
+		{"variant of the committed original", original, variant(t, original)},
+		{"original of a committed variant", variant(t, original), original},
+	} {
+		s := store(t)
+		if err := s.Accept(tc.committed, ""); err != nil {
+			t.Fatal(err)
+		}
+		damaged := newState(t, "a1b2c3", []keys.RootID{a}, 5, tc.committed)
+		damaged.Manifest = []byte("{corrupt")
+		storeState(t, s.dir, damaged)
+		r, err := Open(s.dir)
+		if err != nil || r.Ignored() == nil {
+			t.Fatal(tc.name, err)
+		}
+		if err := r.AcceptPushed(tc.offers); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, m, stored := r.Snapshot(); m == nil || m.Network.Serial != 5 || !bytes.Equal(stored, tc.offers) {
+			t.Fatal(tc.name, "not restored")
+		}
+		reopened, err := Open(s.dir)
+		if err != nil || reopened.Ignored() != nil {
+			t.Fatal(tc.name, err, reopened.Ignored())
+		}
+	}
+	// An envelope of the floor's payload whose only valid signature is of an
+	// untrusted key does not restore it.
+	s := store(t)
+	if err := s.Accept(original, ""); err != nil {
+		t.Fatal(err)
+	}
+	e, err := manifest.ParseManifestEnvelope(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := manifest.SignRootEnvelope(e.Payload, root(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := newState(t, "a1b2c3", []keys.RootID{a}, 5, original)
+	damaged.Manifest = nil
+	storeState(t, s.dir, damaged)
+	r, err := Open(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AcceptPushed(foreign); !errors.Is(err, manifest.ErrUnknownSigner) {
+		t.Fatalf("floor payload signed by an untrusted key: %v", err)
+	}
+}
+
+// A trust.json of version 4 (floor keyed on the envelope) is refused with a
+// pointer to trust reset, not opened without its floor.
+func TestOldStateRefused(t *testing.T) {
+	s := store(t)
+	a := root(0).RootID()
+	raw := signed(t, "a1b2c3", 3, []keys.RootID{a}, root(0))
+	old, err := json.Marshal(map[string]any{"v": 4, "id": "a1b2c3", "root_keys": []keys.RootID{a}, "serial": 3, "manifest_sha256": Hash(raw), "manifest": raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWrite(filepath.Join(s.dir, "trust.json"), old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(s.dir); !errors.Is(err, errOldState) {
+		t.Fatalf("version 4 state: %v", err)
+	}
+}
+
+// D-21: a pushed envelope of an unknown signer never reaches the payload
+// decoder; a member's relay of it reads only the header.
+func TestPushedUnknownSignerPayloadUnread(t *testing.T) {
+	s := store(t)
+	a, b := root(0).RootID(), root(1).RootID()
+	if err := s.Accept(signed(t, "a1b2c3", 1, []keys.RootID{a}, root(0)), ""); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	s.header = func(e *manifest.Envelope) (manifest.Header, error) { calls++; return e.Header() }
+	rotated := signed(t, "a1b2c3", 2, []keys.RootID{b}, root(1))
+	if err := s.AcceptPushed(rotated); !errors.Is(err, manifest.ErrUnknownSigner) || calls != 0 {
+		t.Fatalf("push of an unknown signer: %v, %d header reads", err, calls)
+	}
+	if err := s.Accept(rotated, node(10).IDHex()); !errors.Is(err, manifest.ErrUnknownSigner) || calls != 1 || s.Missed() == nil {
+		t.Fatalf("member relay: %v, %d header reads, record %v", err, calls, s.Missed())
 	}
 }

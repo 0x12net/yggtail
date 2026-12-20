@@ -10,6 +10,7 @@ import (
 	"github.com/yggdrasil-network/yggdrasil-go/src/address"
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
+	iwt "github.com/yggdrasil-network/yggdrasil-go/src/ironwood/types"
 )
 
 // writePC indexed bs[0] before checking len(bs), so an empty buffer
@@ -191,4 +192,131 @@ func TestManifestResolverMiss(t *testing.T) {
 	rwc.SetSubnetResolver(func(address.Subnet) (ed25519.PublicKey, bool) { return nil, false })
 	rwc.sendToAddress(address.Address{}, nil)
 	rwc.sendToSubnet(address.Subnet{}, nil)
+}
+
+// yggtail: an oversized packet gets a packet-too-big only after the address
+// checks, so a member cannot aim the ICMP at a source it does not own (D-22).
+func TestPacketTooBigAfterAddressChecks(t *testing.T) {
+	newCore := func() *core.Core {
+		cfg := config.GenerateConfig()
+		if err := cfg.GenerateSelfSignedCertificate(); err != nil {
+			t.Fatal(err)
+		}
+		c, err := core.New(cfg.Certificate, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Stop)
+		return c
+	}
+	a, b := newCore(), newCore()
+	ra := NewReadWriteCloser(a)
+	listen, err := url.Parse("tcp://127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := a.Listen(listen, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CallPeer(&url.URL{Scheme: listen.Scheme, Host: l.Addr().String()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Every ICMP the node writes goes to b, whatever its destination, so a
+	// packet-too-big aimed at another member is observable.
+	ra.SetSourceFilter(func(k ed25519.PublicKey) bool { return k.Equal(b.PublicKey()) })
+	ra.SetKeyResolver(func(address.Address) (ed25519.PublicKey, bool) { return b.PublicKey(), true })
+	ra.SetSubnetResolver(func(address.Subnet) (ed25519.PublicKey, bool) { return b.PublicKey(), true })
+
+	delivered := make(chan []byte, 16)
+	icmpTo := make(chan []byte, 16)
+	go func() {
+		for {
+			p := make([]byte, 2048)
+			n, err := ra.Read(p)
+			if err != nil {
+				return
+			}
+			delivered <- p[:n]
+		}
+	}()
+	go func() {
+		for {
+			p := make([]byte, 2048)
+			n, _, err := b.ReadFrom(p)
+			if err != nil {
+				return
+			}
+			if n >= 41 && p[6] == 58 && p[40] == 2 { // ICMPv6 packet-too-big
+				icmpTo <- append([]byte(nil), p[24:40]...)
+			}
+		}
+	}()
+
+	packet := func(src []byte, size int, mark byte) []byte {
+		p := make([]byte, size)
+		p[0] = 0x60
+		copy(p[8:24], src)
+		copy(p[24:40], a.Address())
+		p[size-1] = mark
+		return p
+	}
+	other := newCore()
+	oversized := 1400 // above the default MTU of 1280
+
+	// The sender's own source: the node answers with a packet-too-big.
+	deadline := time.After(10 * time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+own:
+	for {
+		select {
+		case <-tick.C:
+			if _, err := b.WriteTo(packet(b.Address(), oversized, 1), iwt.Addr(a.PublicKey())); err != nil {
+				t.Fatal(err)
+			}
+		case dst := <-icmpTo:
+			if !bytes.Equal(dst, b.Address()) {
+				t.Fatalf("packet-too-big to %x, want the sender %x", dst, b.Address())
+			}
+			break own
+		case <-deadline:
+			t.Fatal("no packet-too-big for the sender's own source")
+		}
+	}
+
+	// Another member's source: nothing is written. A small packet with the
+	// sender's source follows, so its delivery shows the oversized one was
+	// processed first.
+	if _, err := b.WriteTo(packet(other.Address(), oversized, 2), iwt.Addr(a.PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	marker := packet(b.Address(), 41, 3)
+	if _, err := b.WriteTo(marker, iwt.Addr(a.PublicKey())); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.After(5 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case got := <-delivered:
+			if bytes.Equal(got, marker) {
+				waiting = false
+			}
+		case <-deadline:
+			t.Fatal("marker packet was not delivered")
+		}
+	}
+	// Drain packet-too-big answers to the earlier probes still in flight;
+	// any for another destination is the defect.
+	settle := time.After(500 * time.Millisecond)
+	for {
+		select {
+		case dst := <-icmpTo:
+			if !bytes.Equal(dst, b.Address()) {
+				t.Fatalf("packet-too-big sent to %x for a source the sender does not own", dst)
+			}
+		case <-settle:
+			return
+		}
+	}
 }

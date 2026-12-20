@@ -51,6 +51,7 @@ type dialRecorder struct {
 func (d *dialRecorder) GetPeers() []core.PeerInfo         { return nil }
 func (d *dialRecorder) GetSessions() []core.SessionInfo   { return nil }
 func (d *dialRecorder) RemovePeer(*url.URL, string) error { return nil }
+func (d *dialRecorder) RemoveCall(*url.URL, string) error { return nil }
 func (d *dialRecorder) CallPeer(u *url.URL, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

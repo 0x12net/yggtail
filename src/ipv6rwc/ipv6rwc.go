@@ -292,19 +292,6 @@ func (k *keyStore) readPC(p []byte) (int, error) {
 		if address.NetworkSet() && filter == nil || filter != nil && !filter(ed25519.PublicKey(from.(iwt.Addr))) {
 			continue
 		}
-		if len(bs) > mtu {
-			// Using bs would make it leak off the stack, so copy to buf
-			buf := make([]byte, 512)
-			cn := copy(buf, bs)
-			ptb := &icmp.PacketTooBig{
-				MTU:  mtu,
-				Data: buf[:cn],
-			}
-			if packet, err := CreateICMPv6(buf[8:24], buf[24:40], ipv6.ICMPTypePacketTooBig, 0, ptb); err == nil {
-				_, _ = k.writePC(packet)
-			}
-			continue
-		}
 		var srcAddr, dstAddr address.Address
 		var srcSubnet, dstSubnet address.Subnet
 		copy(srcAddr[:], bs[8:])
@@ -317,6 +304,19 @@ func (k *keyStore) readPC(p []byte) (int, error) {
 		info := k.update(ed25519.PublicKey(from.(iwt.Addr)))
 		if srcAddr != info.address && srcSubnet != info.subnet {
 			continue // bad remote address/subnet
+		}
+		if len(bs) > mtu { // yggtail: only after the address checks, so no ICMP goes to a source the sender does not own.
+			// Using bs would make it leak off the stack, so copy to buf
+			buf := make([]byte, 512)
+			cn := copy(buf, bs)
+			ptb := &icmp.PacketTooBig{
+				MTU:  mtu,
+				Data: buf[:cn],
+			}
+			if packet, err := CreateICMPv6(buf[8:24], buf[24:40], ipv6.ICMPTypePacketTooBig, 0, ptb); err == nil {
+				_, _ = k.writePC(packet)
+			}
+			continue
 		}
 		n = copy(p, bs)
 		return n, nil

@@ -24,7 +24,10 @@ type Core interface {
 	GetPeers() []core.PeerInfo
 	GetSessions() []core.SessionInfo
 	CallPeer(*url.URL, string) error
-	RemovePeer(*url.URL, string) error
+	// RemoveCall removes only the outbound call added with the same ?key=
+	// pins (D-25): the transport URI may hold another caller's link by then.
+	// The manager never removes a link by transport URI alone.
+	RemoveCall(*url.URL, string) error
 }
 
 type DialState struct {
@@ -419,10 +422,25 @@ func linkURI(raw string) string {
 	u.RawQuery = ""
 	return u.String()
 }
+
+// cancel ends an attempt. It removes only the call it added: when that call
+// failed, another caller may have dialed the same transport URI for another
+// key since (D-25).
 func (m *Manager) cancel(id linkID) {
-	u, _ := url.Parse(id.uri)
-	_ = m.core.RemovePeer(u, "")
+	_ = m.core.RemoveCall(dialURI(m.attempts[id].endpoint, id.key), "")
 	delete(m.attempts, id)
+}
+
+// removeLink closes the outgoing link to key on transport URI uri, whoever
+// made it, and no other caller's link there (D-25). Every call to a member is
+// pinned to its key, except a bootstrap hint without a pin, which is tried
+// second. A bootstrap hint pinned to several keys matches neither try and
+// stays up: its link is to an authenticated member, and removing that
+// member closes its links by key.
+func (m *Manager) removeLink(uri, key string) {
+	if err := m.core.RemoveCall(dialURI(uri, key), ""); errors.Is(err, core.ErrLinkNotConfigured) {
+		_ = m.core.RemoveCall(dialURI(uri, ""), "")
+	}
 }
 
 // busy reports whether a dial to the transport URI is in flight for any key.
@@ -619,8 +637,7 @@ func (m *Manager) step(now time.Time) {
 			m.direct[key] = p.URI
 		}
 		if in[key] && m.self > key {
-			u, _ := url.Parse(p.URI)
-			_ = m.core.RemovePeer(u, "")
+			m.removeLink(p.URI, key)
 			delete(m.direct, key)
 			delete(wide, peerID{p.URI, false})
 		}
@@ -822,8 +839,8 @@ func (m *Manager) closeIdle(key string, peers []core.PeerInfo, wide map[peerID]b
 	}
 	if uri := m.direct[key]; uri != "" && !slices.ContainsFunc(own, func(p core.PeerInfo) bool { return p.URI == uri }) {
 		// The link went down or is link-local: stop core from redialing it.
-		u, _ := url.Parse(uri)
-		_ = m.core.RemovePeer(u, "")
+		// The URI may hold another member's link by now (D-25).
+		m.removeLink(uri, key)
 	}
 	// The newest links go first, so the one kept is the oldest.
 	sort.Slice(own, func(i, j int) bool { return own[i].Uptime < own[j].Uptime })
@@ -833,8 +850,7 @@ func (m *Manager) closeIdle(key string, peers []core.PeerInfo, wide map[peerID]b
 			m.direct[key] = p.URI
 			return false
 		}
-		u, _ := url.Parse(p.URI)
-		_ = m.core.RemovePeer(u, "")
+		m.removeLink(p.URI, key)
 		delete(wide, id)
 	}
 	return true

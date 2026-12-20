@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/ext"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/keys"
+	"github.com/yggdrasil-network/yggdrasil-go/src/yt/trust"
 )
 
 func (n *runtimeNode) sendHave(to ed25519.PublicKey) {
@@ -96,13 +98,26 @@ func (n *runtimeNode) receive(from ed25519.PublicKey, sub byte, data []byte) {
 		n.sendManifestChunks(from, data)
 	case ext.ManifestData:
 		if raw := n.takeManifestChunk(key, now, data); raw != nil {
-			if err := n.accept(raw, key); err != nil {
-				n.requestFailed(key, now)
-				logRejected(n.log, "Rejected manifest:", err)
-			}
+			n.acceptRelayed(raw, key, now)
 		}
 	default:
 		n.receiveRecord(from, sub, data)
+	}
+}
+
+// acceptRelayed accepts raw, fetched from the neighbor key. A neighbor whose
+// envelope is refused loses its turn; one that sent another envelope of the
+// accepted payload was honest and only its request ends.
+func (n *runtimeNode) acceptRelayed(raw []byte, key string, now time.Time) {
+	err := n.accept(raw, key)
+	switch {
+	case err == nil:
+	case errors.Is(err, trust.ErrAlreadyAccepted):
+		delete(n.requests, key)
+		n.log.Debugln("Relayed manifest is already accepted:", err)
+	default:
+		n.requestFailed(key, now)
+		logRejected(n.log, "Rejected manifest:", err)
 	}
 }
 

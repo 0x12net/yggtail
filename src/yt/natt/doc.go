@@ -50,13 +50,20 @@
 // that follows redirects and reads without limit) and drops an answer unless
 // both its sender and its Location host are the gateway of the default route,
 // before any HTTP request. The Location host must be the gateway's IPv4
-// literal (any port, no userinfo). A LAN host can still spoof UDP from the
-// gateway's IP, so one search accepts at most four distinct Locations, the
+// literal (any port, no userinfo). A LAN host can still spoof UDP from
+// the gateway's IP, so one search fetches at most 128 distinct Locations, the
 // search and all description fetches share one 12 s deadline, and the
-// descriptions are fetched one at a time as answers arrive, stopping at the
-// first device with a usable WAN service; the search keeps listening for its
-// full five seconds meanwhile, so an instant spoofed answer with a dead
-// Location does not hide the router's own. The description and SOAP requests
+// descriptions are fetched one at a time as answers arrive, each within 2 s so
+// a few Locations on filtered ports do not use the deadline, stopping at the
+// first device with a usable WAN service. The cap bounds fetches, not answers
+// read: the search listens for its whole five seconds, so spoofed answers
+// with dead Locations sent before the router's own do not hide it. Only a
+// flood of more than 128 distinct Locations ahead of the router's answer
+// still can; against that, the Location that last gave a usable WAN service
+// is fetched first, by unicast and still only if it points to the gateway, at
+// each refresh, so a router found once stays found: the Location is kept
+// across a failed fetch and dropped only when the device answered without a
+// usable WAN service. The description and SOAP requests
 // use a client with no proxy, no redirects, a timeout and a 256 KiB body
 // limit; the SOAP control URL must point to the gateway too. The reported
 // external IP must be public unicast IPv4. The node publishes a mapping only

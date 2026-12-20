@@ -297,7 +297,7 @@ func TestGatewayHTTPRefusesRedirectAndBoundsBody(t *testing.T) {
 	})
 	fetch := func(path string) error {
 		loc, _ := url.Parse(srv.URL + path)
-		_, err := fetchDescription(context.Background(), loc)
+		_, err := fetchDescription(context.Background(), loc, soapTimeout)
 		return err
 	}
 	if err := fetch("/redirect.xml"); !errors.Is(err, errRedirect) {
@@ -364,7 +364,7 @@ func TestGatewayLocation(t *testing.T) {
 }
 
 // A LAN host spoofing the gateway's IP floods distinct Locations on the
-// gateway: at most maxLocations are fetched, and discovery ends within its
+// gateway: at most maxFetches are fetched, and discovery ends within its
 // deadline even when every fetch hangs.
 func TestSSDPLocationFloodBounded(t *testing.T) {
 	gw := netip.MustParseAddr("127.0.0.1")
@@ -389,7 +389,7 @@ func TestSSDPLocationFloodBounded(t *testing.T) {
 		discoverTimeout = old
 		total := int32(0)
 		hits.Range(func(_, v any) bool { total += v.(*atomic.Int32).Load(); return true })
-		if len(devices) != 0 || total > maxLocations || (!hang && total != maxLocations) {
+		if len(devices) != 0 || total > maxFetches || (!hang && total != maxFetches) {
 			t.Fatalf("hang=%v: %d devices, %d fetches", hang, len(devices), total)
 		}
 		if took > 2*time.Second {

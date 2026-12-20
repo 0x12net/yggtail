@@ -41,5 +41,38 @@ class Plan(unittest.TestCase):
                     self.assertIn(f"func {name}(", text, name)
 
 
+class Changed(unittest.TestCase):
+    def setUp(self):
+        import os
+        import subprocess
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cwd = os.getcwd()
+        self.addCleanup(os.chdir, self.cwd)
+        os.chdir(self.tmp.name)
+
+        def run(*args):
+            subprocess.run(args, check=True, capture_output=True)
+        run("git", "init", "-q", "-b", "yggtail")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+            "-q", "--allow-empty", "-m", "base")
+        run("git", "switch", "-q", "-c", "block/1")
+        Path("yggtail").write_text("built binary\n")
+        Path("src/yt/dns").mkdir(parents=True)
+        Path("src/yt/dns/server.go").write_text("package dns\n")
+        run("git", "add", "src")
+        run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+            "-q", "-m", "change")
+
+    def test_binary_named_like_the_branch(self):
+        self.assertEqual(benches.changed(["yggtail"]), ["src/yt/dns/server.go"])
+        self.assertEqual(benches.changed([]), ["src/yt/dns/server.go"])
+
+    def test_bad_base_fails(self):
+        with self.assertRaises(SystemExit):
+            benches.changed(["no-such-ref"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=0)

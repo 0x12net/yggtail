@@ -106,6 +106,15 @@
 // filters tun by name and would cut the machine off it; a tun left over from
 // a crashed run is accepted). The deny-all table is
 // installed before core and tun and a failure is fatal (section 13, item 6).
+// Right after it comes the mesh routing (network.go): a routing table of the
+// instance, selected by an `ip -6 rule to fd<id>::/32` ahead of main, routes
+// the prefix to tun, keeps it unreachable while tun is down and, on a
+// subnet router (subnet.interfaces), throws the node subnet back to main; a
+// more specific route in main, such as one from a LAN host's Router
+// Advertisement, then cannot take mesh traffic off tun
+// (section 15, item 182). Every 10 s the service worker puts back a rule
+// or route of that table another program deleted (systemd-networkd removes
+// foreign rules) and repeats the route conflict check, which only logs.
 // Then come core with its filters, the listeners, NAT, the ACL, tun when
 // active and DNS, linkmgr, beacons, the ext handler and last the admin API,
 // so the socket appears only when the node can answer. Run (run.go) is that
@@ -116,11 +125,12 @@
 // Shutdown runs the deferred steps in reverse: the service worker (after
 // its pass in progress), the table monitor, admin API, linkmgr, NAT
 // workers and port mappings, beacons, then DNS before tun (the system resolver
-// configuration must not point at a vanished server), tun before the table
-// (section 13, item 6), core and its links, and the peer cache last. After a
-// crash tun disappears with the process, the leftover table filters only the
-// vanished interface and is replaced at the next start, and port mappings
-// expire with their lease.
+// configuration must not point at a vanished server), tun before the mesh
+// routing and the table (section 13, item 6), core and its links, and the
+// peer cache last. After a crash tun disappears with the process, the
+// leftover table filters only the vanished interface, the leftover rule
+// leads to an unreachable route, both are replaced at the next start, and
+// port mappings expire with their lease.
 //
 // # Transports
 //

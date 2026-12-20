@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -364,13 +365,18 @@ sys.exit(0 if s.recv(2) == b"ok" else 1)
 // member, which attributes a packet to a node by its source. The LAN host
 // sends from the node address, from its own LAN address and from an address
 // of the node subnet; only the subnet source may reach the member, and only
-// under the manifest table. The node address as a source towards the node
+// under the manifest table from a listed subnet interface: a subnet source
+// from the unlisted uplink, or from any interface when none is listed, is
+// dropped (D-26). Out of tun, a member's UDP packet that the ACL allows
+// reaches the LAN host only under the manifest table with lan0 listed. The node address as a source towards the node
 // itself is dropped too, while the plain LAN address still reaches it.
 func TestACLForwardSpoof(t *testing.T) {
 	m, ips := aclFixture()
+	// The member may send UDP to the LAN behind the node (out of tun).
+	m.ACL = append(m.ACL, manifest.Rule{From: []string{"client"}, To: []string{"subnet:server"}, Ports: []string{"udp/2301"}})
 	id := strconv.Itoa(os.Getpid())
-	srv, member, lan := "yt-spoof-srv-"+id, "yt-spoof-member-"+id, "yt-spoof-lan-"+id
-	for _, ns := range []string{srv, member, lan} {
+	srv, member, lan, up := "yt-spoof-srv-"+id, "yt-spoof-member-"+id, "yt-spoof-lan-"+id, "yt-spoof-up-"+id
+	for _, ns := range []string{srv, member, lan, up} {
 		run(t, "ip", "netns", "add", ns)
 		t.Cleanup(func() { run(t, "ip", "netns", "delete", ns) })
 		run(t, "ip", "-n", ns, "link", "set", "lo", "up")
@@ -390,6 +396,7 @@ func TestACLForwardSpoof(t *testing.T) {
 	subnetIP := routerIP.Next().String()
 	// The member routes the node subnet back through the node, as ipv6rwc does.
 	run(t, "ip", "-n", member, "-6", "route", "add", subnet.String(), "dev", "mesh0")
+	run(t, "ip", "-n", member, "-6", "neigh", "replace", subnetIP, "lladdr", macs[0], "nud", "permanent", "dev", "mesh0")
 	run(t, "ip", "-n", srv, "link", "add", "lan0", "type", "veth", "peer", "name", "lan0", "netns", lan)
 	run(t, "ip", "-n", srv, "link", "set", "dev", "lan0", "up")
 	run(t, "ip", "-n", lan, "link", "set", "dev", "lan0", "up")
@@ -397,9 +404,22 @@ func TestACLForwardSpoof(t *testing.T) {
 	run(t, "ip", "-n", srv, "addr", "add", routerIP.String()+"/64", "dev", "lan0", "nodad")
 	run(t, "ip", "-n", lan, "addr", "add", "fd99::2/64", "dev", "lan0", "nodad")
 	run(t, "ip", "-n", lan, "addr", "add", subnetIP+"/64", "dev", "lan0", "nodad")
+	// Static like the mesh0 neighbors, so one probe needs no resolution.
+	run(t, "ip", "-n", lan, "link", "set", "dev", "lan0", "address", "02:00:00:00:03:03")
+	run(t, "ip", "-n", srv, "-6", "neigh", "replace", subnetIP, "lladdr", "02:00:00:00:03:03", "nud", "permanent", "dev", "lan0")
 	// The LAN host claims the node address; nodad keeps it from defending it.
 	run(t, "ip", "-n", lan, "addr", "add", ips[0]+"/128", "dev", "lan0", "nodad")
 	run(t, "ip", "-n", lan, "-6", "route", "add", ips[1], "via", "fd99::1", "dev", "lan0")
+	// An uplink neighbor of the router, not listed in subnet interfaces,
+	// claims another subnet address (D-26).
+	upSubnetIP := netip.MustParseAddr(subnetIP).Next().String()
+	run(t, "ip", "-n", srv, "link", "add", "up0", "type", "veth", "peer", "name", "up0", "netns", up)
+	run(t, "ip", "-n", srv, "link", "set", "dev", "up0", "up")
+	run(t, "ip", "-n", up, "link", "set", "dev", "up0", "up")
+	run(t, "ip", "-n", srv, "addr", "add", "fd97::1/64", "dev", "up0", "nodad")
+	run(t, "ip", "-n", up, "addr", "add", "fd97::2/64", "dev", "up0", "nodad")
+	run(t, "ip", "-n", up, "addr", "add", upSubnetIP+"/128", "dev", "up0", "nodad")
+	run(t, "ip", "-n", up, "-6", "route", "add", ips[1], "via", "fd97::1", "dev", "up0")
 	receive := func(ns, addr string) (func() string, func()) {
 		cmd := exec.Command("ip", "netns", "exec", ns, "python3", "-c", `
 import socket, sys
@@ -449,8 +469,10 @@ while True:
 	t.Cleanup(stopMember)
 	atNode, stopNode := receive(srv, "fd99::1")
 	t.Cleanup(stopNode)
-	send := func(src, dst, tag string) {
-		run(t, "ip", "netns", "exec", lan, "python3", "-c", `
+	atLAN, stopLAN := receive(lan, subnetIP)
+	t.Cleanup(stopLAN)
+	send := func(ns, src, dst, tag string) {
+		run(t, "ip", "netns", "exec", ns, "python3", "-c", `
 import socket, sys
 s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
 s.bind((sys.argv[1], 0))
@@ -460,10 +482,10 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 	// arrived reports whether a datagram from src reaches dst; tags keep a
 	// late datagram of an earlier probe from counting.
 	probe := 0
-	arrived := func(src, dst string, got func() string) bool {
+	arrivedFrom := func(ns, src, dst string, got func() string) bool {
 		probe++
 		tag := strconv.Itoa(probe)
-		send(src, dst, tag)
+		send(ns, src, dst, tag)
 		for {
 			l := got()
 			if l == tag {
@@ -474,6 +496,7 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 			}
 		}
 	}
+	arrived := func(src, dst string, got func() string) bool { return arrivedFrom(lan, src, dst, got) }
 	sources := []struct {
 		name, ip string
 		allowed  bool
@@ -483,15 +506,22 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 			t.Fatalf("without a table the %s does not reach the member: the bench does not model forwarding", s.name)
 		}
 	}
+	if !arrivedFrom(up, upSubnetIP, ips[1], atMember) {
+		t.Fatal("without a table a subnet source from the uplink does not reach the member: the bench does not model D-26")
+	}
 	if !arrived(ips[0], "fd99::1", atNode) {
 		t.Fatal("without a table the node does not accept its own address from the LAN: the bench does not model the spoof")
 	}
-	fw := acl.Firewall{ID: "a1b2c3", Interface: "mesh0", Self: m.Nodes[0].Key}
+	if !arrivedFrom(member, ips[1], subnetIP, atLAN) {
+		t.Fatal("without a table the member does not reach the LAN behind the node: the bench does not model forwarding out of tun")
+	}
+	fw := acl.Firewall{ID: "a1b2c3", Interface: "mesh0", Self: m.Nodes[0].Key, SubnetInterfaces: []string{"lan0"}}
 	policy, err := acl.Compile(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []*acl.Policy{nil, policy} {
+	load := func(p *acl.Policy) {
+		t.Helper()
 		script, err := fw.Script(p)
 		if err != nil {
 			t.Fatal(err)
@@ -501,6 +531,9 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("nft: %v %s", err, out)
 		}
+	}
+	for _, p := range []*acl.Policy{nil, policy} {
+		load(p)
 		name := "deny-all"
 		if p != nil {
 			name = "manifest"
@@ -510,6 +543,12 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 				t.Errorf("%s table: %s into tun arrived=%v", name, s.name, got)
 			}
 		}
+		if got := arrivedFrom(member, ips[1], subnetIP, atLAN); got != (p != nil) {
+			t.Errorf("%s table: member to the listed LAN arrived=%v", name, got)
+		}
+		if arrivedFrom(up, upSubnetIP, ips[1], atMember) {
+			t.Errorf("%s table: a subnet source from the unlisted uplink reached the member", name)
+		}
 		if arrived(ips[0], "fd99::1", atNode) {
 			t.Errorf("%s table: the node accepted its own address from the LAN", name)
 		}
@@ -517,4 +556,14 @@ s.sendto(sys.argv[3].encode(), (sys.argv[2], 2301))
 			t.Errorf("%s table: the node lost ordinary LAN traffic", name)
 		}
 	}
+	// Without subnet interfaces nothing is forwarded into tun.
+	fw.SubnetInterfaces = nil
+	load(policy)
+	if arrived(subnetIP, ips[1], atMember) {
+		t.Error("manifest table without subnet interfaces: the LAN subnet source reached the member")
+	}
+	if arrivedFrom(member, ips[1], subnetIP, atLAN) {
+		t.Error("manifest table without subnet interfaces: a member's packet the ACL allows was forwarded to the LAN")
+	}
+
 }

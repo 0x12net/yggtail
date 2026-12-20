@@ -76,8 +76,9 @@ func (a attempt) failAll(binds []binding) {
 
 // mapper is the state of one node's mappings across refreshes.
 type mapper struct {
-	desc  string // the description of our IGD entries, from [Description]
-	swept bool   // stale IGD entries of an earlier run have been looked for
+	desc  string   // the description of our IGD entries, from [Description]
+	swept bool     // stale IGD entries of an earlier run have been looked for
+	known *url.URL // the Location that last gave a usable WAN service, tried first
 }
 
 // refreshMappings is replaced by tests of the refresh loop.
@@ -379,9 +380,22 @@ func (m *mapper) create(ctx context.Context, binds []binding) attempt {
 		a.failAll(binds)
 		return a
 	}
+	// The Location that worked last time is fetched by unicast first, so
+	// spoofed SSDP answers cannot hide a router that was found before. It is
+	// kept across a failed fetch (the router may be rebooting) and replaced
+	// only by a Location discovery finds usable, or dropped when the device
+	// answered but has no usable WAN service.
+	if d, ok := knownDevice(ctx, m.known, gw); ok {
+		if service, control := igdClient(d); service != nil && atHost(control, gw) {
+			m.mapIGD(ctx, service, d.location.Host, src, binds, a)
+			return a
+		}
+		m.known = nil
+	}
 	for d := range discoverIGD(ctx, gw, src) {
 		service, control := igdClient(d)
 		if service != nil && atHost(control, gw) {
+			m.known = d.location
 			m.mapIGD(ctx, service, d.location.Host, src, binds, a)
 			return a
 		}

@@ -20,8 +20,9 @@ type model struct {
 	peers          []core.PeerInfo
 	sessions       []core.SessionInfo
 	calls, removed []string
-	refuse         map[string]error // CallPeer error by transport URI
-	dead           bool             // dials are accepted but fail at once
+	refuse         map[string]error  // CallPeer error by transport URI
+	pins           map[string]string // ?key= of the call that holds a transport URI
+	dead           bool              // dials are accepted but fail at once
 }
 
 func (m *model) GetPeers() []core.PeerInfo       { return m.peers }
@@ -38,7 +39,11 @@ func (m *model) CallPeer(u *url.URL, _ string) error {
 		}
 	}
 	m.calls = append(m.calls, u.String())
+	if m.pins == nil {
+		m.pins = map[string]string{}
+	}
 	if !m.dead {
+		m.pins[v.String()] = u.Query().Get("key")
 		m.peers = append(m.peers, core.PeerInfo{URI: v.String()})
 	}
 	return nil
@@ -52,6 +57,18 @@ func (m *model) RemovePeer(u *url.URL, _ string) error {
 		}
 	}
 	return nil
+}
+
+// RemoveCall is RemovePeer for the call with u's pin only, as in core; a link
+// the test put in peers by hand belongs to any caller.
+func (m *model) RemoveCall(u *url.URL, _ string) error {
+	v := *u
+	v.RawQuery = ""
+	if pin, ok := m.pins[v.String()]; ok && linked(m.peers, v.String()) && pin != u.Query().Get("key") {
+		return core.ErrLinkNotConfigured
+	}
+	delete(m.pins, v.String())
+	return m.RemovePeer(&v, "")
 }
 func pub(v byte) (string, ed25519.PublicKey) {
 	b := make(ed25519.PublicKey, 32)
@@ -678,5 +695,62 @@ func TestFilteredAddressKeepsNoSlot(t *testing.T) {
 	m.retry[endpointID{key, public}] = now.Add(time.Hour)
 	if m.targets(map[string]bool{}, nil, now.Add(time.Second))[key] || m.persistent[key] {
 		t.Fatal("a never dialed private address kept a cooling-down member's slot")
+	}
+}
+
+// D-25: member A lists member V's endpoint. The call pinned to A fails and
+// frees the transport URI; another caller (a punch probe, a beacon) links to V
+// on it. Ending A's attempt, as a key mismatch or at its timeout, must not
+// close V's link.
+func TestCancelKeepsAnotherCallersLink(t *testing.T) {
+	for _, upFirst := range []bool{true, false} {
+		m := &model{}
+		a, _ := pub(1)
+		v, vk := pub(2)
+		x := "quic://203.0.113.7:9000"
+		mgr := New(m, "", 1, time.Minute, nil)
+		mgr.Update(map[string][]string{a: {x}}, nil, nil)
+		now := time.Unix(100, 0)
+		mgr.step(now)
+		if !slices.Equal(m.calls, []string{x + "?key=" + a}) {
+			t.Fatal(m.calls)
+		}
+		m.peers = nil // the handshake with V's key fails the pin to A
+		other, _ := url.Parse(x + "?key=" + v)
+		if err := m.CallPeer(other, ""); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(time.Second)
+		if upFirst {
+			m.peers[0].Up, m.peers[0].Key = true, vk
+		} else {
+			at = now.Add(11 * time.Second)
+		}
+		mgr.step(at)
+		if _, ok := mgr.attempts[linkID{a, x}]; ok || len(m.removed) != 0 || !linked(m.peers, x) {
+			t.Fatal("another caller's link closed", upFirst, m.removed, m.peers)
+		}
+	}
+}
+
+// An idle link is closed by its own pin, or without one for a bootstrap hint
+// that has none; a call of another key that holds the URI by the time of the
+// close (the link was replaced after the sample) stays (D-25).
+func TestIdleCloseMatchesPin(t *testing.T) {
+	key, k := pub(1)
+	other, _ := pub(2)
+	uri := "quic://198.51.100.7:40000"
+	for pin, closed := range map[string]bool{key: true, "": true, other: false} {
+		c := &model{sessions: []core.SessionInfo{{Key: k, TXBytes: 1}}, pins: map[string]string{uri: pin}}
+		mgr := New(c, "", 0, time.Minute, nil)
+		mgr.Update(map[string][]string{key: {}}, nil, nil)
+		now := time.Unix(100, 0)
+		mgr.step(now)
+		c.peers = []core.PeerInfo{{URI: uri, RemoteAddr: "198.51.100.7:40000", Up: true, Key: k}, anchor()}
+		mgr.step(now.Add(time.Second))
+		mgr.step(now.Add(61 * time.Second))
+		if linked(c.peers, uri) == closed {
+			t.Fatal("pin", pin, "closed", !linked(c.peers, uri), c.removed)
+		}
 	}
 }

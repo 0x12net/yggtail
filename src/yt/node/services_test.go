@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -192,5 +193,27 @@ func TestPacketGateDrainsBeforePolicyChange(t *testing.T) {
 	g.forward(func() { called = true })
 	if !called {
 		t.Fatal("packet forwarding did not resume")
+	}
+}
+
+// The node logs the config warnings at start: subnet.interfaces with
+// firewall "none" is not enforced.
+func TestStartupLogsConfigWarnings(t *testing.T) {
+	t.Cleanup(func(prev func(string) (netlink.Link, error)) func() {
+		return func() { linkByName = prev }
+	}(linkByName))
+	linkByName = func(string) (netlink.Link, error) { return nil, netlink.LinkNotFoundError{} }
+	var out bytes.Buffer
+	l := log.New(&out, "", 0)
+	l.EnableLevel("warn")
+	cfg := config.Default()
+	cfg.Firewall = "none"
+	cfg.Subnet.Interfaces = []string{"lan0"}
+	n := runtimeNode{id: "a1b2c3", self: strings.Repeat("ab", 32), cfg: cfg, log: l}
+	if err := n.prepareFirewall(); err != nil {
+		t.Fatal(err)
+	}
+	if want := cfg.Warnings(); len(want) != 1 || !strings.Contains(out.String(), want[0]) {
+		t.Fatalf("log %q, warnings %q", out.String(), want)
 	}
 }

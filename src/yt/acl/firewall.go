@@ -22,6 +22,9 @@ type Firewall struct {
 	digest              [sha256.Size]byte
 	ID, Interface, Self string
 	DNSPort             uint16
+	// SubnetInterfaces are the only interfaces forwarded into tun from and
+	// out of tun to (config subnet.interfaces); empty forwards nothing.
+	SubnetInterfaces []string
 	// Test hooks: Exec runs nft and Revoke deletes matching conntrack entries.
 	// nil means nft(8) and netlink.
 	Exec   func(input string, args ...string) (string, error)
@@ -65,6 +68,11 @@ func nft(input string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// validInterface reports whether name is safe in a quoted nft iifname.
+func validInterface(name string) bool {
+	return name != "" && len(name) <= 15 && !strings.ContainsAny(name, "\\\"\n\r\x00*?")
+}
+
 const badTCP = "tcp flags & (syn|ack|fin|rst) != syn ct state new drop"
 
 func (f Firewall) Script(p *Policy) (string, error) {
@@ -75,8 +83,16 @@ func (f Firewall) Script(p *Policy) (string, error) {
 	if p != nil && p.id != f.ID {
 		return "", errors.New("foreign ACL policy")
 	}
-	if f.Interface == "" || len(f.Interface) > 15 || strings.ContainsAny(f.Interface, "\\\"\n\r\x00*?") {
+	if !validInterface(f.Interface) {
 		return "", errors.New("invalid tun interface name")
+	}
+	// Forwarding into tun is accepted only from the subnet interfaces.
+	into := []string{strconv.Quote(f.Interface)}
+	for _, name := range f.SubnetInterfaces {
+		if !validInterface(name) || name == f.Interface || name == "lo" {
+			return "", fmt.Errorf("invalid subnet interface %q", name)
+		}
+		into = append(into, strconv.Quote(name))
 	}
 	table := "yggtail_" + f.ID
 	var b strings.Builder
@@ -98,23 +114,39 @@ func (f Firewall) Script(p *Policy) (string, error) {
 		}
 		fmt.Fprintf(&b, " set r%d_src { type ipv6_addr; flags interval; auto-merge; elements = { %s } }\n", i+1, strings.Join(elements, ", "))
 	}
+	mesh, _ := manifest.NetworkPrefix(f.ID)
+	// pin keeps the network prefix on tun (section 13 item 16): a mesh
+	// address on another interface is a LAN host speaking as a member, or a
+	// route (an RA, a manual route) taking the node's traffic to a member off
+	// tun. The node subnet is exempt, as on a subnet router it lives on the
+	// LAN side; the node address is outside it and so pinned too.
+	pin := func(iface, field string) string {
+		return fmt.Sprintf("%s != { \"lo\", %q } ip6 %s %s ip6 %s != %s drop", iface, f.Interface, field, mesh, field, self.subnet)
+	}
 	// Linux accepts a packet for a local address on any interface: the node
 	// address is reachable only through tun, so the ACL cannot be bypassed from
 	// the LAN or another instance. The subnet may live on the LAN side.
-	// The node address as a source is equally pinned: only the node itself
-	// (lo) or tun can carry it, never a LAN neighbor spoofing it.
-	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; iifname != { \"lo\", %q } ip6 saddr %s drop; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), f.Interface, self.addr.Addr(), f.Interface)
+	fmt.Fprintf(&b, " chain input { type filter hook input priority filter; policy accept; iifname != { \"lo\", %q } ip6 daddr %s drop; %s; iifname %q jump in_ygg; }\n", f.Interface, self.addr.Addr(), pin("iifname", "saddr"), f.Interface)
 	egress := badTCP
 	if p == nil {
 		egress = "drop"
 	}
 	// Receivers attribute a packet to the node by its source, so forwarding
-	// into tun takes only sources from the node subnet (a subnet router's
-	// LAN). This drops the node address too: it is never inside the subnet.
-	// Locally generated packets pass the output hook, not this one.
-	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; iifname %q jump fwd_ygg; iifname != %q oifname %q ip6 saddr != %s drop; oifname %q %s; }\n", f.Interface, f.Interface, f.Interface, self.subnet, f.Interface, egress)
+	// into tun takes only packets from the subnet interfaces (the LAN behind
+	// a subnet router; none by default) and only with sources from the node
+	// subnet. This drops the node address too: it is never inside the
+	// subnet. Locally generated packets pass the output hook, not this one.
+	// Out of tun likewise only to the subnet interfaces, before fwd_ygg
+	// decides by the ACL; with none, nothing is forwarded either way.
+	outOfTun := fmt.Sprintf("iifname %q drop;", f.Interface)
+	intoTun := fmt.Sprintf("iifname != { %s } oifname %q drop;", strings.Join(into, ", "), f.Interface)
+	if len(into) > 1 {
+		outOfTun = fmt.Sprintf("iifname %q oifname != { %s } drop;", f.Interface, strings.Join(into[1:], ", "))
+		intoTun += fmt.Sprintf(" iifname != %q oifname %q ip6 saddr != %s drop;", f.Interface, f.Interface, self.subnet)
+	}
+	fmt.Fprintf(&b, " chain forward { type filter hook forward priority filter; policy accept; %s; %s; %s iifname %q jump fwd_ygg; %s oifname %q %s; }\n", pin("oifname", "daddr"), pin("iifname", "saddr"), outOfTun, f.Interface, intoTun, f.Interface, egress)
 	// A reply sent by the server after deletion must not create a reverse flow.
-	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; oifname %q %s; }\n", f.Interface, egress)
+	fmt.Fprintf(&b, " chain output { type filter hook output priority filter; policy accept; %s; oifname %q %s; }\n", pin("oifname", "daddr"), f.Interface, egress)
 	for _, c := range []struct {
 		name string
 		dst  netip.Prefix

@@ -12,9 +12,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	wire "github.com/miekg/dns"
+	"github.com/vishvananda/netlink"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/manifest"
 	"github.com/yggdrasil-network/yggdrasil-go/src/yt/overlay"
@@ -31,6 +33,7 @@ type Server struct {
 	cfg               config.DNS
 	tun, dir, id      string
 	addr              netip.AddrPort
+	mesh              netip.Prefix // fd<id>::/32 of this network
 	warn              func(string)
 	udp, tcp          *wire.Server
 	current           atomic.Pointer[settings]
@@ -65,6 +68,11 @@ func Start(cfg config.DNS, tun, dir string, addr netip.Addr, m *manifest.Manifes
 		}
 	}
 	s := &Server{cfg: cfg, tun: tun, dir: dir, id: m.Network.ID, warn: warn, addr: netip.AddrPortFrom(addr, uint16(port)), done: make(chan struct{})}
+	mesh, ok := manifest.NetworkPrefix(m.Network.ID)
+	if !ok {
+		return nil, errors.New("DNS: invalid network id")
+	}
+	s.mesh = mesh
 	z, err := newZone(m)
 	if err != nil {
 		return nil, err
@@ -78,6 +86,12 @@ func Start(cfg config.DNS, tun, dir string, addr netip.Addr, m *manifest.Manifes
 		tcp.Close()
 		return nil, fmt.Errorf("DNS bind %s (choose a free dns.listen port): %w", s.addr, err)
 	}
+	pc, err := newArrivalConn(udp, tun)
+	if err != nil {
+		tcp.Close()
+		udp.Close()
+		return nil, err
+	}
 	s.current.Store(&settings{zone: z})
 	for _, spec := range []string{"tcp", "udp"} {
 		ready := make(chan struct{})
@@ -87,7 +101,7 @@ func Start(cfg config.DNS, tun, dir string, addr netip.Addr, m *manifest.Manifes
 			srv.Listener = tcp
 			s.tcp = srv
 		} else {
-			srv.PacketConn = udp
+			srv.PacketConn = pc
 			s.udp = srv
 		}
 		go func() { failed <- srv.ActivateAndServe() }()
@@ -329,7 +343,39 @@ func upstreams(local, network []string, own netip.AddrPort) ([]string, []string)
 var localTTL = 2 * time.Second
 
 // interfaceAddrs lists the machine's addresses; a variable for tests.
-var interfaceAddrs = net.InterfaceAddrs
+var interfaceAddrs = routedAddrs
+
+// routedAddrs lists the addresses that have a local route, so that a reply
+// to them stays on the machine (see [routedAddr]).
+func routedAddrs() ([]net.Addr, error) {
+	links, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	up := make(map[int]bool, len(links))
+	for _, l := range links {
+		up[l.Index] = l.Flags&net.FlagUp != 0
+	}
+	list, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]net.Addr, 0, len(list))
+	for _, a := range list {
+		if a.IPNet != nil && routedAddr(up[a.LinkIndex], a.Flags) {
+			out = append(out, a.IPNet)
+		}
+	}
+	return out, nil
+}
+
+// routedAddr reports whether an address with these flags on an interface
+// that is up or not is this machine's: a tentative or DAD-failed address,
+// and one kept on a down interface, has no local route, so a SYN-ACK to it
+// would leave the machine and a TCP query from it could complete.
+func routedAddr(up bool, flags int) bool {
+	return up && flags&(syscall.IFA_F_DADFAILED|syscall.IFA_F_TENTATIVE) == 0
+}
 
 // localAddrs caches the machine's interface addresses for localTTL, but only
 // to refuse: an address the cached list lacks is refused, an address it has
@@ -369,7 +415,12 @@ func (l *localAddrs) contains(ip netip.Addr, now time.Time) bool {
 
 // localClient reports whether remote is an address of this machine. The
 // resolver's own address, the usual source, and loopback skip the interface
-// listing; a foreign source is refused from the cached listing.
+// listing. Any other source inside an overlay prefix (this network's
+// fd<id>::/32, another yggtail network on the machine, 200::/7) is refused
+// without a listing: a member may send from any address of its own /64, and
+// with firewall "none" such a source may also be an address of this machine
+// (section 15, item 185). A foreign source is refused from the cached
+// listing.
 func (s *Server) localClient(remote net.Addr) bool {
 	host, _, err := net.SplitHostPort(remote.String())
 	if err != nil {
@@ -382,6 +433,9 @@ func (s *Server) localClient(remote net.Addr) bool {
 	ip = ip.WithZone("").Unmap()
 	if ip == s.addr.Addr() || ip.IsLoopback() {
 		return true
+	}
+	if s.mesh.Contains(ip) || overlay.Contains(ip) {
+		return false
 	}
 	return s.locals.contains(ip, time.Now())
 }
@@ -463,21 +517,83 @@ func (h *upstreamHealth) keep(servers []string) {
 }
 
 // forward tries the upstreams, those that answered recently first, and
-// returns the first answer that is neither SERVFAIL nor REFUSED.
+// returns the first answer that is neither SERVFAIL nor REFUSED nor an error
+// without a question section. Each exchange carries a fresh random ID and
+// accepts only an answer with that ID and the query's question, or an error
+// answer without one (see [matches]); the reply gets the client's ID back.
 func forward(q *wire.Msg, servers []string, h *upstreamHealth) *wire.Msg {
 	for _, addr := range h.order(servers, time.Now()) {
 		ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
-		client := &wire.Client{Net: "udp", UDPSize: 65535}
-		r, _, err := client.ExchangeContext(ctx, q, addr)
+		r, err := exchange(ctx, "udp", q, addr)
 		if err == nil && r.Truncated {
-			client.Net = "tcp"
-			r, _, err = client.ExchangeContext(ctx, q, addr)
+			r, err = exchange(ctx, "tcp", q, addr)
 		}
 		cancel()
 		h.report(addr, err == nil, time.Now())
-		if err == nil && r.Rcode != wire.RcodeServerFailure && r.Rcode != wire.RcodeRefused {
+		if err == nil && r.Rcode != wire.RcodeServerFailure && r.Rcode != wire.RcodeRefused && len(r.Question) != 0 {
+			r.Id = q.Id
 			return r
 		}
 	}
 	return new(wire.Msg).SetRcode(q, wire.RcodeServerFailure)
+}
+
+// errMismatch is a TCP answer with another ID or question than the query's.
+var errMismatch = errors.New("upstream answer does not match the query")
+
+// exchange sends q to addr under a fresh random ID and returns the answer
+// with that ID that [matches] q. Over UDP a datagram that does not match,
+// or does not parse, is skipped until the deadline, so a stray or forged
+// one does not displace the real answer; over TCP it ends the exchange.
+func exchange(ctx context.Context, network string, q *wire.Msg, addr string) (*wire.Msg, error) {
+	m := *q
+	m.Id = wire.Id()
+	co, err := (&wire.Client{Net: network}).DialContext(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	defer co.Close()
+	co.UDPSize = wire.MaxMsgSize
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := co.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
+	}
+	if err := co.WriteMsg(&m); err != nil {
+		return nil, err
+	}
+	for {
+		r, err := co.ReadMsg()
+		if err == nil && r.Id == m.Id && matches(r, m.Question) {
+			return r, nil
+		}
+		if network != "udp" {
+			if err == nil {
+				err = errMismatch
+			}
+			return nil, err
+		}
+		if _, ok := errors.AsType[net.Error](err); ok {
+			return nil, err
+		}
+	}
+}
+
+// matches reports whether r answers the question: its question section
+// equals it, or r is an error answer without question and answer sections
+// (FORMERR from a server without EDNS, a bare REFUSED or NOTIMP), which
+// forward takes as that server's failure.
+func matches(r *wire.Msg, question []wire.Question) bool {
+	if len(r.Question) == 0 {
+		return len(r.Answer) == 0 && r.Rcode != wire.RcodeSuccess && r.Rcode != wire.RcodeNameError
+	}
+	return sameQuestion(r.Question, question)
+}
+
+// sameQuestion compares question sections: names case-insensitively
+// (the wire form is ASCII), types and classes exactly.
+func sameQuestion(a, b []wire.Question) bool {
+	return slices.EqualFunc(a, b, func(x, y wire.Question) bool {
+		return x.Qtype == y.Qtype && x.Qclass == y.Qclass && strings.EqualFold(x.Name, y.Name)
+	})
 }

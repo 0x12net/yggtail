@@ -16,7 +16,8 @@ import sys
 # Path prefix -> (netns scenarios, other benches). A scenario name "*" means
 # the whole netns bench. Longer prefixes are listed before shorter ones only
 # for reading; every matching prefix counts.
-ACL = ["TestACLRevocation", "TestACLInterfaceBinding", "TestACLForwardSpoof", "TestDNSAndACL"]
+ACL = ["TestACLRevocation", "TestACLInterfaceBinding", "TestACLForwardSpoof", "TestDNSAndACL",
+       "TestMeshPrefixPinned"]
 LINKS = ["TestBlindLAN", "TestEndpointDiscovery", "TestNATTraversal", "TestFailoverSessions"]
 MANIFEST = ["TestManifestNetwork", "TestManifestPush", "TestLargeManifestTransfer",
             "TestTreeRootMembershipCatchup"]
@@ -70,11 +71,15 @@ def changed(argv):
     if argv[:1] == ["--cached"]:
         out = git("diff", "--cached", "--name-only")
     else:
-        base = argv[0] if argv else git("merge-base", "HEAD", "yggtail")
+        base = argv[0] if argv else git("merge-base", "HEAD", "yggtail", "--")
         if base is None:
             sys.exit("benches: no base ref (pass one, e.g. yggtail)")
-        out = git("diff", "--name-only", base)
-    return [p for p in (out or "").splitlines() if p]
+        # `--` ends the revisions: the built binary in the root is named like
+        # the main branch.
+        out = git("diff", "--name-only", base, "--")
+    if out is None:
+        sys.exit("benches: git diff failed")
+    return [p for p in out.splitlines() if p]
 
 
 def plan(paths):

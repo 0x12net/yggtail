@@ -407,7 +407,7 @@ func (n *runtimeNode) probePeer(key string, v uint64, candidates []netip.AddrPor
 	defer func() {
 		for _, u := range calls {
 			if u.Host != winner {
-				_ = n.core.RemovePeer(u, "")
+				_ = n.core.RemoveCall(u, "") // only this call: the URI may hold another link by now (D-25)
 			}
 		}
 	}()

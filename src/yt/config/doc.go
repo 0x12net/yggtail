@@ -31,6 +31,12 @@
 //     interfaces cannot be seen without probing the system, which validation
 //     does not do: the node refuses to start when tun.name names an existing
 //     interface that is not a tun device (its firewall filters tun by name);
+//   - subnet.interfaces entries follow the tun.name rules, are not lo or
+//     tun.name and appear once: they become iifname matches of the forward
+//     chain (package acl), which forwards into and out of tun only through them;
+//     yggtail-* names are refused, as they name yggtail's own tun devices;
+//     Warnings reports the list set together with firewall "none", where
+//     nothing enforces it;
 //   - tun.mtu is 1280..65535 (the IPv6 minimum, and the upstream maximum for
 //     Linux);
 //   - dns.listen is "auto" or "auto:<port>": the address is always the node's

@@ -35,6 +35,7 @@ type Config struct {
 	Multicast Multicast `json:"multicast"`
 	Links     Links     `json:"links"`
 	Tun       Tun       `json:"tun"`
+	Subnet    Subnet    `json:"subnet"`
 	DNS       DNS       `json:"dns"`
 	Firewall  string    `json:"firewall"`
 	Admin     string    `json:"admin"`
@@ -58,6 +59,11 @@ type Tun struct {
 	Name string `json:"name"`
 	MTU  int    `json:"mtu"`
 }
+
+// Subnet is the LAN behind a subnet router.
+type Subnet struct {
+	Interfaces []string `json:"interfaces"`
+}
 type DNS struct {
 	Enabled     bool     `json:"enabled"`
 	Listen      string   `json:"listen"`
@@ -71,7 +77,7 @@ func Default() Config {
 		NAT:       NAT{UPnP: true, HolePunching: true},
 		Multicast: Multicast{Enabled: true, Exclude: []string{"yggtail-*", "docker*", "veth*", "br-*", "virbr*", "lo"}, Include: []string{}},
 		Links:     Links{Persistent: 3, DirectIdleTimeout: "5m"},
-		Tun:       Tun{MTU: 65535}, DNS: DNS{Enabled: true, Listen: "auto", System: "resolved", Nameservers: []string{}},
+		Tun:       Tun{MTU: 65535}, Subnet: Subnet{Interfaces: []string{}}, DNS: DNS{Enabled: true, Listen: "auto", System: "resolved", Nameservers: []string{}},
 		Firewall: "nftables", LogLevel: "info",
 	}
 }
@@ -178,6 +184,17 @@ func (c Config) validate() error {
 	if c.Tun.Name == "lo" {
 		return errors.New(`invalid tun.name "lo": the loopback interface`)
 	}
+	for i, name := range c.Subnet.Interfaces {
+		if !tunName.MatchString(name) || name == "." || name == ".." || name == "lo" || name == c.Tun.Name {
+			return fmt.Errorf("invalid subnet.interfaces entry %q: 1-15 letters, digits, '_', '.' or '-', not lo or tun.name", name)
+		}
+		if strings.HasPrefix(name, "yggtail-") {
+			return fmt.Errorf("invalid subnet.interfaces entry %q: yggtail-* names a tun interface of yggtail, not a LAN", name)
+		}
+		if slices.Contains(c.Subnet.Interfaces[:i], name) {
+			return fmt.Errorf("subnet.interfaces lists %q twice", name)
+		}
+	}
 	if c.Tun.MTU < 1280 || c.Tun.MTU > 65535 {
 		return errors.New("tun.mtu must be between 1280 and 65535")
 	}
@@ -230,6 +247,15 @@ func (c Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// Warnings lists settings that are valid but do not do what they say.
+func (c Config) Warnings() []string {
+	var out []string
+	if len(c.Subnet.Interfaces) > 0 && c.Firewall == "none" {
+		out = append(out, `subnet.interfaces is enforced only with firewall "nftables": with "none" the kernel forwards between tun and every interface`)
+	}
+	return out
 }
 
 // A zoned address would pass the resolver's guard against forwarding to

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run on a Linux Docker host with two native Debian packages built by contrib/deb/generate.sh.
 # Usage: test/upgrade/run.sh old.deb new.deb [--link-version-change]
+# old.deb must be built at or after block 23.5 (trust.json v5); an older one writes v4, which the new binary refuses.
 set -euo pipefail
 old=$(realpath "${1:?old .deb required}")
 new=$(realpath "${2:?new .deb required}")

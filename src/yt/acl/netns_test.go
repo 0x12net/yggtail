@@ -115,7 +115,7 @@ func aclExampleWorker(t *testing.T, role string, p *Policy) {
 	if role == "apply" {
 		for _, n := range example().Nodes {
 			if n.Name == args[0] {
-				fw := Firewall{ID: "a1b2c3", Self: n.Key, Interface: "mesh0"}
+				fw := Firewall{ID: "a1b2c3", Self: n.Key, Interface: "mesh0", SubnetInterfaces: []string{"lan0"}}
 				if err := fw.Apply(p); err != nil {
 					t.Fatal(err)
 				}

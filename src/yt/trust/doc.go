@@ -20,8 +20,8 @@
 // key that lists old and new, then one signed by the new key alone. The admin
 // procedure is in docs/usage.md. Signatures are checked before the payload is
 // parsed. Unknown root IDs are skipped; an envelope without a valid trusted
-// signature is never validated. For a member's missed-rotation diagnostic
-// only its network ID and serial are read and the reported untrusted signer
+// signature is never validated, and a pushed one is not read at all. For a
+// member's missed-rotation diagnostic only its network ID and serial are read and the reported untrusted signer
 // fingerprints are verified once per rejected envelope.
 //
 // [Store.AcceptPushed] applies the same rules to an envelope from the push
@@ -36,12 +36,25 @@
 // The serial alone in the stored envelope would make the floor 0 whenever
 // it does not decode, and an old envelope signed by a trusted root (from a
 // removed member, by push or gossip) would be accepted again. So every
-// commit also writes the accepted serial and the SHA-256 of its envelope,
-// and acceptance requires a serial above both the loaded manifest's and the
-// floor's. The envelope whose hash is the floor's is accepted again while
-// the loaded manifest is older: it restores an ignored manifest. Only
-// trust reset lowers the floor (section 15, item 50): it writes none, or the
-// serial and hash of the manifest it installs. An absent floor reads as 0.
+// commit also writes the accepted serial and the SHA-256 of its signed
+// payload, and acceptance requires a serial above both the loaded manifest's
+// and the floor's. Any envelope of the floor's payload with a signature of a
+// currently trusted root is accepted again while the loaded manifest is
+// older: it restores an ignored manifest. The floor is keyed on the payload,
+// not the envelope, because an envelope is malleable: anyone can append a
+// well-formed entry of an unknown signer, and a variant taken first would
+// make the original bytes a rollback and, after damage, the only way back
+// (D-20). The payload carries root_keys, id and serial, so an equal payload
+// is the same policy. While the manifest is loaded, another envelope of its
+// payload returns [ErrAlreadyAccepted]: no write, no rejected-cache entry,
+// and the stored envelope stays as it was. Nodes holding different envelopes
+// of one serial need not converge on bytes: gossip fetches only a higher
+// serial than its own (package node), so they never request each other's
+// variant. Only trust reset lowers the floor (section 15, item 50): it
+// writes none, or the serial and payload hash of the manifest it installs.
+// An absent floor reads as 0. A version 4 trust.json, whose floor hashed
+// the envelope, is refused by [Open] with a pointer to trust reset rather
+// than opened without a floor.
 //
 // # Rejected cache
 //
@@ -77,7 +90,7 @@
 // still writes, so an older one that failed cannot hold the node back. [Open] parses the stored envelope without
 // re-verifying its signatures (section 15, item 55): the node verified it
 // when it was accepted, and its signer may have rotated out since. A stored
-// manifest that fails parsing, carries a foreign id or does not match the
-// floor's hash is ignored and reported by [Store.Ignored]; the node then
+// manifest that fails parsing, carries a foreign id or whose payload does not
+// match the floor's hash is ignored and reported by [Store.Ignored]; the node then
 // starts without one, still bound by the floor.
 package trust

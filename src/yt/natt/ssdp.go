@@ -29,16 +29,26 @@ var (
 	discoverTimeout = 12 * time.Second
 )
 
-// maxLocations is how many distinct gateway Locations one search accepts. A
-// LAN host can spoof answers from the gateway's IP; each Location costs a dial
-// to the gateway, so a flood must not turn into a port scan or a long stall.
-const maxLocations = 4
+// maxFetches is how many distinct gateway Locations one search fetches. A LAN
+// host can spoof answers from the gateway's IP; each fetch costs a dial to the
+// gateway, so a flood must not turn into a port scan or a long stall. The cap
+// is on fetches, not on answers read: the search listens for its whole time
+// budget, so a few spoofed answers sent before the router's own do not hide
+// it. A flood of more than maxFetches answers ahead of the router still can,
+// which the remembered Location of [mapper] and the retry cover.
+const maxFetches = 128
 
 // igdTargets are the search targets; an IGD:2 also answers IGD:1.
 var igdTargets = []string{
 	"urn:schemas-upnp-org:device:InternetGatewayDevice:1",
 	"urn:schemas-upnp-org:device:InternetGatewayDevice:2",
 }
+
+// searchFetchTimeout bounds one description fetch during discovery: fetches
+// run one at a time, so a few spoofed Locations that point at filtered ports
+// must not use the whole deadline before the router's own is tried. The
+// router's description is small and local.
+var searchFetchTimeout = 2 * time.Second
 
 // descriptionLimit bounds a device description and a SOAP answer.
 const descriptionLimit = 256 << 10
@@ -106,7 +116,7 @@ func discoverIGD(ctx context.Context, gw, src netip.Addr) iter.Seq[gatewayDevice
 		ctx, cancel := context.WithTimeout(ctx, discoverTimeout)
 		defer cancel()
 		for loc := range searchSSDP(ctx, gw, src) {
-			root, err := fetchDescription(ctx, loc)
+			root, err := fetchDescription(ctx, loc, searchFetchTimeout)
 			if err != nil {
 				continue
 			}
@@ -118,9 +128,9 @@ func discoverIGD(ctx context.Context, gw, src netip.Addr) iter.Seq[gatewayDevice
 }
 
 // searchSSDP sends M-SEARCH from src and delivers the distinct Locations the
-// gateway answers with, at most maxLocations, until ssdpWait or ctx ends.
+// gateway answers with, at most maxFetches, until ssdpWait or ctx ends.
 func searchSSDP(ctx context.Context, gw, src netip.Addr) <-chan *url.URL {
-	out := make(chan *url.URL, maxLocations)
+	out := make(chan *url.URL, maxFetches)
 	conn, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(src, 0)))
 	if err != nil {
 		close(out)
@@ -150,7 +160,7 @@ func searchSSDP(ctx context.Context, gw, src netip.Addr) <-chan *url.URL {
 		defer stop()
 		var seen []string
 		buf := make([]byte, 2048)
-		for len(seen) < maxLocations && ctx.Err() == nil && time.Now().Before(deadline) {
+		for ctx.Err() == nil && time.Now().Before(deadline) {
 			n, from, err := conn.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				var ne net.Error
@@ -160,11 +170,11 @@ func searchSSDP(ctx context.Context, gw, src netip.Addr) <-chan *url.URL {
 				continue
 			}
 			loc := gatewayLocation(buf[:n], from, gw)
-			if loc == nil || slices.Contains(seen, loc.String()) {
+			if loc == nil || len(seen) >= maxFetches || slices.Contains(seen, loc.String()) {
 				continue
 			}
 			seen = append(seen, loc.String())
-			out <- loc // never blocks: the buffer holds maxLocations
+			out <- loc // never blocks: the buffer holds maxFetches
 		}
 	}()
 	return out
@@ -193,9 +203,23 @@ func gatewayLocation(packet []byte, from netip.AddrPort, gw netip.Addr) *url.URL
 	return loc
 }
 
+// knownDevice fetches the description at loc, the Location that last gave a
+// usable WAN service, by unicast, without a search. loc must still point to
+// the gateway; the caller falls back to discovery when it returns false.
+func knownDevice(ctx context.Context, loc *url.URL, gw netip.Addr) (gatewayDevice, bool) {
+	if loc == nil || loc.Scheme != "http" || loc.User != nil || !atHost(loc, gw) {
+		return gatewayDevice{}, false
+	}
+	root, err := fetchDescription(ctx, loc, soapTimeout)
+	if err != nil {
+		return gatewayDevice{}, false
+	}
+	return gatewayDevice{root, loc}, true
+}
+
 // fetchDescription reads a root device description with gatewayHTTP.
-func fetchDescription(ctx context.Context, loc *url.URL) (*goupnp.RootDevice, error) {
-	ctx, cancel := context.WithTimeout(ctx, soapTimeout)
+func fetchDescription(ctx context.Context, loc *url.URL, timeout time.Duration) (*goupnp.RootDevice, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc.String(), nil)
 	if err != nil {

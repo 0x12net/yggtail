@@ -148,6 +148,9 @@ func (c cli) configCommand(command string, o options) error {
 		if !found {
 			fmt.Fprintf(c.stderr, "No config file %s; the node runs on the defaults\n", file)
 		}
+		for _, w := range cfg.Warnings() {
+			fmt.Fprintln(c.stderr, "Warning:", w)
+		}
 	}
 	var err error
 	switch {

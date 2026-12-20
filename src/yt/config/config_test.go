@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hjson/hjson-go/v4"
@@ -93,5 +94,37 @@ func TestEndpointConfig(t *testing.T) {
 		if _, err := Parse([]byte(input)); err == nil {
 			t.Errorf("accepted %s", input)
 		}
+	}
+}
+
+// subnet.interfaces names the LAN interfaces a subnet router forwards from
+// (D-26): interface names only, not lo or tun, each once; empty by default.
+func TestSubnetInterfaces(t *testing.T) {
+	if got := Default().Subnet.Interfaces; got == nil || len(got) != 0 {
+		t.Fatalf("default %v", got)
+	}
+	cfg, err := Parse([]byte(`{subnet:{interfaces:["lan0","br-lan.10"]}}`))
+	if err != nil || !reflect.DeepEqual(cfg.Subnet.Interfaces, []string{"lan0", "br-lan.10"}) {
+		t.Fatalf("Parse = %v, %v", cfg.Subnet.Interfaces, err)
+	}
+	for _, input := range []string{`{subnet:{interfaces:["lo"]}}`, `{subnet:{interfaces:["eth*"]}}`, `{subnet:{interfaces:[""]}}`, `{subnet:{interfaces:[".."]}}`, `{subnet:{interfaces:["a\"b"]}}`, `{subnet:{interfaces:["sixteen-chars-xx"]}}`, `{subnet:{interfaces:["lan0","lan0"]}}`, `{tun:{name:"mesh"},subnet:{interfaces:["mesh"]}}`, `{subnet:{interfaces:["yggtail-d4e5f6"]}}`, `{subnet:{interfaces:"lan0"}}`, `{subnet:{iface:["lan0"]}}`} {
+		if _, err := Parse([]byte(input)); err == nil {
+			t.Errorf("accepted invalid %s", input)
+		}
+	}
+}
+
+// subnet.interfaces without the nftables firewall is valid but has no effect.
+func TestWarnings(t *testing.T) {
+	cfg, err := Parse([]byte(`{firewall:"none",subnet:{interfaces:["lan0"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cfg.Warnings(); len(w) != 1 || !strings.Contains(w[0], "subnet.interfaces") {
+		t.Fatalf("warnings %q", w)
+	}
+	cfg.Firewall = "nftables"
+	if w := cfg.Warnings(); len(w) != 0 {
+		t.Fatalf("warnings %q", w)
 	}
 }

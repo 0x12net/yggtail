@@ -16,6 +16,73 @@ Format:
 
 ---
 
+## D-30 [ ] acl, test: `TestACLExamplesOnWire` is never run by any runner
+- found: 2026-12-20, task 23.11 | repro: `test/netns/docker.sh` builds only `./test/netns` (`go test -c -tags netns ./test/netns`), so the scenario in `src/yt/acl/netns_test.go` runs only by hand in the netns image
+- expected / actual: the acl `doc.go` says it runs through the netns bench / no runner, CI or `scripts/benches.py` line runs it; task 23.11 ran it by hand (pass).
+
+## D-29 [x] node: a subnet router refuses to restart because of its own LAN route
+- found: 2026-12-20, task 23.2 | repro: a node with `<subnet>::1/64 dev lan0` (usage 8.7) restarts; `checkRoute` sees a route inside fd<id>::/32 that is not on tun
+- expected / actual: the node's own subnet routed to a LAN is no conflict / the start is refused with a prefix conflict.
+- fix: task 23.2 and 23.11 (exempt only with `subnet.interfaces` set), TestMeshRouteConflicts
+
+## D-28 [ ] trust: a floor manifest signed only outside its own `root_keys` cannot be restored
+- found: 2026-12-20, review of task 23.5 | repro: not reproduced, by reading `newer`/`accept` in `src/yt/trust/trust.go`; accept a manifest with `root_keys: {b}` signed only by the then-trusted `a` (allowed by section 15 item 119), then damage the stored envelope
+- expected / actual: any trusted envelope of the floor's payload restores the node / restoring needs a signature from a root in the floor's own `root_keys`, so no envelope of that payload does and only `trust reset --manifest-file` recovers it.
+
+## D-27 [ ] node, linkmgr: a punch probe that ends can cancel linkmgr's call to the same member
+- found: 2026-12-20, review of task 23.10 | repro: not reproduced, by reading `probePeer` in `src/yt/node/nat.go` and `RemoveCall`; the probe's call fails, linkmgr dials the same member on the same URI (same pin), the probe times out and removes the call
+- expected / actual: ending a probe removes only the probe's own call / `RemoveCall` matches by URI and pin set, not by caller, so linkmgr's call to that member is closed and its endpoint backed off. Only links to the same member are affected (not D-25). A per-call token returned by `CallPeer` would fix it.
+
+## D-26 [x] acl: forwarding into tun takes a subnet source from any interface
+- found: 2026-12-20, review of the audit (block 23) | repro: by reading the forward chain in `src/yt/acl/testdata/active.nft` (`iifname != tun oifname tun ip6 saddr != <subnet> drop`); on a subnet router with forwarding on, a host on the uplink segment sends a frame to the router's MAC with a member as destination and a source inside the router's /64
+- expected / actual: only the LAN behind the node can speak as `subnet:<node>` / any L2 neighbor of any interface of the router can, one way (replies go to the LAN interface).
+- fix: task 23.11, TestSubnetInterfaces, TestACLForwardSpoof, TestWarnings, TestMeshRoutingUnroutedSubnet
+
+## D-25 [x] core, node, linkmgr: `RemovePeer` by URI can close a link another call established
+- found: 2026-12-20, audit (block 23) | repro: TestRemoveCallKeepsAnotherCallersLink; first found by reading `src/core/link.go` (`RemovePeer`), `probePeer` in `src/yt/node/nat.go`, `linkmgr.cancel`
+- expected / actual: ending a punch probe or a cancelled dial removes only its own call / the link that currently holds the URI is closed whatever its key, so a member whose PunchOffer names another member's endpoint can get the later link to that member closed.
+- fix: task 23.10, TestRemoveCallKeepsAnotherCallersLink, TestRemoveCallPins, TestCancelKeepsAnotherCallersLink, TestIdleCloseMatchesPin
+
+## D-24 [x] dns: a forwarded query keeps the client's ID and the answer's question is not compared
+- found: 2026-12-20, audit (block 23) | repro: not reproduced, by reading `forward` in `src/yt/dns/server.go`
+- expected / actual: an upstream answer is relayed only for the question asked, under an ID the node chose / the client's ID goes upstream and any answer with that ID is relayed.
+- fix: task 23.9, TestForwardMatchesAnswer, TestForwardQuestionlessError
+
+## D-23 [x] dns: with `firewall: "none"` the resolver serves a query that came over tun with a local source
+- found: 2026-12-20, audit (block 23) | repro: a node with an address inside a member's /64 and `firewall: "none"`; that member sends a query whose source is the node's LAN address (kernel delivery confirmed in a namespace, the whole path is by reading)
+- expected / actual: the resolver never answers another machine (section 13 item 15) / `localClient` sees an interface address and the query is served and forwarded; the answer goes to the local address.
+- fix: task 23.8, TestMeshSourceRefused, TestArrivalCheck, TestRoutedAddr, TestStartFailsClosed
+
+## D-22 [x] ipv6rwc: packet-too-big is sent before the address checks
+- found: 2026-12-20, audit (block 23) | repro: a member sends an oversized packet with the node as destination and another member X as source; `readPC` in `src/ipv6rwc/ipv6rwc.go`
+- expected / actual: no ICMP for a source the sender does not own / X gets a packet-too-big from the node with up to 472 bytes the sender chose.
+- fix: task 23.7, TestPacketTooBigAfterAddressChecks
+
+## D-21 [x] trust: a pushed envelope's payload is parsed before a trusted signature
+- found: 2026-12-20, audit (block 23) | repro: push an envelope of an unknown signer; `e.Header()` in `src/yt/trust/trust.go` runs before `pushed` is tested
+- expected / actual: nothing of a non-member's payload is read (package trust doc) / the payload (at most 40 KiB) is parsed and discarded; no state changes.
+- fix: task 23.6, TestPushedUnknownSignerPayloadUnread
+
+## D-20 [x] trust: the rollback floor pins the hash of a malleable envelope
+- found: 2026-12-20, audit (block 23) | repro: append a well-formed entry of an unknown signer to the newest envelope and push it before the original; then damage the stored envelope
+- expected / actual: any trusted envelope of the floor's payload restores the node / the variant is accepted and its hash becomes the floor, the original bytes are "not newer", and after damage only the exact variant is taken at that serial.
+- fix: task 23.5, TestFloorVariantThenOriginal, TestFloorVariantRestoresDamagedState, TestRelayedVariantNotPenalized
+
+## D-19 [x] natt: four spoofed SSDP answers hide the router's own
+- found: 2026-12-20, audit (block 23) | repro: a responder that answers the M-SEARCH with four dead Locations on the gateway address before the router answers (now TestSSDPSpoofedLocationsKeepRouter)
+- expected / actual: a spoofed answer with a dead Location does not hide the router (package natt doc) / the read loop stops at four accepted Locations, no mapping is made and leases lapse.
+- fix: task 23.4, TestSSDPSpoofedLocationsKeepRouter, TestKnownLocationSurvivesFailure, TestSSDPHangingSpoofedLocationsKeepRouter
+
+## D-18 [x] multicast: a stale or forged beacon with a member's key holds that member's dial slot
+- found: 2026-12-20, audit (block 23) | repro: from the member's address send 20 beacons per second with the member's key and a dead port, and the member's real beacon once per second (now TestStaleBeaconKeepsMemberSlot)
+- expected / actual: the member's own beacon leads to a dial (section 15 item 134) / the slot id has no port, the dead port is dialed and the real one never is while the stale beacon repeats.
+- fix: task 23.3, TestStaleBeaconKeepsMemberSlot, TestBeaconRotatingPortsDoNotDrainReserve, TestBeaconStaleKnownPortAgesOut, TestBeaconCallFailed
+
+## D-17 [x] acl, node: a LAN host's Router Advertisement takes routes to members off tun
+- found: 2026-12-20, audit (block 23) | repro: in a namespace with the golden active table, a veth neighbor sends an RA with a prefix option for a member's /64 (L and A set), then answers for the member's address
+- expected / actual: mesh addresses are reachable only through tun, and a LAN host cannot speak as a member (section 13 item 10) / the kernel installs an on-link /64 on the LAN interface, the node's connection to the member goes to the LAN in clear and is answered there; without the RA a packet with a member's source is accepted on the LAN address of the machine.
+- fix: task 23.2, TestMeshPrefixPinned (netns and acl unit, with task 23.1), TestMeshRouting, TestMeshRoutingRestored
+
 ## D-16 [ ] ironwood test: TestNeighborFloodLeavesNodeResponsive is timing-bound under load
 - found: 2026-12-20, block 21 (workers C, D) | repro: `scripts/check.sh` while other `go test` runs load the host (load average above 20)
 - expected / actual: the test passes on any host / it failed twice with a 116 ms wait behind the flood; it passes alone and on rerun.

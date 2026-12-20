@@ -268,7 +268,11 @@ func (c cli) reset(o options) error {
 	}
 	// One write replaces roots, rollback floor and manifest: none, or the
 	// supplied manifest, whose serial may be lower (section 15 item 50).
-	b, err := json.Marshal(trust.NewState(id, roots, serial, raw))
+	state, err := trust.NewState(id, roots, serial, raw)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}

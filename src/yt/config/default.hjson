@@ -66,6 +66,18 @@
     mtu: 65535
   }
 
+  # ─── LAN behind this node (subnet router) ─────────────────────────────
+  subnet: {
+    # Interfaces whose hosts may send into the network from the node's /64
+    # subnet. Every host on such a LAN speaks as subnet:<this node>, so list
+    # only a LAN you control and grant `from: subnet:<node>` with care.
+    # Packets from the network are forwarded only to these interfaces (the
+    # ACL still decides). Empty = nothing is forwarded either way.
+    # Enforced only with firewall "nftables". Not lo or yggtail-* names.
+    # Example: ["lan0"]
+    interfaces: []
+  }
+
   # ─── DNS ──────────────────────────────────────────────────────────────
   dns: {
     # Answer queries for network names: <name>.<base_domain>, *.<name>.<base_domain>,

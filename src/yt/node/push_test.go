@@ -3,7 +3,10 @@ package node
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -215,9 +218,31 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 	}
 }
 
+// variantOf adds a well-formed signature entry of an unknown signer to raw:
+// same payload and trusted signature, other envelope bytes (D-20).
+func variantOf(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	e, err := manifest.ParseManifestEnvelope(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := make([]byte, 1952)
+	if _, err := rand.Read(pub); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pub)
+	e.Sigs = append(e.Sigs, manifest.Signature{Key: hex.EncodeToString(sum[:]), Pub: pub, Sig: make([]byte, keys.MLDSA65SignatureSize)})
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestPushVerdicts(t *testing.T) {
 	f := newPushFixture(t)
 	n := f.n
+	current := f.sign(t, "a1b2c3", 3, f.root)
 	pad := strings.Repeat("x", manifest.MaxPayload)
 	payload := []byte(`{"pad":"` + pad + `"}`)
 	signature, err := f.root.Sign(manifest.ManifestContext, payload)
@@ -234,8 +259,9 @@ func TestPushVerdicts(t *testing.T) {
 		verdict byte
 		cached  bool
 	}{
-		{"newer", f.sign(t, "a1b2c3", 3, f.root), pushAccepted, false},
+		{"newer", current, pushAccepted, false},
 		{"older", f.sign(t, "a1b2c3", 2, f.root), pushNotNewer, false},
+		{"variant of the current", variantOf(t, current), pushNotNewer, false},
 		{"foreign signature", f.sign(t, "a1b2c3", 4, generateRoot(t)), pushRejected, false},
 		{"wrong id", f.sign(t, "d4e5f6", 5, f.root), pushRejected, true},
 		{"oversized", oversized, pushRejected, true},
@@ -457,5 +483,25 @@ func TestPushDue(t *testing.T) {
 	f.n.pushed.Clear()
 	if f.n.pushDue(member) {
 		t.Fatal("push without a manifest")
+	}
+}
+
+// A neighbor that relays another envelope of the accepted payload is honest:
+// its request ends without a failure; a refused envelope still costs its turn.
+func TestRelayedVariantNotPenalized(t *testing.T) {
+	f := newPushFixture(t)
+	n := f.n
+	key := f.member.IDHex()
+	_, _, current := n.store.Snapshot()
+	now := time.Now()
+	n.requests[key] = &request{}
+	n.acceptRelayed(variantOf(t, current), key, now)
+	if _, failed := n.failed[key]; failed || n.requests[key] != nil {
+		t.Fatalf("variant of the accepted payload: failed %v, request %v", failed, n.requests[key])
+	}
+	n.requests[key] = &request{}
+	n.acceptRelayed(f.sign(t, "d4e5f6", 2, f.root), key, now)
+	if n.failed[key] != now || n.requests[key] != nil {
+		t.Fatal("a refused relay did not cost the neighbor its turn")
 	}
 }

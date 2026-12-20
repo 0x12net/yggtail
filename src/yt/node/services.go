@@ -86,7 +86,11 @@ type services struct {
 	tunFault           atomic.Pointer[error]
 	running            bool // startup is over: a failed tun start is retried
 	status             atomic.Pointer[serviceStatus]
-	wake               chan struct{} // buffered 1: coalesces sync requests
+	wake               chan struct{}  // buffered 1: coalesces sync requests
+	nextRouteCheck     time.Time      // watchRoutes, on the worker only
+	routeWarning       string         // the conflicts last logged by watchRoutes
+	routeError         string         // the failure last logged by watchRoutes
+	tunRoute           *netlink.Route // the route addTunRoute added last, on the worker only
 }
 
 // The name of the created tun, or the configured one before it exists.
@@ -138,6 +142,9 @@ func (n *runtimeNode) prepareFirewall() error {
 	if err := n.checkTunName(); err != nil {
 		return err
 	}
+	for _, w := range n.cfg.Warnings() {
+		n.log.Warnln(w)
+	}
 	if n.cfg.Firewall == "none" {
 		n.log.Warnln("Firewall disabled: network members can reach all listening services")
 		return nil
@@ -153,7 +160,7 @@ func (n *runtimeNode) prepareFirewall() error {
 			port = uint16(num)
 		}
 	}
-	n.firewall = &acl.Firewall{ID: n.id, Interface: n.tunName(), Self: n.self, DNSPort: port}
+	n.firewall = &acl.Firewall{ID: n.id, Interface: n.tunName(), Self: n.self, DNSPort: port, SubnetInterfaces: n.cfg.Subnet.Interfaces}
 	if err := n.firewall.Apply(nil); err != nil {
 		return fmt.Errorf("install startup firewall: %w", err)
 	}
@@ -212,6 +219,7 @@ func (n *runtimeNode) serviceWorker(ctx context.Context, changes <-chan struct{}
 		case <-poll:
 			n.checkFirewall()
 		case now := <-tick.C:
+			n.watchRoutes(now)
 			if n.tunFault.Load() != nil || n.retryDue(now) {
 				n.runSync()
 			}
@@ -391,13 +399,18 @@ func (n *runtimeNode) checkFirewall() {
 	}
 }
 
-// stopServices brings DNS and tun down and removes the table, in this order,
-// after the worker has stopped (section 13, item 6).
+// stopServices brings DNS and tun down and removes the mesh routing and the
+// table, in this order, after the worker has stopped (section 13, item 6).
 func (n *runtimeNode) stopServices() {
 	n.svcMu.Lock()
 	defer n.svcMu.Unlock()
 	n.stopDNS()
 	n.stopTun()
+	// The rule goes before the table: until then the table drops what main
+	// would send to a member through another interface.
+	if err := n.removeMeshRouting(); err != nil {
+		n.log.Errorln("Removing mesh routing:", err)
+	}
 	if n.firewall != nil {
 		if err := n.firewall.Remove(); err != nil {
 			n.log.Errorln("Removing firewall:", err)

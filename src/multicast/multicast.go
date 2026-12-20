@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"net/url"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -483,22 +484,24 @@ func (m *Multicast) listen() {
 			}
 			key := source + "%" + from.Zone
 			now := time.Now()
-			admitted, ok := dials.admit(now, key, pk)
+			admitted, ok := dials.admit(now, key, pk, port)
 			if !ok {
 				continue
 			}
-			linked := false
+			linked, confirmed := false, false
 			for _, peer := range m.core.GetPeers() {
-				host, _, _ := net.SplitHostPort(peer.RemoteAddr)
+				host, rport, _ := net.SplitHostPort(peer.RemoteAddr)
 				if peer.Up && host == key && peer.Key.Equal(pk) {
 					linked = true
+					confirmed = rport == strconv.Itoa(int(port))
 					break
 				}
 			}
 			if linked {
-				dials.linked(now, admitted)
+				dials.linked(now, admitted, confirmed)
 			} else if err := m.core.CallPeer(beaconURL(from, port, pk), from.Zone); err != nil {
 				m.log.Debugln("Call from multicast failed:", err)
+				dials.callFailed(admitted, err) // yggtail: a refused dial frees its slot; a pending one keeps it.
 			}
 			continue
 		}

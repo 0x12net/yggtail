@@ -36,26 +36,56 @@
 // each other and are never merged (section 2, item 16). Entries equal to the
 // resolver itself or inside any yggtail network on the machine are skipped
 // with a warning, because they would loop. A query goes over UDP, is retried
-// over TCP on truncation, with a 2 s timeout per server (section 13); servers
-// are tried in turn and SERVFAIL comes back when all fail or the list is
-// empty. A server that did not answer (timeout or no connection) goes after
-// the others for 30 s, so a dead first server delays one query instead of
-// every query; an answer, even SERVFAIL, clears the hold, and when every
-// server is held all are tried in list order (section 15, item 170). There
-// is no answer cache: systemd-resolved or the client caches.
+// over TCP on truncation, with a 2 s timeout per server (section 13). Each
+// exchange carries a fresh random ID, not the client's, and only an answer
+// with that ID and the query's question (name case-insensitively, type and
+// class) is taken; the client's ID is restored in the reply. Over UDP a
+// datagram that does not match or does not parse is skipped until the
+// timeout, so a forged one does not displace the real answer; over TCP a
+// mismatch fails the server. An answer with the ID but no question and no
+// answer records is taken only when its rcode is neither NOERROR nor
+// NXDOMAIN (FORMERR from a server without EDNS, a bare REFUSED or NOTIMP),
+// and like SERVFAIL and REFUSED it counts as that server's failure: the next
+// server is asked at once. Servers are tried in turn and SERVFAIL comes
+// back when all fail or the list is empty. A server that did not answer
+// (timeout, no connection or no matching answer) goes after the others for
+// 30 s, so a dead first server delays one query instead of every query; an
+// answer, even SERVFAIL, clears the hold, and when every server is held all
+// are tried in list order (section 15, item 170). There is no answer cache:
+// systemd-resolved or the client caches.
 //
 // # Never an open resolver
 //
-// The resolver forwards, so it answers only queries whose source is an
-// address of this machine (loopback or any local interface address) and
-// silently drops the rest. The resolver's own address, the usual source, is
-// checked before listing the interface addresses. A listing is reused for
-// 2 s only to refuse: a flood of foreign queries costs one listing per 2 s,
-// while an address the listing has is admitted only after a fresh listing
-// still has it. A removed address is refused at once and a new one is
-// admitted within 2 s (section 15, item 171). The check is in the
-// server itself, so it holds with firewall "none"; package acl additionally
-// closes the port to the network (section 13).
+// The resolver forwards, so it answers only queries from this machine and
+// silently drops the rest. A query must pass two checks; both are in the
+// server itself, so they hold with firewall "none", and package acl
+// additionally closes the port to the network (section 13).
+//
+// The arrival interface: a UDP query is read only when IPV6_PKTINFO names lo
+// or the node's tun. Linux reports a locally sent IPv6 packet on the
+// interface that owns the destination address (tun for the node address)
+// and a packet from another machine on the interface it came in on, even
+// when its source is one of this machine's addresses, which a LAN host can
+// send once it routes fd<id>::/32 through the machine. Start fails when lo
+// or tun cannot be found. A TCP connection carries no arrival interface; a
+// forged source that the listing below admits cannot complete the
+// handshake, because the listing holds only addresses with a local route,
+// so the SYN-ACK stays on this machine (section 15, item 185).
+//
+// The source: it must be an address of this machine: loopback, or an
+// interface address from netlink that has a local route, that is neither
+// tentative nor DAD-failed and on an interface that is up. The resolver's own address, the usual source, is
+// checked before listing the interface addresses. Any other source inside an
+// overlay prefix (fd<id>::/32, another yggtail network on the machine,
+// 200::/7) is refused without a listing: everything that arrives over tun
+// has such a source, and a member may use any address of its own /64, which
+// may also be an address of this machine; such a query arrives on tun, so
+// the arrival check alone does not refuse it. Start fails when the network
+// id gives no prefix. A listing is reused for 2 s only to refuse: a flood of
+// foreign queries costs one listing per 2 s, while an address the listing
+// has is admitted only after a fresh listing still has it. A removed address
+// is refused at once and a new one is admitted within 2 s (section 15, item
+// 171).
 //
 // It listens on the node address on tun, port 53 or the port from
 // dns.listen "auto:<port>". Loopback does not work: systemd-resolved sends a

@@ -17,6 +17,7 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
    - New methods `Core.QUICTransports()` — for natt access to `WriteTo` and `ReadNonQUICPacket`.
    - Option `QUICLiveness{KeepAlive, IdleTimeout}` (upstream default 20 s / 1 min; yggtail: 1 s / 4 s) so that dead standby links between relays are detected without application traffic (block 4, relay failover timing).
    - **Link ownership** (`src/core/link.go`). With shared sockets an inbound and an outbound connection can have the same remote URI. Inbound links are tracked by receiving listener and remote URI, outbound links by the configured dial; removing a dial or rejecting a duplicate never closes another live link.
+   - `Core.RemoveCall(u, sintf)` (`src/core/yggtail_calls.go`; call site in `link.go`: each outbound call stores its `?key=` pin set) removes an outbound call only if it was added with the same pins as `u`. Outbound entries are keyed by the transport URI without the query, so after a pinned call fails another caller may link to another key on the same URI; `RemovePeer` would close that link. Hole-punch probes and linkmgr remove outbound calls only with `RemoveCall`; nothing in `src/yt` calls `RemovePeer` (D-25).
    - The default logger is initialized before listeners and dials start (data race fix).
 3. **Ext messages** (`src/core/types.go`, `src/core/proto.go`, `src/core/api.go`).
    - `typeProtoExt = 0x80`.
@@ -26,6 +27,7 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
 4. **ipv6rwc** (`src/ipv6rwc/ipv6rwc.go`).
    - `SetKeyResolver(func(addr address.Address) (ed25519.PublicKey, bool))` and `SetSubnetResolver(func(s address.Subnet) (ed25519.PublicKey, bool))`. If the resolver returned a key, the packet is sent directly to that key without `sendKeyLookup`. If the address is within the network prefix but the resolver did not find a key, the packet is dropped.
    - `SetSourceFilter(func(key ed25519.PublicKey) bool)`: incoming packets from keys that do not pass the filter are dropped (`keyStore.readPC`, next to the source address check).
+   - `readPC` answers an oversized packet with a packet-too-big only after the destination and source address checks, so the ICMP never goes to a source the sender does not own.
    - With scheme v2 (item 7) `readPC` drops every packet while no source filter is set, the path-notification hook is not installed and `update` keeps no address cache: routes come only from the manifest resolvers.
 5. **Closing links by key** (`src/core/api.go`, `src/core/link.go`): `Core.CloseLinksTo(key ed25519.PublicKey)` closes all links with this key (of any type).
 6. **Peer address** (`src/core/api.go`): `PeerInfo.RemoteAddr string` — `conn.RemoteAddr().String()` of the link; `PeerInfo.LocalAddr string` — the local socket of the link; `PeerInfo.LinkID string` — the TLS exporter ID of a `tls` or `quic` link used by observed-address reports (section 6.5), set once in the link handler (`src/core/yggtail_observed.go`).
@@ -39,12 +41,12 @@ Complete list. Every changed upstream file carries `// yggtail: <reason>` marker
 8. **Multicast** (`src/multicast/`).
    - An option that replaces beacon construction and verification with external functions: `BeaconCodec{Encode(port uint16) [][]byte; Decode(pkt []byte) (port uint16, ok bool)}`.
    - A group option (`GroupAddress`).
+   - Beacon dial slots (source, zone, key, port) and budget in `yggtail_beacon_limit.go`; a shared dial budget and a reserve for pairs that had a link; `listen` calls `admit`, `linked` and `callFailed` (section 6.4, tasks 19.2, 23.3).
    - Option `InterfaceFilter func(name string) bool`, evaluated on every interface rescan (include/exclude globs, section 6.4).
    - The machine's own source addresses are collected on all interfaces, including excluded ones, to drop own beacons; per-interface listeners are released when discovery stops.
    - Without the options, upstream behavior is unchanged.
    - With a codec set, `CallPeer` is called without `key` and `password` in the URI.
    - Stage 6: `Decode` also returns the sender key and a dial decision; `CallPeer` gets `?key=<hex>` (section 6.4, beacon v2).
-   - Beacon dials are limited per source address, zone and sender key, with a shared dial budget and a reserve for pairs that had a link (`yggtail_beacon_limit.go`, section 6.4, task 19.2).
 9. **`PeerFilter`** — an upstream mechanism; only its value in `cmd/yggtail` changes (package node). Stage 6: link-local and `169.254.0.0/16` are also forbidden after name resolution; core applies the filter to resolved addresses in `findSuitableIP`, which now receives the dial interface so that interface-bound link-local dials (multicast beacons) still pass (`src/core/yggtail_peerfilter.go`, task 6.9).
 10. **Authenticated link handshake** (stage 6, `src/core/version.go`, `src/core/link.go`, `src/core/link_*.go`). Option `AuthenticatedHandshake`; without it, upstream behavior is unchanged.
    - Metadata gains a field `metaNonce` (32 random bytes, wire id `0x7974`, away from upstream ids). With the option, a peer without it is rejected, and the node announces minor version `ProtocolVersionMinor | 0x8000`, so builds without item 10 fail the version check before any proof is exchanged.

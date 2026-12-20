@@ -147,7 +147,8 @@ func openTrust(stateDir, id string, logger core.Logger) (*trust.Store, trust.Sta
 
 // prepare loads the view, the peer cache and the cached records, and refuses
 // host conflicts before installing the deny-all table; nothing it does needs
-// undoing when a later step fails, except the table, which startCore removes.
+// undoing when a later step fails, except the table and the mesh routing,
+// which startCore removes.
 func (n *runtimeNode) prepare(key *keys.MLDSA65Identity, m *manifest.Manifest, envelope []byte, bootstrap []string) error {
 	// Every network of this machine is an overlay range, never an underlay address.
 	overlay.Set(overlay.Scan(filepath.Dir(n.dir), n.id))
@@ -161,6 +162,12 @@ func (n *runtimeNode) prepare(key *keys.MLDSA65Identity, m *manifest.Manifest, e
 		return err
 	}
 	if err := n.prepareFirewall(); err != nil {
+		return err
+	}
+	if err := n.installMeshRouting(); err != nil {
+		if n.firewall != nil {
+			_ = n.firewall.Remove()
+		}
 		return err
 	}
 	n.initRecords(key)
@@ -181,6 +188,7 @@ func (n *runtimeNode) startCore(cert *tls.Certificate, key *keys.MLDSA65Identity
 		core.AuthenticatedHandshake(true), core.MaxInboundPerKey(maxInboundPerKey), core.ManifestPush(true))
 	n.core = c
 	if err != nil {
+		_ = n.removeMeshRouting()
 		if n.firewall != nil {
 			_ = n.firewall.Remove()
 		}

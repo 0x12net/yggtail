@@ -22,14 +22,27 @@
 //   - input: drops packets for the node address that arrive on any interface
 //     other than tun and lo, then sends tun traffic to in_ygg. Linux uses the
 //     weak host model and would otherwise deliver LAN or other-instance
-//     traffic to the node address around the ACL. The node address as a
-//     source is pinned the same way: from another interface it is a
-//     spoof. The subnet is not pinned, because on a subnet router it lives
-//     on the LAN side.
+//     traffic to the node address around the ACL.
+//   - input, forward and output pin the whole network prefix `fd<id>::/32`
+//     to tun and lo: a member source from another interface is a LAN host
+//     speaking as a member, and a member destination leaving through
+//     another interface is a route (a Router Advertisement with a member's
+//     /64, a manual route) carrying mesh traffic into the LAN in clear. The
+//     node subnet is exempt, because on a subnet router it lives on the LAN
+//     side; the node address is outside it and so pinned too. The forward
+//     pins come before the jump to fwd_ygg, whose established accept would
+//     otherwise pass such a flow.
 //   - forward: tun traffic goes to fwd_ygg (the subnet behind the node).
-//     Traffic forwarded into tun from any other interface must have a source
-//     inside the node subnet. Receivers attribute a packet to a node by its
-//     source and ipv6rwc passes the node's own address and subnet, so with
+//     Traffic forwarded into tun must come from one of
+//     [Firewall.SubnetInterfaces] (config subnet.interfaces, empty by
+//     default: nothing is forwarded into tun) and have a source inside the
+//     node subnet; without the interface list any L2 neighbor of the
+//     router, its uplink included, could send with a subnet source.
+//     Traffic out of tun goes only to those interfaces, checked before
+//     fwd_ygg applies the ACL; with the list empty nothing is forwarded in
+//     either direction, whatever the forwarding sysctl and the ACL say.
+//     Receivers attribute a packet to a node by its source and ipv6rwc
+//     passes the node's own address and subnet, so with
 //     forwarding enabled (a subnet router, a Docker host) a LAN host or a
 //     container could otherwise speak as the node, or as nobody the manifest
 //     knows. The node address is outside the subnet and so never forwarded;
@@ -89,7 +102,8 @@
 // # Tests and golden files
 //
 // testdata/active.nft and testdata/pending.nft are the exact scripts for
-// node nas of the example manifest in the tests, with DNS port 5353; they are
+// node nas of the example manifest in the tests, with DNS port 5353 and
+// subnet interface lan0; they are
 // the reference for the nft syntax the generator emits. After an intended
 // change regenerate them and review the diff:
 //
