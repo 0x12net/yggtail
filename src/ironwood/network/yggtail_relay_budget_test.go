@@ -1,9 +1,11 @@
 package network
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
 	"io"
+	"runtime"
 	"testing"
 	"time"
 
@@ -90,23 +92,61 @@ func TestNeighborFloodLeavesNodeResponsive(t *testing.T) {
 			t.Fatal("the flood did not reach the budget")
 		}
 	}
-	// The reader waits outside the actors: the router and the peers answer.
-	for range 20 {
-		start := time.Now()
-		phony.Block(&victim.core.router, func() {})
-		phony.Block(&victim.core.peers, func() {})
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Fatalf("the node's actors waited %v behind the flood", d)
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Freeze the budget: no credit accrues while the refill time lies ahead,
+	// so the reader waits for credit until the test lets it go. Waiting for
+	// that state, not for a time, keeps the test independent of the host's
+	// load (D-16): an actor that held the wait would never answer.
+	setRefill := func(at time.Time) {
+		work.mu.Lock()
+		defer work.mu.Unlock()
+		work.verify.at = at
 	}
-	// Removal closes the flooding link; it ends within the queued second.
+	setRefill(time.Now().Add(time.Hour))
+	defer setRefill(time.Now()) // a failed check must not leave the reader stuck
+	for deadline := time.Now().Add(30 * time.Second); !readerWaitsForCredit(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the reader does not wait for credit")
+		}
+	}
+	// The reader waits outside the actors: the router and the peers answer.
+	// The deadline only bounds a broken build.
+	for range 20 {
+		answered := make(chan struct{})
+		go func() {
+			defer close(answered)
+			phony.Block(&victim.core.router, func() {})
+			phony.Block(&victim.core.peers, func() {})
+		}()
+		select {
+		case <-answered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the node's actors wait behind the flood")
+		}
+	}
+	if !readerWaitsForCredit() {
+		t.Fatal("the reader stopped waiting for credit")
+	}
+	// Removal closes the flooding link; it ends once the queued second of
+	// credit is spent, not never. The deadline only bounds a broken build.
+	setRefill(time.Now())
 	start := time.Now()
 	_ = local.Close()
 	select {
 	case <-handled:
 		t.Logf("the flooding link ended %v after it was closed", time.Since(start))
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the flooding link outlived its closing")
+	}
+}
+
+// readerWaitsForCredit reports whether a link's reader is in waitTreeWork.
+func readerWaitsForCredit() bool {
+	buf := make([]byte, 1<<16)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return bytes.Contains(buf[:n], []byte(").waitTreeWork("))
+		}
+		buf = make([]byte, 2*len(buf))
 	}
 }

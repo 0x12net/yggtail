@@ -16,10 +16,15 @@ Checks:
     * direct requirements of go.mod that the upstream merge base does not
       have are listed in docs/spec/03-fork.md, section 3.3;
     * the Go release of the Docker builder image matches go.mod;
+    * prose in docs/*.md is wrapped at 80 columns (tables, headings and
+      code blocks excepted);
+    * every src/yt package has a doc.go and a row in section 3.4 of
+      docs/spec/03-fork.md, and every row names a package;
     * a missing upstream base ref is an error (CI fetches origin/develop);
     * commit messages, English, subject by branch:
-        main branch `yggtail`: `block N: ...` (squashed block), `release
-        <tag>: ...` (changelog for a tag) or `Merge ...` (upstream sync);
+        main branch `yggtail`: `block N: ...` (squashed block), `docs: ...`
+        (only Markdown files other than CHANGELOG.md), `release <tag>: ...`
+        (changelog for a tag) or `Merge ...` (upstream sync);
         `block/N`: `block N.M: ...` (one task) or `<kind>: ...`;
         any other branch (worker worktrees): `block N.M: ...` or `<kind>: ...`.
 """
@@ -43,6 +48,7 @@ UPSTREAM = (
 MAIN = "yggtail"
 KINDS = "plan|docs|test|fix|build|ci|refactor|deps|agents"
 MAIN_SUBJECT = re.compile(r"^block \d+: \S|^release \S+: \S|^Merge ")
+DOCS_SUBJECT = re.compile(r"^docs: \S")
 TASK_SUBJECT = re.compile(r"^block (\d+)\.\d+[a-z]?: \S|^(" + KINDS + r"): \S|^Revert ")
 
 
@@ -101,6 +107,22 @@ def check_dependencies(base_gomod, gomod, spec):
     ]
 
 
+def check_packages(files, spec):
+    """Every src/yt package has a doc.go and a row in spec section 3.4, and
+    every row names a package that exists."""
+    packages = {f.split("/")[2] for f in files
+                if re.fullmatch(r"src/yt/[^/]+/[^/]+\.go", f) and not f.endswith("_test.go")}
+    table = spec.partition("## 3.4.")[2]
+    rows = set(re.findall(r"^\| `src/yt/([^`/]+)` \|", table, re.M))
+    problems = [f"src/yt/{p}: no doc.go (purpose and design of the package)"
+                for p in sorted(packages) if f"src/yt/{p}/doc.go" not in files]
+    problems += [f"docs/spec/03-fork.md: section 3.4 has no row for src/yt/{p}"
+                 for p in sorted(packages - rows)]
+    problems += [f"docs/spec/03-fork.md: section 3.4 lists src/yt/{p}, which has no Go files"
+                 for p in sorted(rows - packages)]
+    return problems
+
+
 def check_docker_go(dockerfile, gomod):
     """The builder image of the Dockerfile carries the Go release of go.mod."""
     want = re.search(r"^go (\d+\.\d+)", gomod, re.M)
@@ -110,6 +132,33 @@ def check_docker_go(dockerfile, gomod):
     if want.group(1) != have.group(1):
         return [f"Dockerfile: builder Go {have.group(1)} differs from go.mod {want.group(1)}"]
     return []
+
+
+DOC_WIDTH = 80
+DOC_KEEP = re.compile(r"^\s*(\||#)")
+DOC_WORD = re.compile(r"(?:`[^`]*`|[^\s`]|`)+")  # a code span is one word
+DOC_PREFIX = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?")
+
+
+def check_wrap(rel, text):
+    """Prose in docs/ is wrapped at 80 columns: a longer line outside tables,
+    headings and code blocks is an error unless its first word after the
+    indent and list marker (a code span counts as one word) is already
+    too long to wrap."""
+    if not (rel.startswith("docs/") and rel.endswith(".md")):
+        return []
+    problems, fenced = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+            continue
+        if fenced or len(line) <= DOC_WIDTH or DOC_KEEP.match(line):
+            continue
+        start = DOC_PREFIX.match(line).end()
+        words = DOC_WORD.findall(line[start:])
+        if len(words) > 1 and start + len(words[0]) <= DOC_WIDTH:
+            problems.append(f"{rel}:{n}: line of {len(line)} characters (wrap prose at {DOC_WIDTH})")
+    return problems
 
 
 def check_text(rel, text):
@@ -170,7 +219,7 @@ def lint_file(root, rel, base):
     if b"\0" in data[:8192]:
         return []
     text = data.decode("utf-8", errors="replace")
-    return check_text(rel, text) + check_upstream(rel, text, base)
+    return check_text(rel, text) + check_wrap(rel, text) + check_upstream(rel, text, base)
 
 
 def lint_repository(root, base):
@@ -184,10 +233,35 @@ def lint_repository(root, base):
     problems = []
     if gomod is not None and spec is not None:
         problems += check_dependencies(git("show", f"{base}:go.mod") or "", gomod, spec)
+    if spec is not None:
+        problems += check_packages(set((git("-C", root, "ls-files", "src/yt") or "").split()), spec)
     dockerfile = read("Dockerfile")
     if gomod is not None and dockerfile is not None:
         problems += check_docker_go(dockerfile, gomod)
     return problems
+
+
+def docs_only(files):
+    """A documentation-only change: Markdown files other than the changelog."""
+    return bool(files) and all(f.endswith(".md") and f != "CHANGELOG.md" for f in files)
+
+
+def check_main_subject(subject, staged):
+    """Subjects on the main branch; `docs: ...` only for a docs-only change."""
+    if MAIN_SUBJECT.search(subject):
+        return []
+    if DOCS_SUBJECT.search(subject):
+        if docs_only(staged):
+            return []
+        return [
+            "commit message: a `docs:` commit on `yggtail` may change only "
+            "Markdown files (not CHANGELOG.md); other changes go through a block"
+        ]
+    return [
+        f"commit message: `{MAIN}` takes only squashed blocks "
+        "(`block N: <title>`), `docs: ...` for Markdown-only changes, "
+        "`release <tag>: ...` and upstream merges; work on `block/<N>`"
+    ]
 
 
 def lint_message(path):
@@ -201,12 +275,8 @@ def lint_message(path):
     branch = git("symbolic-ref", "--short", "-q", "HEAD") or ""
     subject = lines[0]
     if branch == MAIN:
-        if not MAIN_SUBJECT.search(subject):
-            problems.append(
-                f"commit message: `{MAIN}` takes only squashed blocks "
-                "(`block N: <title>`), `release <tag>: ...` and upstream "
-                "merges; work on `block/<N>`"
-            )
+        staged = (git("diff", "--cached", "--name-only") or "").split()
+        problems += check_main_subject(subject, staged)
     else:
         m = TASK_SUBJECT.search(subject)
         own = re.fullmatch(r"block/(\d+)", branch)

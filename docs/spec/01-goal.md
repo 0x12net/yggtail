@@ -2,22 +2,34 @@
 
 ## 1.1. Goal
 
-A replacement for Tailscale without a coordination server, based on yggdrasil-go. The network is peer-to-peer and isolated. Nodes find each other automatically. Network membership, names and access policies are defined by the **manifest** — a document signed with a root key that all nodes trust.
+A replacement for Tailscale without a coordination server, based on
+yggdrasil-go. The network is peer-to-peer and isolated. Nodes find each other
+automatically. Network membership, names and access policies are defined by
+the **manifest** — a document signed with a root key that all nodes trust.
 
 ## 1.2. Target platform
 
-Linux only (x86_64, arm64). nftables is considered a standard environment; without it a node works only with an explicit `firewall: "none"`.
+Linux only (x86_64, arm64). nftables is considered a standard environment;
+without it a node works only with an explicit `firewall: "none"`.
 
-- **Init systems** — as in upstream ([contrib](../../contrib)): systemd, OpenRC, BusyBox init. Scripts for all three are included in the repository (task 1.11).
-- **systemd-resolved** is not required. How the machine's DNS reaches the node is the explicit setting `dns.system` (package config): `"resolved"`, `"resolv.conf"` (the node overwrites `/etc/resolv.conf`) or `"off"` (the user routes queries to the resolver).
+- **Init systems** — as in upstream ([contrib](../../contrib)): systemd,
+  OpenRC, BusyBox init. Scripts for all three are included in the repository
+  (task 1.11).
+- **systemd-resolved** is not required. How the machine's DNS reaches the node
+  is the explicit setting `dns.system` (package config): `"resolved"`,
+  `"resolv.conf"` (the node overwrites `/etc/resolv.conf`) or `"off"` (the
+  user routes queries to the resolver).
 
 ## 1.3. Out of scope
 
 - Other OSes, mobile clients, GUI, web console.
 - SSO, MFA, device posture, key expiration, audit logs, SCIM, MDM, webhooks.
 - IPv4 inside the network (subnet router for IPv4, 4via6).
-- DHT and any external rendezvous points, including the public Yggdrasil network.
-- Self-service join tokens (Tailscale-style auth keys that admit a node not yet in the signed manifest) and members that expire on their own. A yggtail invite only carries a manifest that already lists the node (section 5.6).
+- DHT and any external rendezvous points, including the public Yggdrasil
+  network.
+- Self-service join tokens (Tailscale-style auth keys that admit a node not
+  yet in the signed manifest) and members that expire on their own. A yggtail
+  invite only carries a manifest that already lists the node (section 5.6).
 - Signing delegation and threshold signatures (k of n).
 - Compatibility with regular Yggdrasil nodes.
 - Stage 5 (userspace mode, exit node) is not planned.

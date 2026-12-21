@@ -86,17 +86,20 @@ Format:
 - expected / actual: mesh addresses are reachable only through tun, and a LAN host cannot speak as a member (section 13 item 10) / the kernel installs an on-link /64 on the LAN interface, the node's connection to the member goes to the LAN in clear and is answered there; without the RA a packet with a member's source is accepted on the LAN address of the machine.
 - fix: task 23.2, TestMeshPrefixPinned (netns and acl unit, with task 23.1), TestMeshRouting, TestMeshRoutingRestored
 
-## D-16 [ ] ironwood test: TestNeighborFloodLeavesNodeResponsive is timing-bound under load
+## D-16 [x] ironwood test: TestNeighborFloodLeavesNodeResponsive is timing-bound under load
 - found: 2026-12-20, block 21 (workers C, D) | repro: `scripts/check.sh` while other `go test` runs load the host (load average above 20)
 - expected / actual: the test passes on any host / it failed twice with a 116 ms wait behind the flood; it passes alone and on rerun.
+- fix: task 27.2, TestNeighborFloodLeavesNodeResponsive freezes the credit, waits until the reader is in waitTreeWork, then requires the actors to answer; no latency bound
 
-## D-15 [ ] node test: TestPushAcceptAndAnnounce waits 5 s for the announce
+## D-15 [x] node test: TestPushAcceptAndAnnounce waits 5 s for the announce
 - found: 2026-12-20, task 21.6 | repro: `scripts/check.sh` under parallel load; `-race -count=5` alone passes
 - expected / actual: the accepted manifest is announced / "accepted manifest not announced" after the 5 s wait, once in two loaded runs.
+- fix: task 27.2, TestPushAcceptAndAnnounce: late route probes no longer share (and fill) the channel of the announcement
 
-## D-14 [ ] dns test: TestResolvedRetry counts resolvectl calls by time
+## D-14 [x] dns test: TestResolvedRetry counts resolvectl calls by time
 - found: 2026-12-20, task 21.3 | repro: `scripts/check.sh` under parallel load; `-race -count=3` alone passes
 - expected / actual: three resolved calls after registration / only the domain call seen at `server_test.go` (the retry assertion), twice in loaded runs.
+- fix: task 27.2, TestResolvedRetry waits for the logged calls and states it checks; the call log is read by offset, not removed
 
 ## D-13 [x] multicast: a replayed beacon takes the dial slot of the member at that address
 - found: 2026-12-18, task 18.23 | repro: `go test -count=1 -run TestBeaconReplayKeepsMemberSlot ./src/multicast/`

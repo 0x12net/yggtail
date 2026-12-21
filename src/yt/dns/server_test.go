@@ -445,12 +445,16 @@ func TestResolvConfMode(t *testing.T) {
 	}
 }
 
-// fakeResolvectl puts a resolvectl on PATH that logs its arguments and fails
-// for the subcommands listed in the returned fail file, one per line.
+// fakeResolvectl puts a resolvectl on PATH that fails for the subcommands
+// listed in the returned fail file, one per line, and appends each call to
+// the returned log after deciding it: its arguments joined by "_" and ":ok"
+// or ":fail".
 func fakeResolvectl(t *testing.T) (log, fail string) {
 	dir := t.TempDir()
 	log, fail = filepath.Join(dir, "log"), filepath.Join(dir, "fail")
-	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n[ -f " + fail + " ] && grep -qx \"$1\" " + fail + " && { echo \"$1 failed\"; exit 1; }\nexit 0\n"
+	script := "#!/bin/sh\nargs=$(echo \"$*\" | tr ' ' _)\n" +
+		"if [ -f " + fail + " ] && grep -qx \"$1\" " + fail + "; then echo \"$args:fail\" >> " + log + "; echo \"$1 failed\"; exit 1; fi\n" +
+		"echo \"$args:ok\" >> " + log + "\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "resolvectl"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -459,39 +463,54 @@ func fakeResolvectl(t *testing.T) (log, fail string) {
 }
 
 // TestResolvedRetry: a failed registration is retried by the ticker, not only
-// on the next manifest, and a partial registration is reverted (R-02).
+// on the next manifest, and a partial registration is reverted (R-02). The
+// test waits for the calls and states it checks, never for a number of ticks
+// (D-14); waitFor's deadline only bounds a broken build.
 func TestResolvedRetry(t *testing.T) {
 	log, fail := fakeResolvectl(t)
 	saved := reclaimInterval
 	reclaimInterval = 50 * time.Millisecond
 	t.Cleanup(func() { reclaimInterval = saved })
+	// setFail replaces the fail file in one step: a call that reads a
+	// truncated file would succeed where the test expects a failure.
 	setFail := func(steps string) {
-		if err := os.WriteFile(fail, []byte(steps), 0644); err != nil {
+		if err := os.WriteFile(fail+".new", []byte(steps), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(fail+".new", fail); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// calls returns the calls logged since the last call of calls. The log
+	// is only appended to, so a call that runs concurrently is never lost.
+	seen := 0
 	calls := func() []string {
 		data, _ := os.ReadFile(log)
-		_ = os.Remove(log)
-		return strings.Fields(strings.ReplaceAll(string(data), " ", "_"))
+		end := strings.LastIndexByte(string(data), '\n') + 1
+		if end <= seen {
+			return nil
+		}
+		c := strings.Fields(string(data[seen:end]))
+		seen = end
+		return c
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !done() {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	status := func(s *Server) (bool, string) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.registered, s.problem
 	}
-	waitRegistered := func(s *Server) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			if ok, problem := status(s); ok && problem == "" {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("registration not retried")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+	registered := func(s *Server) func() bool {
+		return func() bool { ok, problem := status(s); return ok && problem == "" }
 	}
 	// resolved is not reachable at start: nothing registered, one warning.
 	setFail("default-route\n")
@@ -505,28 +524,42 @@ func TestResolvedRetry(t *testing.T) {
 	if ok, problem := status(s); ok || !strings.Contains(problem, "default-route failed") {
 		t.Fatal(ok, problem)
 	}
-	time.Sleep(3 * reclaimInterval)
+	// The ticker retries. Ticks run one at a time, so once the third
+	// attempt is logged the second one has reported its warning.
+	var failed []string
+	waitFor("retries", func() bool { failed = append(failed, calls()...); return len(failed) >= 3 })
+	for _, c := range failed {
+		if c != "default-route_lo_no:fail" {
+			t.Fatal("not retried", failed)
+		}
+	}
 	if len(warnings) != 1 {
 		t.Fatal("warning repeated or missing", len(warnings))
 	}
-	if c := calls(); len(c) < 2 || c[0] != "default-route_lo_no" {
-		t.Fatal("not retried", c)
-	}
+	// Once resolved answers, the next tick registers. Attempts that read
+	// the fail file before it was cleared fail first.
 	setFail("")
-	waitRegistered(s)
+	waitFor("registration", registered(s))
 	c := calls()
-	if len(c) != 3 || c[1] != "dns_lo_[::1]:"+strconv.Itoa(int(s.addr.Port())) || !strings.HasPrefix(c[2], "domain_lo_~") || !strings.Contains(c[2], "_~mesh.lab_") {
+	for len(c) > 0 && c[0] == "default-route_lo_no:fail" {
+		c = c[1:]
+	}
+	if len(c) != 3 || c[0] != "default-route_lo_no:ok" || c[1] != "dns_lo_[::1]:"+strconv.Itoa(int(s.addr.Port()))+":ok" || !strings.HasPrefix(c[2], "domain_lo_~") || !strings.Contains(c[2], "_~mesh.lab_") || !strings.HasSuffix(c[2], ":ok") {
 		t.Fatal(c)
 	}
 	if w := s.Status(); w["registered"] != true || w["warnings"] != nil {
 		t.Fatal(w)
 	}
+	// A negative check: a slow host can only hide a regression here, not
+	// fail a correct build.
 	time.Sleep(3 * reclaimInterval)
 	if c := calls(); len(c) != 0 {
 		t.Fatal("registered server re-registers", c)
 	}
 
 	// A partial registration is reverted; the next tick completes it.
+	// Update holds the lock through its calls, so they come first; a tick
+	// may already retry after them.
 	setFail("domain\n")
 	if err := s.Update(m); err != nil {
 		t.Fatal(err)
@@ -534,23 +567,20 @@ func TestResolvedRetry(t *testing.T) {
 	if ok, problem := status(s); ok || problem == "" {
 		t.Fatal("partial registration kept", ok, problem)
 	}
-	if c := calls(); c[len(c)-1] != "revert_lo" {
+	if c := calls(); len(c) < 4 || c[0] != "default-route_lo_no:ok" || !strings.HasPrefix(c[2], "domain_lo_") || !strings.HasSuffix(c[2], ":fail") || c[3] != "revert_lo:ok" {
 		t.Fatal(c)
 	}
 	// When the revert fails as well, the link stays marked registered with
 	// the problem and the retry completes the registration.
 	setFail("domain\nrevert\n")
-	time.Sleep(2 * reclaimInterval)
-	if ok, problem := status(s); !ok || problem == "" {
-		t.Fatal(ok, problem)
-	}
+	waitFor("failed revert", func() bool { ok, problem := status(s); return ok && problem != "" })
 	setFail("")
-	waitRegistered(s)
+	waitFor("registration", registered(s))
 	_ = calls()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if c := calls(); len(c) != 1 || c[0] != "revert_lo" {
+	if c := calls(); len(c) != 1 || c[0] != "revert_lo:ok" {
 		t.Fatal(c)
 	}
 }

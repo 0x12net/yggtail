@@ -79,6 +79,70 @@ class DockerGo(unittest.TestCase):
         self.assertEqual(len(lint.check_docker_go("FROM golang:alpine\n", BASE)), 1)
 
 
+class MainSubject(unittest.TestCase):
+    def test_block_release_merge(self):
+        for subject in ("block 27: title", "release v1.0.0: changelog", "Merge branch 'x'"):
+            self.assertEqual(lint.check_main_subject(subject, ["src/x.go"]), [], subject)
+
+    def test_docs_only_markdown(self):
+        files = ["docs/usage.md", "docs/spec/README.md", "IDEAS.md"]
+        self.assertEqual(lint.check_main_subject("docs: fix a typo", files), [])
+
+    def test_docs_with_other_files_fails(self):
+        for files in (["docs/usage.md", "src/yt/node/doc.go"], ["CHANGELOG.md"], []):
+            self.assertEqual(len(lint.check_main_subject("docs: x", files)), 1, files)
+
+    def test_other_kinds_fail(self):
+        for subject in ("fix: x", "block 27.1: task", "plan: specify block 28"):
+            self.assertEqual(len(lint.check_main_subject(subject, ["docs/usage.md"])), 1, subject)
+
+
+class Wrap(unittest.TestCase):
+    def test_long_prose_fails(self):
+        text = "word " * 20 + "\n"
+        self.assertEqual(len(lint.check_wrap("docs/usage.md", text)), 1)
+
+    def test_tables_headings_code_and_other_files_pass(self):
+        long = "word " * 20
+        text = f"| {long} |\n# {long}\n```\n{long}\n```\n"
+        self.assertEqual(lint.check_wrap("docs/usage.md", text), [])
+        self.assertEqual(lint.check_wrap("README.md", long), [])
+
+    def test_unbreakable_word_passes(self):
+        text = "   - `" + "x" * 90 + "` and more\n"
+        self.assertEqual(lint.check_wrap("docs/spec/11-core-changes.md", text), [])
+        span = "   `a " + "y " * 45 + "` tail\n"
+        self.assertEqual(lint.check_wrap("docs/spec/06-protocols.md", span), [])
+
+
+class Packages(unittest.TestCase):
+    SPEC = "## 3.3.\n| `src/yt/old` | wrong section |\n## 3.4. New packages\n| `src/yt/keys` | keys |\n| `src/yt/acl` | acl |\n"
+    FILES = {"src/yt/keys/doc.go", "src/yt/keys/keys.go", "src/yt/acl/doc.go",
+             "src/yt/acl/acl.go", "src/yt/acl/testdata/x.nft"}
+
+    def test_complete(self):
+        self.assertEqual(lint.check_packages(self.FILES, self.SPEC), [])
+
+    def test_missing_doc_go(self):
+        problems = lint.check_packages(self.FILES - {"src/yt/acl/doc.go"}, self.SPEC)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("src/yt/acl: no doc.go", problems[0])
+
+    def test_missing_row(self):
+        files = self.FILES | {"src/yt/dns/doc.go", "src/yt/dns/dns.go"}
+        problems = lint.check_packages(files, self.SPEC)
+        self.assertEqual(problems, ["docs/spec/03-fork.md: section 3.4 has no row for src/yt/dns"])
+
+    def test_row_without_package(self):
+        files = {f for f in self.FILES if not f.startswith("src/yt/acl/")}
+        problems = lint.check_packages(files, self.SPEC)
+        self.assertEqual(problems, ["docs/spec/03-fork.md: section 3.4 lists src/yt/acl, which has no Go files"])
+
+    def test_test_files_alone_are_no_package(self):
+        files = self.FILES | {"src/yt/fixtures/x_test.go"}
+        self.assertEqual(lint.check_packages(files, self.SPEC), [])
+
+
 class MissingBase(unittest.TestCase):
     def test_fails_without_base_ref(self):
         """A clone without develop must fail, not pass silently."""

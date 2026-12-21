@@ -3,7 +3,9 @@
 # (fast, no build). A commit to the main branch `yggtail` (a squashed block
 # or an upstream merge) also runs scripts/check.sh: build, vet, unit tests,
 # golangci-lint, race detector, and names the heavy benches the change
-# calls for (scripts/benches.py) without running them.
+# calls for (scripts/benches.py) without running them. A Markdown-only
+# commit there (`docs: ...`) runs scripts/check.sh --quick: the unit tests
+# that hold the docs to the code, and lint.
 set -eu
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 [ -n "$staged" ] || exit 0
@@ -22,6 +24,10 @@ fi
 # shellcheck disable=SC2086
 python3 scripts/lint.py $staged
 if [ "$(git symbolic-ref --short -q HEAD || true)" = "yggtail" ]; then
+    not_docs=$(echo "$staged" | grep -v '\.md$' || true)
+    if [ -z "$not_docs" ] && ! echo "$staged" | grep -q -x 'CHANGELOG.md'; then
+        exec scripts/check.sh --quick
+    fi
     scripts/check.sh
     # Heavy benches are not run here: name the ones these changes call for.
     python3 scripts/benches.py --cached >&2

@@ -71,8 +71,10 @@ scripts/            check.sh, status.sh, lint.py, git-hooks/
 - The `run-block` skill is the procedure: planning, tasks, closing a block,
   release, upstream sync. In short: block N lives on `block/N` (from the main
   branch `yggtail`, never deleted), one commit per task `block N.M: ...`; a
-  closed block lands on `yggtail` as one squash commit `block N: ...`. Git
-  hooks enforce the subjects.
+  closed block lands on `yggtail` as one squash commit `block N: ...`. A
+  fix that changes only Markdown files (not `CHANGELOG.md`) and no
+  behavior, decision, invariant or wire format may land on `yggtail`
+  directly as `docs: ...`. Git hooks enforce the subjects.
 - Work autonomously through a block; stop only for a decision that belongs to
   the owner (scope, protocol or UX choices the spec does not settle).
 - `CHANGELOG.md` changes only in a release.

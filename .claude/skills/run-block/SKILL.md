@@ -5,7 +5,7 @@ description: Work through the open block of yggtail PLAN.md on its block/<N> bra
 
 # Run a block
 
-You own `PLAN.md`, `DEFECTS.md`, `docs/spec/15-assumptions.md`, the block
+You own `PLAN.md`, `DEFECTS.md`, `docs/spec/15-decisions.md`, the block
 branches and the commits. Everything in the repository is English. Also
 follow `CLAUDE.local.md` if present.
 
@@ -21,9 +21,15 @@ summary, `PLAN.md` only the tasks.
 - On `block/N`: one commit per task, `block N.M: <summary>`, body = bullet
   list of what changed and how it was checked. Other subjects there: `plan:`,
   `docs:`, `test:`, `fix:`, `build:`, `ci:`, `refactor:`, `deps:`, `agents:`.
-- On `yggtail`: only `block N: <title>` (squashed block), `release <tag>:
-  ...` and upstream merges. `scripts/git-hooks/commit-msg` enforces this;
-  `pre-commit` runs `scripts/check.sh` on `yggtail`.
+- On `yggtail`: only `block N: <title>` (squashed block), `docs: <summary>`,
+  `release <tag>: ...` and upstream merges. `scripts/git-hooks/commit-msg`
+  enforces this; `pre-commit` runs `scripts/check.sh` on `yggtail`
+  (`--quick` for a Markdown-only commit).
+- `docs:` on `yggtail` is for documentation fixes outside a block: only
+  Markdown files, never `CHANGELOG.md` (the hook refuses anything else),
+  and no change of behavior, decision, invariant or wire format (those go
+  through a block with the code). One commit per fix, body as for a task;
+  with no block open it needs no plan entry.
 
 ## Block format in `PLAN.md` (under "Current")
 

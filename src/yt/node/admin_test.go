@@ -98,6 +98,7 @@ func TestAdminSocket(t *testing.T) {
 	if err := json.Unmarshal(status.Response, &s); err != nil || s["state"] != "active" || s["self"].(map[string]any)["key"] != n.self || s["acl"] != "none" {
 		t.Fatalf("getStatus %s %v", status.Response, err)
 	}
+	checkStatusDocumented(t, s)
 	seed := f.self.Seed()
 	for _, name := range []string{"getStatus", "getNodes", "getLinks", "getManifest", "getEndpoints", "getSelf", "getPeers"} {
 		raw := string(adminCall(t, path, name, nil).Response)

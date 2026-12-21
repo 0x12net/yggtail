@@ -155,14 +155,24 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	haves := make(chan offer, 8)
+	// Probes (serial 0) only signal the route; announcements go to haves.
+	// Late probes cannot fill haves and crowd out the announcement (D-15).
+	routed, haves := make(chan struct{}, 1), make(chan offer, 8)
 	member.SetExtHandler(func(_ ed25519.PublicKey, sub byte, data []byte) {
 		var o offer
-		if sub == ext.ManifestHave && json.Unmarshal(data, &o) == nil {
+		if sub != ext.ManifestHave || json.Unmarshal(data, &o) != nil {
+			return
+		}
+		if o.Serial == 0 {
 			select {
-			case haves <- o:
+			case routed <- struct{}{}:
 			default:
 			}
+			return
+		}
+		select {
+		case haves <- o:
+		default:
 		}
 	})
 	// Core handles protocol packets while its packets are read.
@@ -180,14 +190,11 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Wait until the link routes ext messages: probes carry serial 0.
-	for deadline := time.Now().Add(10 * time.Second); len(haves) == 0; time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); len(routed) == 0; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no route to the member")
 		}
 		_ = n.core.SendExt(f.member.NodeBytes(), ext.ManifestHave, []byte(`{"serial":0,"hash":"probe"}`))
-	}
-	for len(haves) > 0 {
-		<-haves
 	}
 	raw := f.sign(t, "a1b2c3", 2, f.root)
 	pusher := testCore(t, generate(t))
@@ -198,19 +205,14 @@ func TestPushAcceptAndAnnounce(t *testing.T) {
 	if v := n.view.Load(); v.serial != 2 || v.active {
 		t.Fatal("pushed manifest not applied", v.serial)
 	}
-	for timeout := time.After(5 * time.Second); ; {
-		select {
-		case o := <-haves:
-			if o.Serial == 0 { // a late probe
-				continue
-			}
-			if o.Serial != 2 || o.Hash != trust.Hash(raw) {
-				t.Fatal("announced", o)
-			}
-		case <-timeout:
-			t.Fatal("accepted manifest not announced")
+	// The deadline only bounds a broken build.
+	select {
+	case o := <-haves:
+		if o.Serial != 2 || o.Hash != trust.Hash(raw) {
+			t.Fatal("announced", o)
 		}
-		break
+	case <-time.After(30 * time.Second):
+		t.Fatal("accepted manifest not announced")
 	}
 	// The same push again is not newer; it comes from another network.
 	if verdict, err := pipePush(n, "198.51.100.2", envelopeSender(raw)); err != nil || verdict != pushNotNewer {
