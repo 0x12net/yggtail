@@ -33,9 +33,9 @@ Already in `go.mod` and used: `golang.org/x/crypto` (blake2b, chacha20poly1305, 
 | `src/yt/keys` | keys, PEM, fingerprints |
 | `src/yt/manifest` | schema, HJSON parsing, validation, signing and verification of envelopes |
 | `src/yt/trust` | `trust.json`, manifest acceptance rules, trust states |
-| `src/yt/statefile` | state directory: atomic writes, node key, manifest, cache |
-| `src/yt/ext` | ext message codec, routing by subtype |
-| `src/yt/endpoints` | collecting own addresses, endpoint records, address cache |
+| `src/yt/statefile` | atomic, synced replacement of a state file; used for keys, `trust.json`, `peers.cache`, the endpoint sequence and the `resolv.conf` backup |
+| `src/yt/ext` | ext message subtypes and body limit (section 6.1); package node routes by subtype |
+| `src/yt/endpoints` | collecting own addresses, signing and verifying endpoint records (section 5.4) |
 | `src/yt/linkmgr` | automatic link management |
 | `src/yt/natt` | external address, UPnP/NAT-PMP, hole punching |
 | `src/yt/beacon` | blind multicast beacons |
@@ -43,6 +43,7 @@ Already in `go.mod` and used: `golang.org/x/crypto` (blake2b, chacha20poly1305, 
 | `src/yt/dns` | resolver, forwarder, integration with resolved |
 | `src/yt/invite` | invite file format, encryption |
 | `src/yt/config` | local config (HJSON), default values |
+| `src/yt/wirelimits` | serialized size limits of manifest envelopes, endpoint records and invite files, shared by gossip, push and invites |
 | `src/yt/overlay` | prefixes of this machine's networks plus `200::/7`, used by the underlay filters (section 5.8) |
-| `src/yt/node` | node assembly: lifecycle, wiring of subsystems, admin API handlers; manifest and endpoint record gossip (`gossip.go`, `discovery.go`), manifest push server and client (`push.go`, section 6.7) |
+| `src/yt/node` | node assembly: lifecycle, wiring of subsystems, admin API handlers; manifest and endpoint record gossip (`gossip.go`, `discovery.go`), manifest push server and client (`push.go`, section 6.7); the peer address cache `peers.cache` (section 5.5) |
 | `cmd/yggtail` | CLI and daemon |

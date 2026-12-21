@@ -1,5 +1,3 @@
-// Package wirelimits defines shared serialized-size limits for manifest
-// gossip, manifest push and encrypted invites.
 package wirelimits
 
 const (

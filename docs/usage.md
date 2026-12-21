@@ -188,7 +188,7 @@ On a node:
 | --- | --- |
 | `/etc/yggtail/<id>/config.hjson` | machine settings ([section 6](#6-node-configuration-confighjson)) |
 | `/var/lib/yggtail/<id>/node.key` | node private key, the only file that needs a backup |
-| `/var/lib/yggtail/<id>/trust.json` | network id, trusted root keys, the last accepted manifest and the rollback floor (its serial and hash), written together |
+| `/var/lib/yggtail/<id>/trust.json` | network id, trusted root IDs, the last accepted manifest and the rollback floor (its serial and hash), written together |
 | `/var/lib/yggtail/<id>/peers.cache` | known node addresses and bootstrap hints |
 | `/run/yggtail/<id>.sock` | admin socket; root and the `yggtail` group: read the state, `connect`, `net publish --local` of a manifest a trusted root signed |
 
@@ -270,8 +270,8 @@ Exit codes besides the common ones: `3` no member took the manifest, `4` some di
 ### `net root add` / `net root remove`
 
 ```
-yggtail net root add <hex>
-yggtail net root remove <hex | fingerprint>
+yggtail net root add <root ID>
+yggtail net root remove <root ID | fingerprint>
 ```
 
 Change `root_keys` without signing and print the root fingerprints `network.hjson` now lists; used for root rotation ([section 8.4](#84-rotate-the-root-key)).
@@ -360,6 +360,7 @@ root_fps: [
 - `version`: the version of the running node; after an upgrade it differs from `yggtail version` until the node restarts.
 - `endpoints`: ready bootstrap URIs for `admin.hjson`; use those with `scope: public`. `source` says how the address was found (`advertise` from the config, `upnp`, `observed` by other members, `local`).
 - `acl`: `nftables`, `none` (`firewall: "none"`, nothing is filtered) or `error` with the reason in `acl_error`.
+- `acl_last_drift`: when the node last found its nftables table removed or changed (see [5.3](#53-acl)); kept until the daemon restarts.
 - `dns`: `off`, the resolver settings, or `state: error` with the reason; resolver problems show up in `warnings`.
 - `tun_error`: present when the tun interface failed (for example, it was deleted); the node closes tun and DNS and creates them again within a minute.
 - `missed_rotation`: present only when a member offered a newer manifest signed by an unknown key; `status` also prints a warning, see [`trust reset`](#trust-reset).
@@ -382,7 +383,8 @@ Scripts can rely on these top-level fields of `yggtail status --json`; others ma
 | `endpoints` | list | objects with `uri`, `source`, `scope` |
 | `acl` | string | `nftables`, `none` or `error` |
 | `acl_error` | string | the reason, when `acl` is `error` |
-| `tun_error` | string | present when the tun interface failed |
+| `acl_last_drift` | string | RFC 3339 UTC time when the node last found its nftables table removed or changed; empty until then and after a daemon restart |
+| `tun_error` | string | the reason when the tun interface failed, else empty |
 | `dns` | string or object | `"off"`, or an object with `state`, `system`, `listen`, `upstreams`, `warnings`; `state: "error"` carries `error` |
 
 A simple health check is `state == "active"`, `acl != "error"`, no `tun_error` and `links_count > 0`.
@@ -506,12 +508,12 @@ yggtail config check [--id ID | --file F]
 ### `trust reset`
 
 ```
-yggtail trust reset (--root <hex>... | --manifest-file network.signed) [--id ID]
+yggtail trust reset (--root <root ID>... | --manifest-file network.signed) [--id ID]
 ```
 
-Run it with the node stopped. It replaces the trusted root keys:
+Run it with the node stopped. It replaces the trusted root IDs:
 - with `--root`: full root IDs only (a fingerprint is not enough); the stored manifest and the rollback floor are dropped;
-- with `--manifest-file`: the keys, the manifest and the floor from the file.
+- with `--manifest-file`: the root IDs, the manifest and the floor from the file.
 
 The new state replaces `trust.json` in one write. It prints the root fingerprints before and after (`unreadable` for a damaged `trust.json`).
 
@@ -559,12 +561,12 @@ Prints the version of this binary (`yggtail 1.0.0`; with `--json`, `{"version": 
   nodes: [
     {
       name: "nas"
-      key: "<hex>"
+      key: "<node ID hex>"
       tags: ["server"]
       domains: ["git.example.com", "*.media.home"]
     }
-    { name: "laptop", key: "<hex>", tags: ["admin"] }
-    { name: "router", key: "<hex>", tags: ["gateway"] }
+    { name: "laptop", key: "<node ID hex>", tags: ["admin"] }
+    { name: "router", key: "<node ID hex>", tags: ["gateway"] }
   ]
   acl: [
     { from: ["tag:admin"], to: ["*"], ports: ["*"] }
@@ -605,7 +607,7 @@ Entries may not lie under `base_domain`, `ip6.arpa` or `in-addr.arpa`, and two n
 
 Rules only allow; their order does not matter; the receiving node enforces them with nftables.
 
-The daemon watches its instance table and checks it every 5 seconds as a fallback. If a firewall reload removes or changes the table, filtering can be absent until detection. The node closes TUN and restores the rules from its current manifest. Status keeps the last detection time in `acl_last_drift` until daemon restart. Configure host firewall reloads to preserve the `inet yggtail_<id>` table to keep filtering continuous.
+The daemon watches its instance table and checks it every 5 seconds as a fallback. If a firewall reload removes or changes the table, filtering can be absent until detection. The node closes tun and restores the rules from its current manifest. `status` keeps the last detection time in `acl_last_drift` until daemon restart. Configure host firewall reloads to preserve the `inet yggtail_<id>` table to keep filtering continuous.
 
 ```
 selector = "*" | name | "tag:" tag | "subnet:*" | "subnet:" name | "subnet:tag:" tag
@@ -1034,7 +1036,7 @@ The user logs in again for the group to take effect.
 | --- | --- |
 | `status` stays `pending` | The node's key is not in the manifest it has. Check `nodes` at the admin and publish. If the node has no links, check the bootstrap hints (`connect`) and the reachability of the bootstrap node. |
 | `status` reports a missed root rotation | The node skipped the transition manifest. Run `trust reset --manifest-file network.signed` with the node stopped. |
-| `acl: error` | Policy installation or conntrack revocation failed. The node closes TUN, stops its resolver and attempts to install the deny-all table. It retries every minute and brings TUN back after a successful apply. |
+| `acl: error` | Policy installation or conntrack revocation failed. The node closes tun, stops its resolver and attempts to install the deny-all table. It retries every minute and brings tun back after a successful apply. |
 | DNS: "address in use" | Another DNS server holds port 53. Set `dns.listen: "auto:5353"` (works with `"resolved"` and `"off"`). |
 | `run` exits: prefix conflict | Another interface already routes `fd<id>::/32` or a part of it outside the node subnet, or the node subnet itself when `subnet.interfaces` is empty (set it on a subnet router), for example a router advertisement for a member's `/64`. Find it with `ip -6 route show root fd<id>::/32`. |
 | `run` exits: port in use | Another network on this machine uses the same default port. Set `listen`. |

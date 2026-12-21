@@ -52,7 +52,7 @@ Manifest envelope v2:
   nodes: [
     {
       name: "nas"
-      key: "<hex pub>"
+      key: "<node ID hex>"
       tags: ["server"]
       domains: [
         "git.example.com"
@@ -63,7 +63,7 @@ Manifest envelope v2:
     }
     {
       name: "laptop"
-      key: "<hex pub>"
+      key: "<node ID hex>"
       tags: ["admin"]
     }
   ]
@@ -199,7 +199,7 @@ Directory permissions `0700`.
 | File | Format | Contents |
 | --- | --- | --- |
 | `node.key` | PEM | node private key, `0600` |
-| `trust.json` | JSON | `{"v":5,"id":"a1b2c3","root_keys":["<hex>"],"serial":7,"payload_sha256":"<hex>","manifest":"<base64 std of the envelope>"}` |
+| `trust.json` | JSON | `{"v":5,"id":"a1b2c3","root_keys":["<root ID hex>"],"serial":7,"payload_sha256":"<hex>","manifest":"<base64 std of the envelope>"}` |
 | `peers.cache` | JSON | see below |
 | `seq` | text | last `seq` of its own endpoint record |
 | `resolv.conf.orig` | text | only with `dns.system: "resolv.conf"` while the node owns `/etc/resolv.conf` ; named `resolv.conf.orig.restoring` while a restore writes it back (package dns) |
@@ -242,15 +242,15 @@ File (JSON, at most 216,723 bytes):
 Plaintext (JSON):
 
 ```json
-{"v":3,"id":"a1b2c3","name":"laptop","root_keys":["<hex>"],"bootstrap":["quic://203.0.113.5:23235?key=<hex>","tls://vpn.example.com:443"],"manifest":"<base64 std of the manifest envelope>","key":"<hex of the 32-byte ML-DSA-65 seed>"}
+{"v":3,"id":"a1b2c3","name":"laptop","root_keys":["<root ID hex>"],"bootstrap":["quic://203.0.113.5:23235?key=<node ID hex>","tls://vpn.example.com:443"],"manifest":"<base64 std of the manifest envelope>","key":"<hex of the 32-byte ML-DSA-65 seed>"}
 ```
 
 | Field | Rules |
 | --- | --- |
 | `id` | network id |
 | `name` | the node this invite is for; must be in `manifest.nodes` |
-| `root_keys` | 1–8 keys; the manifest must be signed by one of them |
-| `bootstrap` | 0–8 URIs with schemes `quic`, `tls`; they may carry `?key=<hex>` (no other query parameters), which is dialed with key pinning (package linkmgr) |
+| `root_keys` | 1–8 root IDs; the manifest must be signed by one of these roots |
+| `bootstrap` | 0–8 URIs with schemes `quic`, `tls`; they may carry `?key=<node ID hex>` (no other query parameters), which is dialed with key pinning (package linkmgr) |
 | `manifest` | the signed manifest envelope (section 5.2), at most 111,517 bytes; `manifest.network.id == id` |
 | `key` | optional: the node's private key seed. Present when the admin holds it (`keys/<name>.key` from `net add-node --generate-key`); absent for a node added with `--key HEX`, which supplies its key with `join --key-file` |
 

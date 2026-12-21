@@ -1,4 +1,3 @@
-// Package statefile provides durable replacement of local state files.
 package statefile
 
 import (

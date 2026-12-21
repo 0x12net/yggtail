@@ -21,7 +21,7 @@ package doc comments (`go doc ./src/yt/<pkg>`), `default.hjson` and
 | 2 | [02-decisions.md](02-decisions.md) | the core decisions |
 | 3 | [03-fork.md](03-fork.md) | fork rules, allowed dependencies, package table (3.4) |
 | 5 | [05-formats.md](05-formats.md) | keys, envelope, manifest, ACL grammar (5.3.1), endpoint record, state files, invite, address scheme (5.8) |
-| 6 | [06-protocols.md](06-protocols.md) | ext messages, gossip, beacons, observed address, hole punching, manifest push |
+| 6 | [06-protocols.md](06-protocols.md) | ext messages, gossip, beacons, observed address, hole punching, manifest push, hybrid end-to-end sessions |
 | 11 | [11-core-changes.md](11-core-changes.md) | the complete list of changes to upstream packages |
 | 13 | [13-security.md](13-security.md) | security invariants; every change keeps them |
 | 14 | [14-testbench.md](14-testbench.md) | the benches under `test/` |

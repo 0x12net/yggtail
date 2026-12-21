@@ -1,4 +1,3 @@
-// Package endpoints authenticates and exchanges a member's transport addresses.
 package endpoints
 
 import (

@@ -1,4 +1,3 @@
-// Package invite encodes the passphrase-encrypted invite files that let a node join a network.
 package invite
 
 import (

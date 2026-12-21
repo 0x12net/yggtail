@@ -29,6 +29,48 @@ why, keep the entry so it is not proposed again).
 
 ---
 
+## IDEA-10 [ ] Hard fork: stop keeping the upstream core mergeable (2026-12-20)
+- problem: the fork pays for mergeability with upstream yggdrasil-go
+  (section 3.2) but no longer gets much from it. yggtail cannot talk to
+  Yggdrasil nodes (ML-DSA-65 identities, 32-byte IDs, address scheme v2,
+  link minor `0xD005`), and Ironwood is already a local fork that a plain
+  merge cannot update (`src/ironwood`, the backlog item on a pristine
+  import). `upstream/develop` has no commits past the fork point `c26760b`
+  (2026-12-02); of its 70 commits in 2026 only a few touch code yggtail
+  runs (QUIC close on session failure, multicast read spin), the rest are
+  ws/socks, macOS/BSD, mobile, yggdrasilctl, packaging and dependencies.
+  The costs are constant: +6322/-206 lines in 60 upstream files, 30 of
+  them upstream files rather than `yggtail_*.go`; `// yggtail:` markers,
+  their lint and spec 11 as a sync checklist; `cmd/yggdrasil`,
+  `cmd/yggdrasilctl`, `cmd/genkeys` must build and upstream tests stay
+  green. Every core option keeps an "upstream behavior unchanged" path
+  that yggtail never runs (`KeyFilter`, `SharedQUIC`,
+  `AuthenticatedHandshake`, address scheme v1, ed25519 identities,
+  `tcp`/`ws`/`wss`/`socks`/`unix` transports, the debug protocol, admin
+  `addPeer`/`removePeer`), yet it is code to test and to audit. No yggtail
+  release exists, so nothing needs compatibility.
+- idea: own the core. In blocks, each with tests:
+  1. decision in the spec: rewrite 3.2 and 3.3, a new item in section 15,
+     spec 11 becomes a short provenance note; drop the marker and upstream
+     build rules from `CLAUDE.md`, `scripts/lint.py` and the hooks;
+     upstream fixes are then picked by a periodic manual review of
+     yggdrasil-go, Ironwood and quic-go for security fixes;
+  2. delete `cmd/yggdrasil`, `cmd/yggdrasilctl`, `cmd/genkeys`,
+     `contrib/mobile`, upstream packaging and the unused transports;
+  3. collapse the dual paths: only ML-DSA, scheme v2 and the authenticated
+     handshake; options that are always on become plain behavior; the
+     ed25519 path leaves Ironwood; `yggtail_*.go` logic may move back into
+     the main files;
+  4. optional, last: own module path and package layout (every import
+     changes).
+- cost / risk: large, touches core and Ironwood; reverses the owner's
+  decision of 2026-12-05 (section 3.2). Upstream fixes become manual
+  cherry-picks, harder after restructuring. Security invariants
+  (section 13) must hold through each step: reviewer on every task, netns
+  bench per block. Gain: less code and attack surface, no "without the
+  option, upstream behavior" caveats in the spec and audits.
+- decision:
+
 ## IDEA-09 [ ] Reset a manifest reassembly on a total-length mismatch (2026-12-20)
 - problem: a solicited neighbor can stall its own manifest request until
   the deadline: a chunk under the right hash with another total length

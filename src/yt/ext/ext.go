@@ -1,4 +1,3 @@
-// Package ext defines yggtail encrypted session message types.
 package ext
 
 import "github.com/yggdrasil-network/yggdrasil-go/src/core"

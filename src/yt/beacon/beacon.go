@@ -1,4 +1,3 @@
-// Package beacon encrypts multicast advertisements for members of a yggtail network.
 package beacon
 
 import (
