@@ -67,6 +67,8 @@ func (w *ReplayWindow) accept(seq uint64) {
 
 // TrafficDirection is owned by the session actor. The caller serializes its
 // use, checks epoch lifetimes and performs membership/application admission.
+// Only the AEAD itself may run without that serialization: Reserve and Check
+// copy what it needs into a packetCipher, which touches no shared state.
 type TrafficDirection struct {
 	aead                 cipher.AEAD
 	iv                   [12]byte
@@ -87,17 +89,37 @@ func NewTrafficDirection(d Direction, epoch EpochID, source, dest types.NodeID) 
 	return &TrafficDirection{aead: aead, iv: d.IV, epoch: epoch, source: source, destination: dest}, nil
 }
 
-func (d *TrafficDirection) nonce(seq uint64) [12]byte {
-	nonce := d.iv
-	binary.BigEndian.PutUint64(nonce[4:], binary.BigEndian.Uint64(nonce[4:])^seq)
-	return nonce
+// packetCipher encrypts or decrypts one packet. It keeps working after its
+// direction was discarded, so a result counts only after a check of the
+// direction's owner (EpochSet.Accept, Manager.output).
+type packetCipher struct {
+	aead  cipher.AEAD
+	nonce [12]byte
+	aad   [dataHeaderSize + 64]byte // starts with the packet header
 }
 
-func (d *TrafficDirection) aad(header []byte) []byte {
-	out := make([]byte, 0, dataHeaderSize+64)
-	out = append(out, header...)
-	out = append(out, d.source[:]...)
-	return append(out, d.destination[:]...)
+func (d *TrafficDirection) prepare(c *packetCipher, seq uint64) {
+	c.aead, c.nonce = d.aead, d.iv
+	binary.BigEndian.PutUint64(c.nonce[4:], binary.BigEndian.Uint64(c.nonce[4:])^seq)
+	c.aad[0], c.aad[1] = version, dataType
+	copy(c.aad[2:18], d.epoch[:])
+	binary.BigEndian.PutUint64(c.aad[18:], seq)
+	copy(c.aad[dataHeaderSize:], d.source[:])
+	copy(c.aad[dataHeaderSize+32:], d.destination[:])
+}
+
+func (c *packetCipher) seal(plain []byte) []byte {
+	out := make([]byte, dataHeaderSize, DataOverhead+len(plain))
+	copy(out, c.aad[:])
+	return c.aead.Seal(out, c.nonce[:], plain, c.aad[:])
+}
+
+func (c *packetCipher) open(packet []byte) ([]byte, error) {
+	plain, err := c.aead.Open(nil, c.nonce[:], packet[dataHeaderSize:], c.aad[:])
+	if err != nil {
+		return nil, errData
+	}
+	return plain, nil
 }
 
 func (d *TrafficDirection) NeedsRekey() bool {
@@ -107,21 +129,37 @@ func (d *TrafficDirection) CanSeal(n int) bool {
 	return d.aead != nil && n >= 0 && d.next < hardPackets && d.plaintextBytes < hardBytes && uint64(n) <= hardBytes-d.plaintextBytes
 }
 
-func (d *TrafficDirection) Seal(plain []byte, mtu int) ([]byte, error) {
-	if len(plain) > mtu || !d.CanSeal(len(plain)) {
+// Reserve consumes one sequence number and counts n plaintext bytes. The
+// result must seal exactly one packet with a plaintext of that size.
+func (d *TrafficDirection) Reserve(n, mtu int) (*packetCipher, error) {
+	if n > mtu || !d.CanSeal(n) {
 		return nil, errData
 	}
-	header := make([]byte, dataHeaderSize, dataHeaderSize+len(plain)+16)
-	header[0], header[1] = version, dataType
-	copy(header[2:18], d.epoch[:])
-	binary.BigEndian.PutUint64(header[18:], d.next)
-	nonce := d.nonce(d.next)
+	c := new(packetCipher)
+	d.prepare(c, d.next)
 	d.next++
-	d.plaintextBytes += uint64(len(plain))
-	return d.aead.Seal(header, nonce[:], plain, d.aad(header)), nil
+	d.plaintextBytes += uint64(n)
+	return c, nil
 }
 
-func (d *TrafficDirection) Open(packet []byte, mtu int) ([]byte, error) {
+func (d *TrafficDirection) Seal(plain []byte, mtu int) ([]byte, error) {
+	c, err := d.Reserve(len(plain), mtu)
+	if err != nil {
+		return nil, err
+	}
+	return c.seal(plain), nil
+}
+
+// opening is a received packet between Check and Accept.
+type opening struct {
+	packetCipher
+	direction *TrafficDirection
+	seq       uint64
+}
+
+// Check prepares the decryption of a well-formed packet that the replay window
+// permits. It changes nothing.
+func (d *TrafficDirection) Check(packet []byte, mtu int) (*opening, error) {
 	if d.aead == nil || len(packet) < DataOverhead || len(packet)-DataOverhead > mtu ||
 		packet[0] != version || packet[1] != dataType || EpochID(packet[2:18]) != d.epoch {
 		return nil, errData
@@ -130,12 +168,30 @@ func (d *TrafficDirection) Open(packet []byte, mtu int) ([]byte, error) {
 	if seq >= hardPackets || !d.replay.permits(seq) {
 		return nil, errData
 	}
-	nonce := d.nonce(seq)
-	plain, err := d.aead.Open(nil, nonce[:], packet[dataHeaderSize:], d.aad(packet[:dataHeaderSize]))
-	if err != nil {
-		return nil, errData
+	o := &opening{direction: d, seq: seq}
+	d.prepare(&o.packetCipher, seq)
+	return o, nil
+}
+
+// accept marks an authenticated sequence number. It fails if the direction was
+// discarded or the number was accepted or left the window since Check.
+func (d *TrafficDirection) accept(seq uint64) bool {
+	if d.aead == nil || !d.replay.permits(seq) {
+		return false
 	}
 	d.replay.accept(seq)
+	return true
+}
+
+func (d *TrafficDirection) Open(packet []byte, mtu int) ([]byte, error) {
+	o, err := d.Check(packet, mtu)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := o.open(packet)
+	if err != nil || !d.accept(o.seq) {
+		return nil, errData
+	}
 	return plain, nil
 }
 

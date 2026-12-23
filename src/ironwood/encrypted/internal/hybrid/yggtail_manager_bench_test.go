@@ -161,6 +161,37 @@ func BenchmarkManagerParallelPeers(b *testing.B) {
 	})
 }
 
+// BenchmarkManagerDuplex measures 1280-byte writes to one peer, alone and while
+// another goroutine sends the same number of datagrams from a second peer to
+// this manager: the tun reader and the wire reader of a node share Manager.mu.
+func BenchmarkManagerDuplex(b *testing.B) {
+	for _, duplex := range []bool{false, true} {
+		name := "send"
+		if duplex {
+			name = "duplex"
+		}
+		b.Run(name, func(b *testing.B) {
+			s := newBenchStar(b, 2, false)
+			payload := bytes.Repeat([]byte{0x5a}, 1280)
+			b.SetBytes(int64(len(payload)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			var wg sync.WaitGroup
+			if duplex {
+				wg.Go(func() {
+					for range b.N {
+						s.receivers[1].Write(s.senderID, payload)
+					}
+				})
+			}
+			for range b.N {
+				s.sender.Write(s.ids[0], payload)
+			}
+			wg.Wait()
+		})
+	}
+}
+
 // BenchmarkManagerTick measures one 25 ms tick of the session loop (spec
 // 6.8): with no sessions it is the cost of the idle wake-up.
 func BenchmarkManagerTick(b *testing.B) {
@@ -172,8 +203,7 @@ func BenchmarkManagerTick(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				m.mu.Lock()
-				out := m.advanceAll(m.now())
-				m.dispatch()
+				out := m.tick(m.now())
 				m.mu.Unlock()
 				m.output(out)
 			}

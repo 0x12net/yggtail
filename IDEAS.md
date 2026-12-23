@@ -71,7 +71,7 @@ why, keep the entry so it is not proposed again).
   option, upstream behavior" caveats in the spec and audits.
 - decision:
 
-## IDEA-09 [ ] Reset a manifest reassembly on a total-length mismatch (2026-12-20)
+## IDEA-09 [-] Reset a manifest reassembly on a total-length mismatch (2026-12-20)
 - problem: a solicited neighbor can stall its own manifest request until
   the deadline: a chunk under the right hash with another total length
   fixes the reassembly length, and the real chunks are then refused
@@ -81,9 +81,12 @@ why, keep the entry so it is not proposed again).
   reassembly and the request moves to the next neighbor at once.
 - cost / risk: small. Only the neighbor's own request is delayed today, and
   a member wasting resources is removed, not limited (section 13 item 10).
-- decision:
+- decision: rejected by the owner on 2026-12-23: the same neighbor can cause
+  the same delay by not answering at all, so the change removes no attack;
+  the loss is one request of at most 10 s, and a member that disturbs others
+  is removed, not limited (section 13 item 10).
 
-## IDEA-08 [ ] Idle hybrid session manager stops its tick (2026-12-20)
+## IDEA-08 [+] Idle hybrid session manager stops its tick (2026-12-20)
 - problem: the hybrid session manager ticks at 40 Hz even without sessions:
   387 ns per tick, about 15 us of CPU and 40 wake-ups per second on an idle
   node (task 21.4, `yggtail_manager_bench_test.go`); wake-ups matter on
@@ -92,7 +95,8 @@ why, keep the entry so it is not proposed again).
   wakes on Write or Receive. Ironwood fork change (spec 11).
 - cost / risk: small to medium; a missed wake-up would stall session setup,
   covered by the hybrid tests and netns TestHybridReceiverRestart.
-- decision:
+- decision: accepted by the owner on 2026-12-23 and widened to quiet
+  sessions, which a linked node always has; task 28.1, section 15 item 189.
 
 ## IDEA-07 [-] Re-register split DNS after systemd-resolved restarts (2026-12-18)
 - problem: since task 18.17 the 30 s ticker retries a failed registration,

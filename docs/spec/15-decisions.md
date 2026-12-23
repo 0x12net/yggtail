@@ -900,3 +900,32 @@ Numbering rules: [README](README.md#rules-for-these-files).
      only to the listed interfaces, checked before `fwd_ygg` applies the ACL
      (owner's decision, 2026-12-20): with the list empty nothing is forwarded
      in either direction, whatever the forwarding sysctl and the ACL say.
+189. The hybrid session loop sleeps until there is work (owner's request,
+     2026-12-23; IDEA-08, task 28.1). It ticks every 25 ms only while a peer
+     has an attempt, waiting datagrams, cached Acks, a retained old epoch or
+     demand without a usable epoch, while a key job is queued or running, or
+     while a due rekey cannot start.
+     With only quiet sessions it wakes at their earliest deadline and at most
+     1 s ahead; without any state it has no timer. Stopping only without
+     sessions would not help: `ManifestHave` reaches every neighbor each 60 s
+     and a session is active for 180 s, so a linked node always has one. The
+     1 s bound exists because the session manager is not told about policy
+     changes: the keys of a removed member's quiet session are erased within
+     1 s instead of 25 ms. No packet passes in that time, since every send,
+     receive and delivery checks the policy itself (owner's decision,
+     2026-12-23).
+190. Data of confirmed epochs is encrypted and decrypted outside
+     `Manager.mu` (owner's request, 2026-12-23; task 28.2), so a node sends
+     and receives in parallel: with the AEAD under the lock a 1280-byte write
+     took 8.1 us instead of 3.9 while another peer's data arrived, now 4.9.
+     The locking rule: under the lock a write reserves its sequence number and
+     counts its bytes before the AEAD runs, so numbers stay unique and the
+     hard limits hold; a received packet passes the replay window under the
+     lock, is decrypted, and is accepted under the lock again, with the clock,
+     the policy, the epoch and the replay window checked anew. Nothing leaves
+     the manager before that, and a failed tag changes no state. An epoch
+     erased or expired meanwhile delivers nothing; one replaced by a rekey
+     meanwhile is the retained old epoch of section 6.8 and still delivers
+     within its 2 s, refreshing nothing. `Close` waits for packets in work.
+     Handshake flights, keepalives, datagrams that waited for the session and
+     the packet that confirms a candidate stay under the lock.

@@ -36,7 +36,7 @@ const maxInboundPerKey = 4
 type membership struct {
 	active    bool
 	members   map[string]manifest.Node
-	ids       map[types.NodeID]struct{} // the members again, for the per-packet session policy
+	ids       map[types.NodeID]struct{} // the members again, for the per-packet checks
 	selfID    types.NodeID
 	addresses map[address.Address]ed25519.PublicKey
 	subnets   map[address.Subnet]ed25519.PublicKey
@@ -145,6 +145,16 @@ func (n *runtimeNode) setView(m *manifest.Manifest, raw []byte) {
 		_, v.active = v.members[n.self]
 	}
 	n.view.Store(v)
+}
+
+// admitsSource reports whether tun traffic from the node with this key is
+// accepted: only between active members. It runs for every received packet.
+func (v *membership) admitsSource(k ed25519.PublicKey) bool {
+	if !v.active || len(k) != len(types.NodeID{}) {
+		return false
+	}
+	_, ok := v.ids[types.NodeID(k)]
+	return ok
 }
 
 // beaconPeer accepts a beacon sender listed in the manifest, or any sender without a manifest.

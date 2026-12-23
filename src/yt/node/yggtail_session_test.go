@@ -1,6 +1,7 @@
 package node
 
 import (
+	"crypto/ed25519"
 	"encoding/hex"
 	"testing"
 	"time"
@@ -77,5 +78,25 @@ func TestSessionPolicyUsesIndex(t *testing.T) {
 	n.storeTestView(n.view.Load())
 	if !n.allowSession(types.NodeID(member), true, nil, true, false, false) {
 		t.Fatal("indexed member refused")
+	}
+}
+
+func TestAdmitsSource(t *testing.T) {
+	member, other := testKey(2), testKey(3)
+	view := func(active bool, keys ...ed25519.PublicKey) *membership {
+		v := &membership{active: active, ids: map[types.NodeID]struct{}{}}
+		for _, k := range keys {
+			v.ids[types.NodeID(k)] = struct{}{}
+		}
+		return v
+	}
+	if v := view(true, member); !v.admitsSource(member) || v.admitsSource(other) || v.admitsSource(member[:31]) || v.admitsSource(nil) {
+		t.Fatal("active view")
+	}
+	if view(false, member).admitsSource(member) {
+		t.Fatal("traffic admitted while this node is not a member")
+	}
+	if view(true, other).admitsSource(member) {
+		t.Fatal("removed member admitted")
 	}
 }

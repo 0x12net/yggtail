@@ -95,8 +95,7 @@ func (p *managerPair) tick(d time.Duration) {
 	p.clock.add(d)
 	for _, m := range []*Manager{p.a, p.b} {
 		m.mu.Lock()
-		out := m.advanceAll(m.now())
-		m.dispatch()
+		out := m.tick(m.now())
 		m.mu.Unlock()
 		m.output(out)
 	}

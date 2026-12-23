@@ -282,6 +282,19 @@ func (l *Limits) CancelQueued(id types.NodeID) {
 	}
 }
 
+// wait returns how long the manager's loop may sleep as far as the limits are
+// concerned: one tick while a job is queued or running, managerSleep while
+// entries wait for Expire, managerIdle when there is nothing.
+func (l *Limits) wait() time.Duration {
+	if len(l.jobs) != 0 {
+		return managerTick
+	}
+	if len(l.spent) != 0 || len(l.partitions[setup].peers) != 0 || len(l.partitions[rekey].peers) != 0 {
+		return managerSleep
+	}
+	return managerIdle
+}
+
 // Expire releases exhausted replay retention and idle limiter entries. It
 // never evicts unexpired entries to create space.
 func (l *Limits) Expire(now time.Time) {

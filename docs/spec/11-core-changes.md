@@ -104,8 +104,11 @@ the logic is in `yggtail_*.go` files and `src/yt`. Each item has a unit test.
      destination and source address checks, so the ICMP never goes to a source
      the sender does not own.
    - With scheme v2 (item 7) `readPC` drops every packet while no source
-     filter is set, the path-notification hook is not installed and `update`
-     keeps no address cache: routes come only from the manifest resolvers.
+     filter is set, the path-notification hook is not installed and routes
+     come only from the manifest resolvers. `update` remembers the address and
+     subnet derived from the keys of at most 256 recent senders
+     (`yggtail_senders.go`): a memo of a hash for the source address check,
+     asked only after the source filter and never used as a route.
 5. **Closing links by key** (`src/core/api.go`, `src/core/link.go`):
    `Core.CloseLinksTo(key ed25519.PublicKey)` closes all links with this key
    (of any type).

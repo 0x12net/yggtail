@@ -244,13 +244,11 @@ func (n *runtimeNode) startOverlay() *linkmgr.Traffic {
 		return k, ok
 	})
 	n.rwc.SetSourceFilter(func(k ed25519.PublicKey) bool {
-		v := n.view.Load()
-		_, ok := v.members[hex.EncodeToString(k)]
-		if v.active && ok {
-			traffic.Mark(k)
-			return true
+		if !n.view.Load().admitsSource(k) {
+			return false
 		}
-		return false
+		traffic.Mark(k)
+		return true
 	})
 	return traffic
 }

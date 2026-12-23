@@ -35,6 +35,7 @@ type keyStore struct {
 	keyResolver    func(address.Address) (ed25519.PublicKey, bool)
 	subnetResolver func(address.Subnet) (ed25519.PublicKey, bool)
 	sourceFilter   func(ed25519.PublicKey) bool
+	senders        senderMemo // yggtail: derived addresses of recent senders (scheme v2)
 	core           *core.Core
 	address        address.Address
 	subnet         address.Subnet
@@ -166,11 +167,7 @@ func (k *keyStore) update(key ed25519.PublicKey) *keyInfo {
 	// yggtail: routes in scheme v2 come exclusively from the manifest;
 	// path notifications never populate an alternative address cache.
 	if address.NetworkSet() {
-		var info keyInfo
-		copy(info.key[:], key)
-		info.address = *address.AddrForKey(key)
-		info.subnet = *address.SubnetForKey(key)
-		return &info
+		return k.senders.info(key)
 	}
 	k.mutex.Lock()
 	var kArray keyArray

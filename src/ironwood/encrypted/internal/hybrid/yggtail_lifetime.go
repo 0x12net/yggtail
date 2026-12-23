@@ -42,11 +42,16 @@ func NewLifetime(now time.Time) *Lifetime {
 func (l *Lifetime) CanSend() bool    { return !l.sendDisabled && !l.receiveErased }
 func (l *Lifetime) CanReceive() bool { return !l.receiveErased }
 
+// sendExpired reports whether Tick would disable sending for a time limit.
+func (l *Lifetime) sendExpired(now time.Time) bool {
+	return now.Sub(l.lastActivity) >= idleSendTimeout || now.Sub(l.installed) >= hardAge ||
+		(!l.silenceAt.IsZero() && !now.Before(l.silenceAt))
+}
+
 // InstallRekey is allowed only while the old epoch is active. A confirmed
 // rekey preserves the application activity clock, and proves peer liveness.
 func (l *Lifetime) InstallRekey(now time.Time) bool {
-	if !l.CanSend() || now.Sub(l.lastActivity) >= idleSendTimeout || now.Sub(l.installed) >= hardAge ||
-		(!l.silenceAt.IsZero() && !now.Before(l.silenceAt)) {
+	if !l.CanSend() || l.sendExpired(now) {
 		return false
 	}
 	l.installed = now
@@ -89,6 +94,33 @@ func (l *Lifetime) Received(now time.Time, nonempty bool) {
 // RekeyFailed establishes the minimum pause between fresh rekey attempts.
 func (l *Lifetime) RekeyFailed(now time.Time) {
 	l.rekeyAfter = now.Add(rekeyRetryPause)
+}
+
+// Remaining returns the time until Tick has something to do without further
+// traffic, zero or less when it is due. softLimit is the counter limit that Tick
+// would be given.
+func (l *Lifetime) Remaining(now time.Time, softLimit bool) time.Duration {
+	idle := now.Sub(l.lastActivity)
+	if !l.CanSend() {
+		return idleReceiveTimeout - idle
+	}
+	age := now.Sub(l.installed)
+	rekeyIn := rekeyAge - age
+	if softLimit {
+		rekeyIn = 0
+	}
+	if !l.rekeyAfter.IsZero() {
+		rekeyIn = max(rekeyIn, l.rekeyAfter.Sub(now))
+	}
+	// A failed rekey may have postponed the next one past the hard age.
+	next := min(idleSendTimeout-idle, hardAge-age, rekeyIn)
+	if !l.replyAt.IsZero() {
+		next = min(next, l.replyAt.Sub(now))
+	}
+	if !l.silenceAt.IsZero() {
+		next = min(next, l.silenceAt.Sub(now))
+	}
+	return next
 }
 
 // Tick applies time and counter limits before any further data processing.

@@ -50,8 +50,7 @@ func newManagerHub(t *testing.T, seeds ...byte) (*managerHub, []types.NodeID) {
 func (h *managerHub) tick(m *Manager, d time.Duration) {
 	h.clock.add(d)
 	m.mu.Lock()
-	out := m.advanceAll(m.now())
-	m.dispatch()
+	out := m.tick(m.now())
 	m.mu.Unlock()
 	m.output(out)
 }

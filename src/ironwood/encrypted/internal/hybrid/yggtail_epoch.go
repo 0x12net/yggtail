@@ -10,7 +10,8 @@ const receiveOverlap = 2 * time.Second
 
 // Epoch holds the traffic state of a candidate or confirmed session.
 // A candidate has no Lifetime until it is confirmed. The owning session
-// actor serializes all accesses to this object.
+// actor serializes all accesses to this object; see TrafficDirection for the
+// one part of the work that may run outside.
 type Epoch struct {
 	ID            EpochID
 	Lifetime      *Lifetime
@@ -178,19 +179,71 @@ func (s *EpochSet) Tick(now time.Time, prospectiveBytes int, demand bool) Lifeti
 	return action
 }
 
-// Seal consumes one nonce and counts the packet before any router write.
-// The caller first applies Tick with the prospective plaintext size.
-func (s *EpochSet) Seal(now time.Time, plain []byte, mtu int) ([]byte, error) {
+// Reserve consumes one nonce and counts the packet before it is sealed and
+// before any router write. The caller first applies Tick with the prospective
+// plaintext size.
+func (s *EpochSet) Reserve(now time.Time, n, mtu int) (*packetCipher, error) {
 	e := s.Current
 	if e == nil || e.send == nil || !e.Lifetime.CanSend() {
 		return nil, errData
 	}
-	packet, err := e.send.Seal(plain, mtu)
+	c, err := e.send.Reserve(n, mtu)
 	if err != nil {
 		return nil, err
 	}
-	e.Lifetime.Sent(now, len(plain) != 0)
-	return packet, nil
+	e.Lifetime.Sent(now, n != 0)
+	return c, nil
+}
+
+// Seal reserves and seals in one step.
+func (s *EpochSet) Seal(now time.Time, plain []byte, mtu int) ([]byte, error) {
+	c, err := s.Reserve(now, len(plain), mtu)
+	if err != nil {
+		return nil, err
+	}
+	return c.seal(plain), nil
+}
+
+// Check finds the current or retained epoch of a packet and tests its replay
+// window. It changes nothing. The owner may run the cipher of the result outside
+// the serialization.
+func (s *EpochSet) Check(now time.Time, packet []byte, mtu int) (*opening, error) {
+	if len(packet) < DataOverhead {
+		return nil, errData
+	}
+	var d *TrafficDirection
+	id := EpochID(packet[2:18])
+	if s.Current != nil && s.Current.ID == id && s.Current.Lifetime.CanReceive() {
+		d = s.Current.receive
+	} else if s.old.epoch != nil && now.Before(s.old.expires) && s.old.epoch.ID == id {
+		d = s.old.epoch.receive
+	}
+	if d == nil {
+		return nil, errData
+	}
+	return d.Check(packet, mtu)
+}
+
+// Accept marks an authenticated packet as received. It fails if its epoch was
+// erased or expired since Check, or if another copy was accepted first. An
+// epoch replaced since then counts as the retained one. The returned Lifetime
+// is the one the packet may refresh: nil for the retained epoch and for a
+// current one whose sending deadline passed before the owner could apply it.
+func (s *EpochSet) Accept(now time.Time, o *opening) (*Lifetime, bool) {
+	switch {
+	case s.Current != nil && s.Current.receive == o.direction:
+		l := s.Current.Lifetime
+		if !l.CanReceive() || now.Sub(l.lastActivity) >= idleReceiveTimeout || !o.direction.accept(o.seq) {
+			return nil, false
+		}
+		if l.sendExpired(now) {
+			return nil, true
+		}
+		return l, true
+	case s.old.epoch != nil && s.old.epoch.receive == o.direction && now.Before(s.old.expires):
+		return nil, o.direction.accept(o.seq)
+	}
+	return nil, false
 }
 
 // Open authenticates current or retained receive traffic. Only fresh current
@@ -201,21 +254,22 @@ func (s *EpochSet) Open(now time.Time, packet []byte, mtu int) ([]byte, error) {
 }
 
 func (s *EpochSet) openAuthorized(now time.Time, packet []byte, mtu int, allowed func([]byte) bool) ([]byte, error) {
-	if len(packet) < DataOverhead {
+	o, err := s.Check(now, packet, mtu)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := o.open(packet)
+	if err != nil {
+		return nil, err
+	}
+	lifetime, ok := s.Accept(now, o)
+	if !ok {
 		return nil, errData
 	}
-	id := EpochID(packet[2:18])
-	if s.Current != nil && s.Current.ID == id && s.Current.Lifetime.CanReceive() {
-		plain, err := s.Current.Open(packet, mtu)
-		if err == nil {
-			s.Current.Lifetime.Received(now, len(plain) != 0 && allowed(plain))
-		}
-		return plain, err
+	if lifetime != nil {
+		lifetime.Received(now, len(plain) != 0 && allowed(plain))
 	}
-	if s.old.epoch != nil && now.Before(s.old.expires) && s.old.epoch.ID == id {
-		return s.old.epoch.Open(packet, mtu)
-	}
-	return nil, errData
+	return plain, nil
 }
 
 func (s *EpochSet) Discard() {

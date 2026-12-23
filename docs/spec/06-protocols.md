@@ -665,9 +665,10 @@ accept ManifestGet from the removed peer, and return the requested
 ManifestData (including its chunks); the peer uses its currently accepted
 manifest and ordinary solicited-gossip checks until it accepts the removal,
 then applies the resulting membership state. All other ext and tun data are
-refused. Membership transitions reclassify existing sessions immediately and
-erase state when authorization ends. Routing announcements remain independent
-of membership.
+refused. Membership transitions reclassify existing sessions immediately: every
+send, receive and delivery checks the current snapshot. When authorization
+ends, the session loop erases the state within 1 s (section 15 item 189).
+Routing announcements remain independent of membership.
 
 Use one candidate per peer and 64 total; bounded ID-indexed entries may be
 allocated only for admitted IDs. Each mode's 32 candidates split into 16 for
